@@ -63,7 +63,7 @@ local function GetTeamResource(teamID, resource)
 	if alias then
 		return spGetTeamResources(teamID, alias.amount)
 	else
-		return teamID and teamResources[teamID][resource] or 0 -- assume no resource if none yet allocated
+		return teamID and teamResources[teamID] and teamResources[teamID][resource] or 0 -- assume no resource if none yet allocated
 	end
 end
 GG.GetTeamResource = GetTeamResource
