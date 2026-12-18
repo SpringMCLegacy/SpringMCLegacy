@@ -297,7 +297,22 @@ local options = {
 				name	= "Banker",
 				desc	= "Random unit selection. C-Bill cheating."
 			},
+			{
+				key		= "3",
+				name	= "Veteran",
+				desc	= "Banker's C-Bill cheating, plus lances wait to be full and focus one target."
+			},
 		}
+	},
+	{
+		key		= "ai_sloppiness",
+		name	= "SpamBot AI sloppiness (%)",
+		desc	= "Scales the SpamBot's human-like mistakes: scatter on artillery strikes and the odd poor target or purchase. 100 is the default for the difficulty; Veteran makes none.",
+		type	= "number",
+		def		= 100,
+		min		= 0,
+		max		= 200,
+		step	= 10,
 	},
 	{
 		key  = "texmod_botbuddy",

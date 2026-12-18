@@ -17,7 +17,8 @@ if gadgetHandler:IsSyncedCode() then
 
 local modOptions = Spring.GetModOptions()
 local difficulty = tonumber(modOptions and modOptions.ai_difficulty or "2")
-if difficulty > 2 then difficulty = 2 end -- TODO: Decide how to properly deal with 'Athlete' and 'Direbolical' modes
+if difficulty > 3 then difficulty = 3 end -- 1 Regular, 2 Banker (c-bill cheats), 3 Veteran (Banker + tighter lances)
+local VETERAN = difficulty >= 3
 
 local sideMechs = {} -- sideMechs[sideShortName] = {mechDefID1, mechDefID2, ...}
 local sideJumpers = {} -- sideJumpers[sideShortName] = {jumperDefID1, jumperDefID2, ...}
@@ -35,6 +36,7 @@ local AI_OUTPOST_OPTIONS = {
 	"OUTPOST_UPLINK",
 	"OUTPOST_AIRCON",
 	"OUTPOST_EWAR",
+	"OUTPOST_SENSOR",
 	"OUTPOST_MECHBAY",
 	--"OUTPOST_SALVAGEYARD",
 	"OUTPOST_ARTILLERY",
@@ -50,13 +52,14 @@ end
 --local DelayCall = GG.Delay.DelayCall
 local CMD_JUMP = GG.CustomCommands.GetCmdID("CMD_JUMP")
 
-local PERK_JUMP_RANGE = GG.CustomCommands.GetCmdID("PERK_JUMP_EFFICIENCY")
+-- PERK_JUMP_EFFICIENCY was removed from perk_defs; Parkour (shorter jump start delay) suits RunAndJump best
+local PERK_JUMP = GG.CustomCommands.GetCmdID("PERK_PARKOUR")
 
 local desired = {"CMD_SEND_ORDER", "CMD_DROPZONE", -- mech purchasing
 				"CMD_DROPZONE_2", "CMD_DROPZONE_3", -- dropship upgrading
 				"CMD_JUMP", "CMD_MASC", -- mech behaviour
 				"CMD_OUTPOST_C3ARRAY", "CMD_OUTPOST_MECHBAY", 
-				"CMD_OUTPOST_VEHICLEPAD", "CMD_OUTPOST_EWAR", "CMD_OUTPOST_GARRISON", "CMD_OUTPOST_ARTILLERY", --"CMD_OUTPOST_SALVAGEYARD", 
+				"CMD_OUTPOST_VEHICLEPAD", "CMD_OUTPOST_EWAR", "CMD_OUTPOST_SENSOR", "CMD_OUTPOST_GARRISON", "CMD_OUTPOST_ARTILLERY", --"CMD_OUTPOST_SALVAGEYARD", 
 				"CMD_OUTPOST_UPLINK", "CMD_OUTPOST_AIRCON", "CMD_OUTPOST_LAUNCHER", "CMD_OUTPOST_TURRETCONTROL", 
 				 }
 local AI_CMDS = {}
@@ -102,9 +105,14 @@ end
 GG.AI = {}
 GG.AI.TeamResourceChange = TeamResourceChange
 
-local teamMechsNeedingBays = {}
+local teamMechsNeedingBays = {} -- teamMechsNeedingBays[unitID] = true, cleared when the mech leaves a mechbay or dies
+local TAC = {} -- tactical tuning values (a table to stay under Lua's 200-local limit)
 
 local function MechNeedsBay(unitID, teamID, longRangeWeapon)
+	-- scripts/Mech.lua calls this for every team; only AI mechs should be steered or have their range cut
+	if not AI_TEAMS[teamID] then return end
+	-- lance mechs: the lance layer decides (CheckRetreats) whether lost ammo or a limb is worth leaving the fight for
+	if TAC.IsLanceMech and TAC.IsLanceMech(unitID) then return end
 	--Spring.Echo("Mech", unitID, "from team", teamID, "needs a mechbay")
 	if longRangeWeapon then
 		--Spring.Echo("Oh noes, I am out of ammos, setting maxrange to half")
@@ -165,7 +173,6 @@ function gadget:GamePreload()
 			teamSortiesStack[t] = {}
 		end
 		teamBeacons[t] = {}
-		teamMechsNeedingBays[t] = {}
 		teamMechCounts[t] = 0
 		teamTargets[t] = {}
 	end
@@ -195,6 +202,1963 @@ function gadget:GamePreload()
 	end
 end
 
+local pendingOutpostPoints = {} -- pendingOutpostPoints[outpostPointID] = true while an AI order for that point is queued
+
+local function FreeOutpostPoint(beaconID)
+	for _, outpostPointID in ipairs(GG.beaconOutpostPointIDs[beaconID] or EMPTY_TABLE) do
+		if not GG.outpostIDs[outpostPointID] and not pendingOutpostPoints[outpostPointID] then
+			return outpostPointID
+		end
+	end
+end
+
+local function OrderOutpost(beaconID, outpostPointID, teamID, cmdID)
+	pendingOutpostPoints[outpostPointID] = nil
+	-- the point may have been captured or outposted since the order was queued
+	if not Spring.ValidUnitID(outpostPointID) or Spring.GetUnitTeam(outpostPointID) ~= teamID or GG.outpostIDs[outpostPointID] then
+		return
+	end
+	Spring.GiveOrderToUnit(outpostPointID, cmdID, EMPTY_TABLE, EMPTY_TABLE)
+	-- game_outposts books the point (outpostIDs[point] = true) only when it accepts the order
+	if GG.outpostIDs[outpostPointID] then
+		beaconOutpostCounts[beaconID] = (beaconOutpostCounts[beaconID] or 0) + 1
+	end
+end
+
+--------------------------------------------------------------------------------
+-- LANCE COMBAT LAYER
+-- Groups AI mechs into lances of up to 4 that attack beacons not held by our
+-- allyteam and fall back to defend our own beacons when enemies show up.
+-- On top of that: retreat and repair, focus fire, counter-buying, beacon
+-- ranking, flanking, strikes timed with pushes, a roaming scout, saving for
+-- waves, personalities, momentum and tunable human-like sloppiness.
+-- Values marked GUESS are first-pass tuning numbers and want play-testing.
+--------------------------------------------------------------------------------
+
+local LANCE_SIZE = 4
+local LANCE_TICK = 2 * 30 -- re-evaluate every lance every 2s
+local LANCE_FORM_WAIT = 30 * 30 -- GUESS: launch a partial lance (2+) after 30s at the dropzone
+if VETERAN then LANCE_FORM_WAIT = 40 * 30 end -- GUESS: Veteran waits a bit longer for a full lance (was 90s, far too slow)
+local LANCE_FORM_WAIT_SOLO = 60 * 30 -- GUESS: launch a lone mech after 60s
+-- Lances get one long Fight order straight to the objective (no stop-and-wait steps).
+local LANCE_REORDER = 30 * 30 -- GUESS: refresh a lance's order every 30s in case someone got stuck
+local LANCE_GATHER_RADIUS = 250 -- GUESS: "close enough" to a regroup point
+local SLOW_SPEED = 40 -- mechs slower than this (customparams speed, kph) are not bought and never join a lance; only Urbanmechs (30) today
+local LANCE_SUPPORT_OFFSET = 150 -- GUESS: fire support trails the lance centre by this much
+local LANCE_HOLD_TIME = 10 * 30 -- GUESS: hold a newly taken beacon for 10s before moving on
+local DEFAULT_CAP_RADIUS = 460 -- fallback when a beacon has no BEACON_CAP_RADIUS rules param (game_flagManager CAP_RADIUS)
+TAC.AWARE_RADIUS = 1000 -- GUESS: how far a lance looks when sizing up a fight
+TAC.RESPOND_RADIUS = 1800 -- GUESS: shoot back at a visible attacker up to this far away
+TAC.UNDER_FIRE_TIME = 8 * 30 -- a lance counts as "in a fight" for 8s after taking damage
+TAC.ASSIST_RADIUS = 1500 -- GUESS: idle/moving lances this close to a fight go and help
+TAC.FALLBACK_TIME = 20 * 30 -- GUESS: how long an outgunned lance disengages before trying again
+TAC.FLANK_ENGAGE = 250 -- GUESS: fast mechs swing this far round a focus target's side
+TAC.STUCK_CHECK_TIME = 45 * 30 -- GUESS: no progress toward a beacon for 45s means we can't get there
+TAC.STUCK_MIN_PROGRESS = 200 -- elmos of progress that count as "getting closer"
+TAC.UNREACHABLE_TIME = 180 * 30 -- GUESS: skip an unreachable beacon for 3 minutes
+local CMD_UNIT_SET_TARGET = GG.CustomCommands.GetCmdID("CMD_UNIT_SET_TARGET")
+local CMD_UNIT_CANCEL_TARGET = GG.CustomCommands.GetCmdID("CMD_UNIT_CANCEL_TARGET")
+local teamUnreachable = {} -- teamUnreachable[teamID][beaconID] = frame until which it's skipped
+local function MarkUnreachable(teamID, beaconID)
+	teamUnreachable[teamID] = teamUnreachable[teamID] or {}
+	teamUnreachable[teamID][beaconID] = Spring.GetGameFrame() + TAC.UNREACHABLE_TIME
+end
+local function IsUnreachable(teamID, beaconID)
+	local t = teamUnreachable[teamID]
+	return t and t[beaconID] and t[beaconID] > Spring.GetGameFrame()
+end
+
+local THREAT_RADIUS_MULT = 2 -- enemies within this many cap radii of our beacon count as a threat
+
+local FOCUS_RADIUS = 700 -- GUESS: lance picks a shared target among visible enemies this close to its centre
+local FLANK_DISTANCE = 500 -- GUESS: a second lance on the same beacon swings this far to the side
+local FLANK_COMMIT = 700 -- GUESS: within this distance of the beacon the flanking lance goes straight in
+local PUSH_STRIKE_RANGE = 1200 -- GUESS: call a strike when an attacking lance is this close to its beacon
+local PUSH_STRIKE_MIN_ENEMIES = 2 -- GUESS: ...and at least this many visible enemies are clustered there
+local STRIKE_CLUSTER_RADIUS = 400 -- GUESS: radius used to find the densest enemy cluster
+local RETREAT_REJOIN_HP = 0.8 -- GUESS: retreating mechs rejoin at 80% health
+local RETREAT_MAX_TIME = 75 * 30 -- GUESS: or after 75s, healed or not
+local SCOUT_MIN_ARMY = 5 -- GUESS: only spare a roaming scout once the team has this many mechs
+local SCOUT_STANDOFF = 450 -- GUESS: scout stops this far short of an enemy beacon
+local SCOUT_RETREAT_HP = 0.5 -- GUESS: scout comes home below 50% health
+local WAVE_MAX_WAIT = 150 * 30 -- GUESS: never save for a wave longer than 150s
+local MOMENTUM_DECAY = 0.97 -- per lance tick (2s), so a swing fades over about a minute
+local MOMENTUM_KILL, MOMENTUM_LOSS, MOMENTUM_BEACON = 0.08, 0.08, 0.2 -- GUESS
+local REGROUP_TIME = 30 * 30 -- GUESS: how long a regroup lasts after a run of losses
+
+-- Human-like sloppiness, 0 (none) to 1: scatter on strike placement and the odd
+-- poor target or purchase. Default per difficulty, scaled by modoption ai_sloppiness (percent).
+local SLOPPINESS_BY_DIFFICULTY = {0.6, 0.4, 0} -- GUESS: Regular, Banker, Veteran (off)
+local SLOPPINESS = SLOPPINESS_BY_DIFFICULTY[difficulty] or 0.4
+do
+	local pct = tonumber(modOptions and modOptions.ai_sloppiness)
+	if pct then SLOPPINESS = math.max(0, math.min(1, SLOPPINESS * pct / 100)) end
+end
+local STRIKE_SCATTER = 300 -- GUESS: elmos of strike scatter at sloppiness 1
+local POOR_TARGET_CHANCE = 0.15 -- GUESS: at sloppiness 1, chance a lance picks a random beacon / random focus target
+local POOR_BUY_CHANCE = 0.2 -- GUESS: at sloppiness 1, chance a purchase ignores the role mix
+
+local function Sloppy(chance)
+	return SLOPPINESS > 0 and math.random() < chance * SLOPPINESS
+end
+
+local function ScatterPoint(x, z)
+	if SLOPPINESS <= 0 then return x, z end
+	local r = STRIKE_SCATTER * SLOPPINESS * math.random()
+	local a = math.random() * 2 * math.pi
+	x = math.max(16, math.min(Game.mapSizeX - 16, x + r * math.cos(a)))
+	z = math.max(16, math.min(Game.mapSizeZ - 16, z + r * math.sin(a)))
+	return x, z
+end
+
+-- role groups, read from the mech's description (e.g. "Medium Missile Boat")
+local ROLE_FRONT, ROLE_SUPPORT, ROLE_FAST = 1, 2, 3
+local ROLE_MIX = { -- GUESS: default target share of the army for each role group
+	[ROLE_FRONT] = 0.5,
+	[ROLE_SUPPORT] = 0.3,
+	[ROLE_FAST] = 0.2,
+}
+
+-- Personalities, one picked at random per AI team. All GUESS values.
+--  defendShare: most of the deployed lances that may be pulled back to defend
+--  retreatHP: health fraction at which a mech pulls out to repair
+--  waveSave: multiplier on the money saved up before an order goes out
+--  formWait: multiplier on how long a partial lance waits at the dropzone
+--  avoid: how much visible enemy strength at a beacon puts it off
+--  neutralBonus: how much it prefers grabbing neutral beacons
+--  pile: whether lances converge on one target
+--  regroupAt: momentum below which lances fall back and regroup
+local PERSONALITIES = {
+	aggressive = {defendShare = 0.25, retreatHP = 0.2, waveSave = 0.6, formWait = 0.5, avoid = 0.3, neutralBonus = 0, pile = true, regroupAt = -0.7,
+		mix = {0.6, 0.2, 0.2}},
+	turtle = {defendShare = 0.75, retreatHP = 0.45, waveSave = 1.4, formWait = 1.5, avoid = 1.5, neutralBonus = 200, pile = false, regroupAt = -0.25,
+		mix = {0.4, 0.45, 0.15}},
+	raider = {defendShare = 0.34, retreatHP = 0.4, waveSave = 0.8, formWait = 0.75, avoid = 2.0, neutralBonus = 600, pile = false, regroupAt = -0.4,
+		mix = {0.35, 0.2, 0.45}},
+	balanced = {defendShare = 0.5, retreatHP = 0.35, waveSave = 1.0, formWait = 1.0, avoid = 1.0, neutralBonus = 200, pile = false, regroupAt = -0.45,
+		mix = {ROLE_MIX[1], ROLE_MIX[2], ROLE_MIX[3]}},
+}
+local PERSONALITY_NAMES = {"aggressive", "turtle", "raider", "balanced"}
+-- enemy:own strength ratio at which a lance disengages (GUESS)
+PERSONALITIES.aggressive.outgunned = 2.2
+PERSONALITIES.turtle.outgunned = 1.4
+PERSONALITIES.raider.outgunned = 1.1
+PERSONALITIES.balanced.outgunned = 1.6
+local teamPersona = {} -- teamPersona[teamID] = personality table
+
+local function GetPersona(teamID)
+	local persona = teamPersona[teamID]
+	if not persona then
+		local name = PERSONALITY_NAMES[math.random(1, #PERSONALITY_NAMES)]
+		persona = PERSONALITIES[name]
+		teamPersona[teamID] = persona
+		Spring.Echo("SpamBot team " .. teamID .. " personality: " .. name)
+	end
+	return persona
+end
+
+-- Momentum: rises with kills and captures, falls with losses, fades over time
+local teamMomentum = {} -- teamMomentum[teamID] = -1..1
+local teamRegroupUntil = {} -- teamRegroupUntil[teamID] = frame
+local function MomentumChange(teamID, delta)
+	if not AI_TEAMS[teamID] then return end
+	teamMomentum[teamID] = math.max(-1, math.min(1, (teamMomentum[teamID] or 0) + delta))
+end
+
+local mechRoles = {} -- mechRoles[unitDefID] = ROLE_*
+local function GetMechRole(unitDefID)
+	local role = mechRoles[unitDefID]
+	if role then return role end
+	local desc = (UnitDefs[unitDefID].tooltip or ""):lower()
+	if desc:find("missile boat") or desc:find("sniper") or desc:find("artillery") or desc:find("support") then
+		role = ROLE_SUPPORT
+	elseif desc:find("scout") or desc:find("skirmish") then
+		role = ROLE_FAST
+	else -- brawler, vanguard, striker and anything unlabelled
+		role = ROLE_FRONT
+	end
+	mechRoles[unitDefID] = role
+	return role
+end
+
+local teamRoleCounts = {} -- teamRoleCounts[teamID][role] = alive mechs of that role
+
+local function RoleCountChange(teamID, unitDefID, delta)
+	if not AI_TEAMS[teamID] then return end
+	local counts = teamRoleCounts[teamID]
+	if not counts then
+		counts = {0, 0, 0}
+		teamRoleCounts[teamID] = counts
+	end
+	local role = GetMechRole(unitDefID)
+	counts[role] = math.max(0, counts[role] + delta)
+end
+
+-- Counter-buying: what each allyteam has seen the enemy field
+local enemySeen = {} -- enemySeen[allyTeam][unitID] = role
+
+local function NoteEnemySeen(unitID, unitTeam, allyTeam, unitDefID)
+	local ud = UnitDefs[unitDefID]
+	if not ud or ud.customParams.baseclass ~= "mech" then return end
+	enemySeen[allyTeam] = enemySeen[allyTeam] or {}
+	enemySeen[allyTeam][unitID] = GetMechRole(unitDefID)
+end
+
+-- target mix = personality mix, nudged against what the enemy fields
+local function GetRoleMix(teamID)
+	local mix = GetPersona(teamID).mix
+	local seen = enemySeen[select(6, Spring.GetTeamInfo(teamID))]
+	local e = {0, 0, 0}
+	local total = 0
+	if seen then
+		for _, role in pairs(seen) do
+			e[role] = e[role] + 1
+			total = total + 1
+		end
+	end
+	if total < 3 then return mix end -- not enough intel yet
+	e[1], e[2], e[3] = e[1] / total, e[2] / total, e[3] / total
+	-- GUESS: heavy enemy front line -> more fire support to out-range it;
+	-- lots of enemy fire support -> more fast mechs to dive it;
+	-- lots of enemy fast mechs -> more front line to soak and brawl them
+	local out = {
+		mix[1] + 0.3 * (e[3] - 0.2),
+		mix[2] + 0.3 * (e[1] - 0.5),
+		mix[3] + 0.3 * (e[2] - 0.3),
+	}
+	local sum = 0
+	for i = 1, 3 do
+		out[i] = math.max(0.05, out[i])
+		sum = sum + out[i]
+	end
+	for i = 1, 3 do out[i] = out[i] / sum end
+	return out
+end
+
+-- Pick a mech for the role furthest below its target share. pending holds the
+-- roles already added to the current order so one batch is balanced too.
+local function PickMechByRole(teamID, side, cBills, tonnage, pending)
+	local mechs = sideMechs[side]
+	if not mechs or #mechs == 0 then return false end
+	local counts = teamRoleCounts[teamID] or {0, 0, 0}
+	local mix = GetRoleMix(teamID)
+	local total = 0
+	local have = {}
+	for role = 1, 3 do
+		have[role] = (counts[role] or 0) + (pending[role] or 0)
+		total = total + have[role]
+	end
+	-- order roles by deficit (biggest shortfall first)
+	local roleOrder = {ROLE_FRONT, ROLE_SUPPORT, ROLE_FAST}
+	if Sloppy(POOR_BUY_CHANCE) then
+		-- poor trade: ignore the mix this time
+		for i = #roleOrder, 2, -1 do
+			local j = math.random(1, i)
+			roleOrder[i], roleOrder[j] = roleOrder[j], roleOrder[i]
+		end
+	else
+		table.sort(roleOrder, function(a, b)
+			return (mix[a] * (total + 1) - have[a]) > (mix[b] * (total + 1) - have[b])
+		end)
+	end
+	-- same random budget idea as before, so spending pace is similar, but floored at the cheapest mech we'd
+	-- actually buy (the cheapest overall is a too-slow Urbanmech, so low rolls used to buy nothing at all)
+	local cheapest = math.huge
+	for _, unitDefID in ipairs(mechs) do
+		local ud = UnitDefs[unitDefID]
+		if (tonumber(ud.customParams.speed) or 999) >= SLOW_SPEED then cheapest = math.min(cheapest, ud.metalCost) end
+	end
+	local budget = math.max(cheapest, cBills * math.random(5, 95) / 100)
+	for pass = 1, 2 do
+		for _, role in ipairs(roleOrder) do
+			local affordable = {}
+			for i = #mechs, 1, -1 do -- mechs are sorted cheapest first
+				local unitDefID = mechs[i]
+				local ud = UnitDefs[unitDefID]
+				if GetMechRole(unitDefID) == role and ud.metalCost <= budget and ud.energyCost <= tonnage
+					and (tonumber(ud.customParams.speed) or 999) >= SLOW_SPEED then
+					table.insert(affordable, unitDefID)
+					if #affordable == 3 then break end -- GUESS: choose among the 3 dearest affordable
+				end
+			end
+			if #affordable > 0 then
+				local unitDefID = affordable[math.random(1, #affordable)]
+				pending[role] = (pending[role] or 0) + 1
+				return unitDefID
+			end
+		end
+		if budget >= cBills then break end
+		budget = cBills -- the random roll was too low for anything: try again with everything we have
+	end
+	return false
+end
+
+-- Saving for waves: hold purchases until a lance worth of mechs can go out together
+local sideMedianCost = {}
+local teamLastOrderFrame = {}
+local function ShouldBuyNow(teamID, side)
+	local frame = Spring.GetGameFrame()
+	local slots = GG.TeamSlotsRemaining(teamID) or 0
+	if slots <= 0 then return true end
+	if (teamMechCounts[teamID] or 0) < 2 then -- emergency: nearly nothing on the field
+		teamLastOrderFrame[teamID] = frame
+		return true
+	end
+	if frame - (teamLastOrderFrame[teamID] or 0) > WAVE_MAX_WAIT then
+		teamLastOrderFrame[teamID] = frame
+		return true
+	end
+	local mechs = sideMechs[side]
+	if not sideMedianCost[side] then
+		sideMedianCost[side] = UnitDefs[mechs[math.ceil(#mechs / 2)]].metalCost
+	end
+	local momentum = teamMomentum[teamID] or 0
+	-- pressing (high momentum) spends sooner, regrouping (low) saves a little longer
+	local need = math.min(slots, LANCE_SIZE) * sideMedianCost[side] * GetPersona(teamID).waveSave * (1 - 0.3 * momentum)
+	if difficulty > 1 then need = need * 0.5 end -- Banker/Veteran get 1500 per mech ordered on top
+	if GG.GetTeamResource(teamID, "cbills") >= need then
+		teamLastOrderFrame[teamID] = frame
+		return true
+	end
+	return false
+end
+
+local teamLances = {} -- teamLances[teamID] = {lance, ...}
+local unitLance = {} -- unitLance[unitID] = lance
+local teamFormingLance = {} -- teamFormingLance[teamID] = lance still gathering at the dropzone
+local retreating = {} -- retreating[unitID] = frame the retreat started
+local beaconGuards = {} -- beaconGuards[unitID] = true for slow mechs parked on a beacon
+local teamScout = {} -- teamScout[teamID] = unitID of the roaming scout
+local teamLastPushStrike = {} -- teamLastPushStrike[teamID] = frame
+
+local function NewLance(teamID)
+	local lance = {
+		teamID = teamID,
+		members = {}, -- members[unitID] = unitDefID
+		count = 0,
+		state = "forming", -- forming, attack, defend, hold, regroup
+		formedFrame = Spring.GetGameFrame(),
+	}
+	return lance
+end
+
+local function LanceRemoveUnit(unitID)
+	local lance = unitLance[unitID]
+	if not lance then return end
+	unitLance[unitID] = nil
+	if lance.members[unitID] then
+		lance.members[unitID] = nil
+		lance.count = lance.count - 1
+	end
+end
+
+local function LanceAddUnit(unitID, unitDefID, teamID)
+	LanceRemoveUnit(unitID)
+	local lance = teamFormingLance[teamID]
+	if not lance then
+		lance = NewLance(teamID)
+		teamFormingLance[teamID] = lance
+		teamLances[teamID] = teamLances[teamID] or {}
+		table.insert(teamLances[teamID], lance)
+	end
+	lance.members[unitID] = unitDefID
+	lance.count = lance.count + 1
+	unitLance[unitID] = lance
+	if lance.count == 1 then
+		lance.formedFrame = Spring.GetGameFrame()
+	end
+	if lance.count >= LANCE_SIZE then
+		teamFormingLance[teamID] = nil
+		lance.state = "attack"
+		lance.target = nil
+	end
+end
+
+local function HealthFrac(unitID)
+	local hp, maxHP = Spring.GetUnitHealth(unitID)
+	if not hp or not maxHP or maxHP <= 0 then return 1 end
+	return hp / maxHP
+end
+
+-- members that can take orders right now (alive, not retreating, not heading to/inside a mech bay)
+local function LanceActiveMembers(lance)
+	local active = {}
+	for unitID, unitDefID in pairs(lance.members) do
+		if Spring.ValidUnitID(unitID) and not Spring.GetUnitIsDead(unitID) then
+			-- skip mechs on their way to a mech bay (only if the team still has one) or inside one
+			if not retreating[unitID] and not Spring.GetUnitTransporter(unitID) then
+				active[unitID] = unitDefID
+			end
+		else
+			lance.members[unitID] = nil
+			lance.count = lance.count - 1
+			unitLance[unitID] = nil
+			retreating[unitID] = nil
+		end
+	end
+	return active
+end
+
+local function LanceCentre(active)
+	local sx, sz, n = 0, 0, 0
+	for unitID in pairs(active) do
+		local x, _, z = Spring.GetUnitPosition(unitID)
+		if x then
+			sx, sz, n = sx + x, sz + z, n + 1
+		end
+	end
+	if n == 0 then return nil end
+	return sx / n, sz / n, n
+end
+
+local function BeaconCapRadius(beaconID)
+	return Spring.GetUnitRulesParam(beaconID, "BEACON_CAP_RADIUS") or DEFAULT_CAP_RADIUS
+end
+
+local function Dist2D(x1, z1, x2, z2)
+	return math.sqrt((x1 - x2)^2 + (z1 - z2)^2)
+end
+
+-- visible, hostile, ground-moving units in a circle (no beacons, no aircraft)
+local function VisibleEnemiesNear(teamID, myAlly, x, z, radius)
+	local list = {}
+	for _, unitID in ipairs(Spring.GetUnitsInCylinder(x, z, radius)) do
+		local unitTeam = Spring.GetUnitTeam(unitID)
+		if unitTeam and not Spring.AreTeamsAllied(unitTeam, teamID) and Spring.IsUnitInLos(unitID, myAlly) then
+			local unitDefID = Spring.GetUnitDefID(unitID)
+			local ud = unitDefID and UnitDefs[unitDefID]
+			if ud and unitDefID ~= BEACON_ID and ud.canMove and not ud.canFly and not Spring.GetUnitIsDead(unitID) then
+				list[#list + 1] = unitID
+			end
+		end
+	end
+	return list
+end
+
+-- number of outposts built on a beacon (more outposts = more valuable target)
+local function BeaconOutposts(beaconID)
+	local points = GG.beaconOutpostPointIDs and GG.beaconOutpostPointIDs[beaconID]
+	local n = 0
+	if points and GG.outpostIDs then
+		for _, pointID in pairs(points) do
+			if GG.outpostIDs[pointID] then n = n + 1 end
+		end
+	end
+	return n
+end
+
+-- beacons still on the map, split into ours (allied) and targets (neutral or enemy)
+local function GetBeaconsFor(teamID)
+	local ours, targets = {}, {}
+	local myAlly = select(6, Spring.GetTeamInfo(teamID))
+	local gaiaTeam = Spring.GetGaiaTeamID()
+	for beaconID in pairs(beaconIDs) do
+		if Spring.ValidUnitID(beaconID) and not Spring.GetUnitIsDead(beaconID) then
+			local beaconTeam = Spring.GetUnitTeam(beaconID)
+			local x, _, z = Spring.GetUnitPosition(beaconID)
+			local entry = {id = beaconID, x = x, z = z, team = beaconTeam, neutral = (beaconTeam == gaiaTeam)}
+			if Spring.GetUnitAllyTeam(beaconID) == myAlly then
+				table.insert(ours, entry)
+			else
+				table.insert(targets, entry)
+			end
+		else
+			beaconIDs[beaconID] = nil
+		end
+	end
+	return ours, targets, myAlly
+end
+
+-- our beacons with visible enemy units nearby, biggest threat first
+local function GetThreatenedBeacons(teamID, ours, myAlly)
+	local threatened = {}
+	for _, beacon in ipairs(ours) do
+		local radius = BeaconCapRadius(beacon.id) * THREAT_RADIUS_MULT
+		local threat = #VisibleEnemiesNear(teamID, myAlly, beacon.x, beacon.z, radius)
+		if threat > 0 then
+			beacon.threat = threat
+			table.insert(threatened, beacon)
+		end
+	end
+	table.sort(threatened, function(a, b) return a.threat > b.threat end)
+	return threatened
+end
+
+-- Beacon ranking: distance, visible enemy strength, outposts (income/value), enemy dropzone
+local function PickAttackTarget(lance, cx, cz, targets, lances, myAlly)
+	local reachable = {}
+	for _, beacon in ipairs(targets) do
+		if not IsUnreachable(lance.teamID, beacon.id) then reachable[#reachable + 1] = beacon end
+	end
+	targets = reachable
+	if #targets == 0 then return nil end
+	local ctr = lance.counter
+	if ctr and Spring.GetGameFrame() >= ctr.untilFrame then lance.counter, ctr = nil, nil end
+	if not ctr and Sloppy(POOR_TARGET_CHANCE) then -- poor trade: a random beacon
+		return targets[math.random(1, #targets)]
+	end
+	local teamID = lance.teamID
+	local persona = GetPersona(teamID)
+	local pile = VETERAN or persona.pile
+	local best, bestScore
+	for _, beacon in ipairs(targets) do
+		local others = 0
+		for _, other in ipairs(lances) do
+			if other ~= lance and other.target == beacon.id then
+				others = others + 1
+			end
+		end
+		local score = Dist2D(cx, cz, beacon.x, beacon.z)
+		local strength = #VisibleEnemiesNear(teamID, myAlly, beacon.x, beacon.z, BeaconCapRadius(beacon.id) * THREAT_RADIUS_MULT)
+		if ctr then
+			-- counter-attack: the enemy beacon nearest the one we just held, and don't shy away from defenders
+			score = 0.3 * score + 0.7 * Dist2D(ctr.x, ctr.z, beacon.x, beacon.z)
+			strength = strength * 0.4
+		end
+		score = score + 350 * strength * persona.avoid -- GUESS
+		score = score - 250 * BeaconOutposts(beacon.id) -- GUESS: outposted beacons are worth more
+		if beacon.team and GG.dropZoneBeaconIDs and GG.dropZoneBeaconIDs[beacon.team] == beacon.id then
+			score = score - 600 -- GUESS: hitting their dropzone beacon hurts them most
+		end
+		if beacon.neutral then
+			score = score - persona.neutralBonus
+		end
+		if pile then
+			score = score - 2000 * others -- GUESS: converge on one target
+		elseif beacon.neutral then
+			score = score + 1500 * others -- GUESS: spread out over neutral beacons
+		else
+			score = score - 500 * others -- GUESS: pile onto enemy beacons someone is already hitting
+		end
+		if not bestScore or score < bestScore then
+			best, bestScore = beacon, score
+		end
+	end
+	return best
+end
+
+local function ClampMap(x, z)
+	return math.max(16, math.min(Game.mapSizeX - 16, x)), math.max(16, math.min(Game.mapSizeZ - 16, z))
+end
+
+-- One long Fight order per mech straight to the destination. A flanking lance gets
+-- a Fight to its flank point with the objective queued behind it. Mechs travel at
+-- their own speed; nobody waits for the slowest.
+local function OrderLanceTo(lance, active, cx, cz, tx, tz)
+	local dist = Dist2D(cx, cz, tx, tz)
+	local dx, dz = 0, 0
+	if dist > 0 then
+		dx, dz = (tx - cx) / dist, (tz - cz) / dist
+	end
+	local fx, fz
+	if lance.flank and lance.flank ~= 0 and dist > FLANK_COMMIT then
+		fx, fz = ClampMap(tx - dz * FLANK_DISTANCE * lance.flank - dx * 200, tz + dx * FLANK_DISTANCE * lance.flank - dz * 200)
+	end
+	lance.waypoint = {x = tx, z = tz}
+	lance.waypointFrame = Spring.GetGameFrame()
+	for unitID, unitDefID in pairs(active) do
+	  if not TAC.InCombat(unitID) then -- mechs mid-fight are run by the combat loop
+		Spring.GiveOrderToUnit(unitID, CMD_UNIT_CANCEL_TARGET, EMPTY_TABLE, EMPTY_TABLE) -- drop any old priority target
+		local back = GetMechRole(unitDefID) == ROLE_SUPPORT and LANCE_SUPPORT_OFFSET or 0
+		-- small per-unit spread so the lance doesn't stack on one point
+		local ox, oz = math.random(-60, 60), math.random(-60, 60)
+		local px, pz = ClampMap(tx - dx * back + ox, tz - dz * back + oz)
+		if fx then
+			local qx, qz = ClampMap(fx + ox, fz + oz)
+			Spring.GiveOrderToUnit(unitID, CMD.FIGHT, {qx, Spring.GetGroundHeight(qx, qz), qz}, EMPTY_TABLE)
+			Spring.GiveOrderToUnit(unitID, CMD.FIGHT, {px, Spring.GetGroundHeight(px, pz), pz}, {"shift"})
+		else
+			Spring.GiveOrderToUnit(unitID, CMD.FIGHT, {px, Spring.GetGroundHeight(px, pz), pz}, EMPTY_TABLE)
+		end
+	  end
+	end
+	lance.focus = nil -- the FIGHT order replaced any focus attack
+end
+
+-- true when the lance needs a (fresh) order: never ordered, a member went idle,
+-- or the periodic refresh is due
+local function LanceWaypointReached(lance, active)
+	if not lance.waypoint then return true end
+	return Spring.GetGameFrame() - (lance.waypointFrame or 0) > LANCE_REORDER
+end
+
+-- Focus fire and tactical awareness helpers
+local function ToBool(v)
+	return v == true or v == "true" or v == "1" or v == 1
+end
+
+-- visible hostile units that can fight: anything mobile on the ground plus armed structures
+local function VisibleHostilesNear(teamID, myAlly, x, z, radius)
+	local list = {}
+	for _, unitID in ipairs(Spring.GetUnitsInCylinder(x, z, radius)) do
+		local unitTeam = Spring.GetUnitTeam(unitID)
+		if unitTeam and not Spring.AreTeamsAllied(unitTeam, teamID) and Spring.IsUnitInLos(unitID, myAlly) and not Spring.GetUnitIsDead(unitID) then
+			local unitDefID = Spring.GetUnitDefID(unitID)
+			local ud = unitDefID and UnitDefs[unitDefID]
+			if ud and unitDefID ~= BEACON_ID and not ud.canFly and (ud.canMove or (ud.weapons and #ud.weapons > 0)) then
+				list[#list + 1] = unitID
+			end
+		end
+	end
+	return list
+end
+
+local function UnitPower(unitID)
+	local hp = Spring.GetUnitHealth(unitID) or 0
+	local ud = UnitDefs[Spring.GetUnitDefID(unitID) or -1]
+	return hp * (0.5 + math.min(2, ((ud and ud.metalCost) or 0) / 20000)) -- GUESS: health weighted by c-bill value
+end
+
+-- our lance's strength vs. what it can see around it
+local function LanceStrengths(lance, active, cx, cz, myAlly)
+	local mine = 0
+	for unitID in pairs(active) do mine = mine + UnitPower(unitID) end
+	local theirs = 0
+	local hostiles = VisibleHostilesNear(lance.teamID, myAlly, cx, cz, TAC.AWARE_RADIUS)
+	for _, unitID in ipairs(hostiles) do theirs = theirs + UnitPower(unitID) end
+	return mine, theirs, #hostiles
+end
+
+-- units that stop a beacon being captured: anything of the holder's allyteam inside
+-- the capture radius that the flag manager doesn't ignore (outposts, walls, mechs...)
+local function CapBlockers(beaconID, bx, bz, myAlly)
+	local list = {}
+	local beaconAlly = Spring.GetUnitAllyTeam(beaconID)
+	if not beaconAlly or beaconAlly == myAlly then return list end
+	for _, unitID in ipairs(Spring.GetUnitsInCylinder(bx, bz, BeaconCapRadius(beaconID))) do
+		if unitID ~= beaconID and Spring.GetUnitAllyTeam(unitID) == beaconAlly and not Spring.GetUnitIsDead(unitID)
+			and not Spring.GetUnitTransporter(unitID) and (Spring.IsUnitInLos(unitID, myAlly) or Spring.IsUnitInRadar(unitID, myAlly)) then
+			local unitDefID = Spring.GetUnitDefID(unitID)
+			local ud = unitDefID and UnitDefs[unitDefID]
+			if ud and unitDefID ~= BEACON_ID and not ud.canFly and not ToBool(ud.customParams.ignoreatbeacon) then
+				list[#list + 1] = unitID
+			end
+		end
+	end
+	return list
+end
+
+-- PER-MECH COMBAT LOOP
+-- Every 0.5s, every lance mech with an enemy near it picks its own target and its own
+-- position. It keeps the target as a priority target (the game's set-target), so it keeps
+-- shooting while it moves. Rules:
+--  * it only stands still when it is at its optimal range, cool, and nobody is hitting it
+--  * the moment it takes fire it moves: side-steps and circles at its fighting range
+--  * when it runs hot it withdraws out of the target's reach, cools, then comes back
+--  * optimal range is where the bulk (70%) of the DPS from weapons with ammo left reaches
+--  * it closes in if it loses line of sight on its target
+--  * role sets the style: skirmish (scouts/skirmishers: hit, break contact, re-attack from a
+--    new angle), brawl (brawlers/vanguards/strikers: chase down what they can kill),
+--    support (missile boats/snipers: hold range, back off when rushed)
+TAC.MICRO_TICK = 15 -- frames between updates (0.5s)
+TAC.IDEAL_DPS_SHARE = 0.7 -- GUESS: optimal range = longest range at which 70% of the mech's DPS still reaches
+TAC.IDEAL_RANGE_MARGIN = 0.85 -- sit a bit inside that range
+TAC.RANGE_SLACK = 60 -- "at range" tolerance
+TAC.MOVE_REFRESH = 45 -- re-issue the move at least every 1.5s while moving
+TAC.AMMO_EMPTY = 5 -- % ammo below which a weapon is treated as dry
+TAC.AMMO_LOW = 15 -- GUESS: below this, a weapon is dry if Mech.lua also says a burst can't be fired
+TAC.PRIMARY_SHARE = 0.35 -- GUESS: a weapon with this share of the mech's DPS is its main gun
+TAC.CRIPPLED_SHARE = 0.5 -- GUESS: leave the fight when less than half the firepower can still fire
+TAC.BAY_RETRY = 10 * 30 -- re-route a retreating mech to a (now free) mech bay every 10s
+TAC.BAY_WAIT = 250 -- GUESS: wait this far from a busy mech bay
+TAC.KITE_MARGIN = 150 -- GUESS: how far outside the target's reach to stand when keeping away
+TAC.UNDER_FIRE_UNIT = 5 * 30 -- a mech counts as under fire for 5s after a hit
+TAC.STRAFE_STEP = 0.3 -- GUESS: radians per update a mech circles its target while under fire
+TAC.STRAFE_FLIP = {45, 105} -- GUESS: frames between changes of strafe direction (random in range)
+TAC.ENGAGE_MULT = 1.6 -- look for targets within this many times the mech's max range
+TAC.CHARGE_NOISE = 200 -- GUESS: how precisely a lance guesses where unseen fire comes from
+TAC.COOL_AT = {brawl = 90, support = 80, skirmish = 75} -- GUESS: % heat at which each style withdraws to cool
+TAC.COOL_DONE = 35 -- GUESS: % heat at which it re-engages
+TAC.SKIRMISH_ATTACK = {120, 180} -- GUESS: frames a skirmisher stays in for a firing pass
+TAC.SKIRMISH_BREAK = {90, 135} -- GUESS: frames it breaks contact before the next pass
+TAC.SKIRMISH_HURT = 0.06 -- GUESS: health lost during one pass that ends it early
+TAC.BRAWL_CLOSE = 0.6 -- brawlers fight at this fraction of their optimal range
+TAC.BRAWL_CHASE = 0.45 -- ...and close to this when the target is pulling away
+TAC.SUPPORT_RUSHED = 0.65 -- support backs off when an enemy is inside this fraction of its optimal range
+-- movement legs: a mech commits to one point on the ring around its target and walks it out
+TAC.LEG_MIN = 170 -- GUESS: a manoeuvring leg is at least this long (short hops left mechs turning on the spot)
+TAC.LEG_DONE = 50 -- leg finished when this close to its end point
+TAC.LEG_TIME = {75, 120} -- GUESS: frames before a new leg is picked anyway (2.5-4s)
+TAC.LEG_SWING = {0.5, 1.0} -- GUESS: radians a leg swings around the target while manoeuvring
+TAC.LEG_FLIP_CHANCE = 0.35 -- GUESS: chance each new leg reverses the circling direction
+TAC.LEG_TARGET_SHIFT = 150 -- re-plan if the target has moved this far since the leg began
+TAC.JAM_PENALTY = 2.5 -- GUESS: target score penalty (x share of DPS that is jammable) for an ECM-covered target
+TAC.JAM_MEMORY = 2 * 30 -- Mech.lua's MISSILE_TARGET_JAMMED counts as current for 2s
+TAC.COUNTER_TIME = 60 * 30 -- GUESS: after a successful defence, counter-attack for 60s
+TAC.COUNTER_MOMENTUM = 0.5 -- GUESS: extra aggression while counter-attacking
+TAC.CLEAR_RADIUS_MULT = 2.5 -- GUESS: within this many capture radii of its target beacon, a lance hunts what blocks the capture
+TAC.BLOCKER_BONUS = {brawl = 0.8, support = 1.0, skirmish = 0.5} -- GUESS: target score bonus for a capture blocker, by style
+
+local mechWeaponInfo = {} -- mechWeaponInfo[unitDefID] = {weapons = {...}, maxRange = n}
+local function GetWeaponInfo(unitDefID)
+	local info = mechWeaponInfo[unitDefID or -1]
+	if info then return info end
+	info = {weapons = {}, maxRange = 0, totalDps = 0}
+	local ud = unitDefID and UnitDefs[unitDefID]
+	for idx, w in ipairs((ud and ud.weapons) or EMPTY_TABLE) do
+		local wd = WeaponDefs[w.weaponDef]
+		if wd and (wd.range or 0) > 50 and not ((wd.interceptor or 0) ~= 0) then
+			local dmg = (wd.damages and (wd.damages[0] or wd.damages.default)) or 0
+			local dps = dmg * (wd.salvoSize or 1) * (wd.projectiles or 1) / math.max(0.1, wd.reload or 1)
+			local cp = wd.customParams or EMPTY_TABLE
+			local jam = cp.jammable
+			jam = jam == true or jam == "true" or jam == "1" or jam == 1
+			local entry = {idx = idx, range = wd.range, dps = math.max(dps, 1), ammo = cp.ammotype, minRange = tonumber(cp.minrange), jam = jam}
+			info.weapons[#info.weapons + 1] = entry
+			info.maxRange = math.max(info.maxRange, wd.range)
+			info.totalDps = info.totalDps + entry.dps
+			if not info.primary or entry.dps > info.primary.dps then info.primary = entry end
+		end
+	end
+	-- only a weapon carrying a big share of the firepower counts as "the main gun"
+	if info.primary and info.primary.dps < info.totalDps * TAC.PRIMARY_SHARE then info.primary = nil end
+	if unitDefID then mechWeaponInfo[unitDefID] = info end
+	return info
+end
+
+-- can this weapon fire? Mech.lua marks weapon_N "destroyed" when its limb is shot off
+TAC.WeaponUp = function(unitID, w)
+	if not unitID then return true end
+	local state = Spring.GetUnitRulesParam(unitID, "weapon_" .. w.idx)
+	if state == "destroyed" or state == "disabled" then return false end
+	if w.ammo then
+		local pct = Spring.GetUnitRulesParam(unitID, "ammo_" .. w.ammo) or 100
+		if pct <= TAC.AMMO_EMPTY then return false end
+		-- outofammo is set when any weapon can't fire a full burst; trust it for nearly empty bins
+		if pct <= TAC.AMMO_LOW and Spring.GetUnitRulesParam(unitID, "outofammo") == 1 then return false end
+	end
+	return true
+end
+
+-- crippled: main gun gone (lost arm, empty bin) or most firepower gone. Returns crippled, usable share
+TAC.Crippled = function(unitID, unitDefID)
+	local info = GetWeaponInfo(unitDefID)
+	if info.totalDps <= 0 then return false, 1 end
+	local up = 0
+	for _, w in ipairs(info.weapons) do
+		if TAC.WeaponUp(unitID, w) then up = up + w.dps end
+	end
+	local share = up / info.totalDps
+	if share < TAC.CRIPPLED_SHARE then return true, share end
+	if info.primary and not TAC.WeaponUp(unitID, info.primary) then return true, share end
+	return false, share
+end
+
+-- is this target covered by ECM / stealth against our guided missiles (and not NARCed or TAGed)? Mirrors Mech.lua BlockShot
+TAC.TargetJammed = function(unitID, target)
+	if GG.IsUnitNARCed and GG.IsUnitNARCed(target) then return false end
+	if GG.IsUnitTAGed and GG.IsUnitTAGed(target) then return false end
+	if GG.GetUnitUnderECCM and GG.GetUnitUnderECCM(unitID) then return true end
+	if GG.GetUnitUnderJammer and GG.GetUnitUnderJammer(target) then return true end
+	return (GG.stealthActive and GG.stealthActive[target]) and true or false
+end
+
+-- share of this mech's working firepower that ECM can stop, and whether anything else can still fire
+TAC.JamShare = function(unitID, unitDefID)
+	local info = GetWeaponInfo(unitDefID)
+	local up, jam = 0, 0
+	for _, w in ipairs(info.weapons) do
+		if TAC.WeaponUp(unitID, w) then
+			up = up + w.dps
+			if w.jam then jam = jam + w.dps end
+		end
+	end
+	if up <= 0 then return 0, false end
+	return jam / up, jam < up
+end
+
+-- optimal and max range from the weapons that can still fire (nil if nothing can fire)
+-- jammed: the target is under ECM, so leave out the missiles that can't lock it
+local function IdealRange(info, unitID, jammed)
+	local list, total = {}, 0
+	for _, w in ipairs(info.weapons) do
+		if TAC.WeaponUp(unitID, w) and not (jammed and w.jam) then
+			list[#list + 1] = w
+			total = total + w.dps
+		end
+	end
+	if total <= 0 then return nil end
+	table.sort(list, function(a, b) return a.range > b.range end)
+	local acc, minR = 0, 0
+	for _, w in ipairs(list) do
+		acc = acc + w.dps
+		if w.minRange then minR = math.max(minR, w.minRange) end
+		if acc >= total * TAC.IDEAL_DPS_SHARE then
+			return math.max(w.range * TAC.IDEAL_RANGE_MARGIN, minR * 1.2), list[1].range
+		end
+	end
+	return list[#list].range * TAC.IDEAL_RANGE_MARGIN, list[1].range
+end
+
+local micro = {} -- micro[unitID] = per-mech combat state
+TAC.MicroState = function(unitID)
+	local st = micro[unitID]
+	if not st then
+		st = {angle = 0, strafe = (unitID % 2 == 0) and 1 or -1, flipAt = 0, phase = "attack", phaseUntil = 0}
+		micro[unitID] = st
+	end
+	return st
+end
+
+TAC.Style = function(unitDefID)
+	local role = GetMechRole(unitDefID)
+	if role == ROLE_FAST then return "skirmish" end
+	if role == ROLE_SUPPORT then return "support" end
+	return "brawl"
+end
+
+TAC.SetFire = function(unitID, st, hold)
+	if hold and not st.holdFire then
+		st.holdFire = true
+		Spring.GiveOrderToUnit(unitID, CMD.FIRE_STATE, {0}, EMPTY_TABLE)
+	elseif not hold and st.holdFire then
+		st.holdFire = false
+		Spring.GiveOrderToUnit(unitID, CMD.FIRE_STATE, {2}, EMPTY_TABLE)
+	end
+end
+
+-- enemies our side can see OR has on radar: mechs fire at radar contacts, so the combat loop must handle them too
+-- (otherwise the engine's Fight order parks the mech and it trades shots standing still)
+TAC.HostilesNear = function(teamID, myAlly, x, z, radius)
+	local list = {}
+	for _, unitID in ipairs(Spring.GetUnitsInCylinder(x, z, radius)) do
+		local unitTeam = Spring.GetUnitTeam(unitID)
+		if unitTeam and not Spring.AreTeamsAllied(unitTeam, teamID) and not Spring.GetUnitIsDead(unitID)
+			and (Spring.IsUnitInLos(unitID, myAlly) or Spring.IsUnitInRadar(unitID, myAlly)) then
+			local unitDefID = Spring.GetUnitDefID(unitID)
+			local ud = unitDefID and UnitDefs[unitDefID]
+			if ud and unitDefID ~= BEACON_ID and not ud.canFly and (ud.canMove or (ud.weapons and #ud.weapons > 0)) then
+				list[#list + 1] = unitID
+			end
+		end
+	end
+	return list
+end
+
+-- pick this mech's own target: lance focus if it's reachable, else what suits its style
+TAC.PickTarget = function(unitID, unitDefID, lance, myAlly, ux, uz, ideal, myMax, style, st, frame)
+	local candidates = TAC.HostilesNear(lance.teamID, myAlly, ux, uz, math.max(myMax * TAC.ENGAGE_MULT, 700))
+	local jamShare, canHitJammed = TAC.JamShare(unitID, unitDefID)
+	local recentJam = st.target and frame and frame - (Spring.GetUnitRulesParam(unitID, "MISSILE_TARGET_JAMMED") or -99999) < TAC.JAM_MEMORY
+	local focus = lance.focus
+	if focus and Spring.ValidUnitID(focus) and not Spring.GetUnitIsDead(focus)
+		and (Spring.IsUnitInLos(focus, myAlly) or Spring.IsUnitInRadar(focus, myAlly)) then
+		local found = false
+		for _, c in ipairs(candidates) do if c == focus then found = true end end
+		if not found then candidates[#candidates + 1] = focus end -- e.g. an outpost blocking a capture
+	end
+	-- near the beacon we're taking: everything that stops the capture is a target, outposts and walls included
+	local blockers = lance.blockers
+	if blockers then
+		local have = {}
+		for _, c in ipairs(candidates) do have[c] = true end
+		for c in pairs(blockers) do
+			if not have[c] and Spring.ValidUnitID(c) and not Spring.GetUnitIsDead(c) then candidates[#candidates + 1] = c end
+		end
+	end
+	local myPower = UnitPower(unitID)
+	local best, bestScore, jamNearest, jamNearestD
+	for _, c in ipairs(candidates) do
+		local cx, _, cz = Spring.GetUnitPosition(c)
+		if cx then
+			local d = Dist2D(ux, uz, cx, cz)
+			local cDef = Spring.GetUnitDefID(c)
+			local score = d / math.max(myMax, 1)
+			if c == focus then score = score - 0.6 end
+			if c == st.target then score = score - 0.3 end -- don't flip targets every tick
+			if blockers and blockers[c] then score = score - TAC.BLOCKER_BONUS[style] * blockers[c] end
+			local jammed = jamShare > 0 and (TAC.TargetJammed(unitID, c) or (recentJam and c == st.target))
+			if jammed and not canHitJammed then
+				-- ECM and only missiles left: can't shoot it at all. Remember the nearest such enemy
+				if not jamNearestD or d < jamNearestD then jamNearest, jamNearestD = c, d end
+			else
+				if jammed then score = score + TAC.JAM_PENALTY * jamShare end -- prefer anything the missiles can lock
+				local hp = HealthFrac(c)
+				if style == "brawl" then
+					score = score - 0.8 * (1 - hp) - ((UnitPower(c) < myPower) and 0.5 or 0) -- things it can take down
+				elseif style == "skirmish" then
+					if cDef and GetMechRole(cDef) == ROLE_SUPPORT then score = score - 0.4 end -- harass the artillery
+					if UnitPower(c) > myPower * 1.5 then score = score + 0.5 end -- don't duel heavies
+					score = score - 0.3 * (1 - hp)
+				else -- support: whatever is in its band, or rushing it
+					if d < ideal * TAC.SUPPORT_RUSHED then score = score - 0.5 end
+					score = score - 0.4 * (1 - hp)
+				end
+				if not bestScore or score < bestScore then best, bestScore = c, score end
+			end
+		end
+	end
+	return best, (not best) and jamNearest or nil
+end
+
+-- one mech, one update. Returns true while it is fighting.
+TAC.MicroMech = function(lance, unitID, unitDefID, myAlly, frame)
+	local ux, _, uz = Spring.GetUnitPosition(unitID)
+	if not ux then return false end
+	local st = TAC.MicroState(unitID)
+	local style = TAC.Style(unitDefID)
+	local heat = Spring.GetUnitRulesParam(unitID, "heat") or 0
+	local ideal, myMax = IdealRange(GetWeaponInfo(unitDefID), unitID)
+	myMax = myMax or GetWeaponInfo(unitDefID).maxRange
+	local target, jammedOnly = TAC.PickTarget(unitID, unitDefID, lance, myAlly, ux, uz, ideal or myMax, myMax, style, st, frame)
+	local noLock = false
+	if not target and jammedOnly then target, noLock = jammedOnly, true end -- nothing we can lock: keep clear of it
+	if not target then
+		if st.engaged then -- fight's over for this mech: hand it back to the lance
+			st.engaged, st.target, st.leg = false, nil, nil
+			TAC.SetFire(unitID, st, false)
+			Spring.GiveOrderToUnit(unitID, CMD_UNIT_CANCEL_TARGET, EMPTY_TABLE, EMPTY_TABLE)
+			lance.waypoint = nil
+		end
+		return false
+	end
+	if noLock then
+		if st.target then -- drop the priority target so the engine can shoot anything it can hit
+			st.target = nil
+			Spring.GiveOrderToUnit(unitID, CMD_UNIT_CANCEL_TARGET, EMPTY_TABLE, EMPTY_TABLE)
+		end
+	elseif target ~= st.target then
+		st.target = target
+		Spring.GiveOrderToUnit(unitID, CMD_UNIT_SET_TARGET, {target}, EMPTY_TABLE)
+	end
+	st.engaged = true
+	if TAC.TargetJammed(unitID, target) then -- under ECM: range from the guns that can still hit it
+		ideal = IdealRange(GetWeaponInfo(unitDefID), unitID, true) or ideal
+	end
+	local counter = lance.counter and frame < lance.counter.untilFrame
+	local tx, _, tz = Spring.GetUnitPosition(target)
+	local d = Dist2D(ux, uz, tx, tz)
+	local theirReach = GetWeaponInfo(Spring.GetUnitDefID(target)).maxRange
+	local underFire = frame - (st.hitFrame or -99999) < TAC.UNDER_FIRE_UNIT
+	local hp = HealthFrac(unitID)
+
+	-- heat cycle: withdraw out of reach, hold fire, come back when cool
+	if not st.cooling and heat >= TAC.COOL_AT[style] then
+		st.cooling = true
+		st.leg = nil -- pull out now
+	elseif st.cooling and heat <= TAC.COOL_DONE then
+		st.cooling = false
+		st.strafe = -st.strafe -- come back in from a different angle
+		st.leg = nil
+	end
+	TAC.SetFire(unitID, st, st.cooling or not ideal)
+
+	local desired
+	local mustMove = underFire
+	if st.cooling or not ideal or noLock then
+		desired = theirReach + TAC.KITE_MARGIN -- out of its reach (CheckRetreats sends a dry mech to rearm)
+		mustMove = true
+	elseif style == "skirmish" then
+		-- hit and run: a short firing pass, then break contact and come back from a new angle
+		if frame >= st.phaseUntil or (st.phase == "attack" and (st.phaseHP or hp) - hp >= TAC.SKIRMISH_HURT) then
+			-- counter-attacking: longer passes, shorter breaks
+			if st.phase == "attack" then
+				st.phase, st.phaseUntil = "break", frame + math.floor(math.random(TAC.SKIRMISH_BREAK[1], TAC.SKIRMISH_BREAK[2]) * (counter and 0.5 or 1))
+				st.strafe = -st.strafe
+			else
+				st.phase, st.phaseUntil, st.phaseHP = "attack", frame + math.floor(math.random(TAC.SKIRMISH_ATTACK[1], TAC.SKIRMISH_ATTACK[2]) * (counter and 1.5 or 1)), hp
+				st.strafe = -st.strafe -- next pass from the other side
+			end
+			st.leg = nil
+		end
+		if st.phase == "break" then
+			desired = math.max(ideal, theirReach) + TAC.KITE_MARGIN
+		else
+			desired = ideal
+		end
+		mustMove = true -- skirmishers never park
+	elseif style == "brawl" then
+		desired = ideal * TAC.BRAWL_CLOSE
+		if st.lastD and d > st.lastD + 15 then desired = ideal * TAC.BRAWL_CHASE end -- it's pulling away: run it down
+		if lance.plan == "break" then desired = theirReach + TAC.KITE_MARGIN mustMove = true end
+	else -- support
+		desired = ideal
+		if ideal > theirReach + 80 or lance.plan == "kite" then
+			desired = math.max(ideal, math.min(myMax * 0.95, theirReach + TAC.KITE_MARGIN)) -- keep it at arm's length
+		end
+		if lance.plan == "break" then desired = math.max(desired, theirReach + TAC.KITE_MARGIN) mustMove = true end
+	end
+	if (lance.plan == "push" or counter) and style ~= "support" and not st.cooling then desired = desired * 0.85 end
+	st.lastD = d
+
+	-- line of sight: if our side can't see it, get close enough to see it ourselves
+	local losR = (UnitDefs[unitDefID].losRadius or myMax)
+	if not Spring.IsUnitInLos(target, myAlly) then
+		desired = math.min(desired, losR * 0.85)
+		mustMove = true
+	end
+
+	-- the one time it stands still: at optimal range, cool, and nobody is hitting it
+	local atRange = math.abs(d - desired) < TAC.RANGE_SLACK
+	if atRange and not mustMove and heat < TAC.COOL_AT[style] - 20 then
+		if st.leg then
+			Spring.GiveOrderToUnit(unitID, CMD.MOVE, {ux, Spring.GetGroundHeight(ux, uz), uz}, EMPTY_TABLE)
+			st.leg = nil
+		end
+		return true
+	end
+	-- otherwise walk a committed leg: a point on the ring at the desired range, swung around the target
+	-- while manoeuvring. A new leg when this one is done, stale, or the situation changed.
+	local leg = st.leg
+	if not leg or frame >= leg.untilFrame or leg.target ~= target or (mustMove and not leg.must)
+		or Dist2D(ux, uz, leg.x, leg.z) < TAC.LEG_DONE
+		or Dist2D(tx, tz, leg.tx, leg.tz) > TAC.LEG_TARGET_SHIFT
+		or math.abs(desired - leg.desired) > math.max(80, leg.desired * 0.25) then
+		if mustMove and math.random() < TAC.LEG_FLIP_CHANCE then st.strafe = -st.strafe end
+		local base = math.atan2(uz - tz, ux - tx)
+		local swing = mustMove and (TAC.LEG_SWING[1] + math.random() * (TAC.LEG_SWING[2] - TAC.LEG_SWING[1])) or 0
+		if d - desired > 300 then swing = swing * 0.5 end -- far off: mostly close in, a little off-axis
+		local px, pz
+		for _ = 1, 6 do
+			px, pz = ClampMap(tx + math.cos(base + st.strafe * swing) * desired, tz + math.sin(base + st.strafe * swing) * desired)
+			if not mustMove or Dist2D(ux, uz, px, pz) >= TAC.LEG_MIN then break end
+			swing = swing + 0.3 -- too short a hop: swing further round
+		end
+		st.leg = {x = px, z = pz, tx = tx, tz = tz, target = target, desired = desired, must = mustMove,
+			untilFrame = frame + math.random(TAC.LEG_TIME[1], TAC.LEG_TIME[2])}
+		Spring.GiveOrderToUnit(unitID, CMD.MOVE, {px, Spring.GetGroundHeight(px, pz), pz}, EMPTY_TABLE)
+	end
+	return true
+end
+
+-- is this mech currently run by the combat loop (so lance move orders leave it alone)?
+TAC.InCombat = function(unitID)
+	local st = micro[unitID]
+	return st and st.engaged
+end
+
+-- Lance plan from a weighted look at the fight instead of one threshold:
+-- strength, range edge, heat, health, momentum and personality.
+--  push: close in (we're stronger, or they out-range us and we can take them)
+--  kite: we out-range them, keep them at arm's length
+--  hold: even fight, everyone at their own optimal range
+--  break: losing, disengage toward friends
+local function AssessLance(lance, active, cx, cz, myAlly, persona, momentum)
+	local mine, theirs, n = LanceStrengths(lance, active, cx, cz, myAlly)
+	if n == 0 or mine <= 0 then lance.plan = nil return nil end
+	local ourIdeal, members, hot, hp = 0, 0, 0, 0
+	for unitID, unitDefID in pairs(active) do
+		local ideal = IdealRange(GetWeaponInfo(unitDefID), unitID) or 0
+		ourIdeal = ourIdeal + ideal
+		members = members + 1
+		if (Spring.GetUnitRulesParam(unitID, "heat") or 0) > 70 then hot = hot + 1 end
+		hp = hp + HealthFrac(unitID)
+	end
+	ourIdeal, hot, hp = ourIdeal / members, hot / members, hp / members
+	local theirMax, seen = 0, 0
+	for _, unitID in ipairs(VisibleHostilesNear(lance.teamID, myAlly, cx, cz, TAC.AWARE_RADIUS)) do
+		theirMax = theirMax + GetWeaponInfo(Spring.GetUnitDefID(unitID)).maxRange
+		seen = seen + 1
+	end
+	theirMax = seen > 0 and theirMax / seen or 0
+	local rangeEdge = ourIdeal - theirMax -- > 0: we out-range them
+	local ratio = (mine / math.max(theirs, 1)) * (1 + 0.25 * (momentum or 0)) * (1 - 0.3 * hot) * (0.6 + 0.4 * hp)
+	local breakAt = 1 / (persona.outgunned or 1.6)
+	if lance.state == "defend" then breakAt = breakAt / 1.5 end
+	local plan
+	if ratio < breakAt and not (rangeEdge > 150 and ratio > breakAt * 0.6) then
+		plan = "break"
+	elseif rangeEdge > 150 then
+		plan = ratio > 1.6 and "push" or "kite"
+	elseif rangeEdge < -150 then
+		plan = ratio > 0.8 and "push" or "break" -- out-ranged: close fast or leave, never sit and take it
+	elseif ratio > 1.25 then
+		plan = "push"
+	else
+		plan = "hold"
+	end
+	lance.plan = plan
+	return plan
+end
+
+-- the lance's shared target: each mech weighs it heavily but picks for itself
+local function IssueFocus(lance, active, best)
+	lance.focus = best
+	lance.waypoint = nil -- move order gets re-issued as soon as the fight is done
+	local frame = Spring.GetGameFrame()
+	local myAlly = select(6, Spring.GetTeamInfo(lance.teamID))
+	for unitID, unitDefID in pairs(active) do
+		TAC.MicroMech(lance, unitID, unitDefID, myAlly, frame)
+	end
+end
+
+-- Focus fire: the whole lance shoots the weakest / most valuable visible enemy nearby,
+-- and shoots back at long-range attackers it can see
+local function LanceFocusFire(lance, active, cx, cz, myAlly)
+	local frame = Spring.GetGameFrame()
+	local enemies = VisibleEnemiesNear(lance.teamID, myAlly, cx, cz, FOCUS_RADIUS)
+	if #enemies == 0 then
+		local attacker = lance.attacker
+		if attacker and frame - (lance.underFire or -99999) < TAC.UNDER_FIRE_TIME and Spring.ValidUnitID(attacker)
+			and not Spring.GetUnitIsDead(attacker) and Spring.IsUnitInLos(attacker, myAlly) then
+			local ax, _, az = Spring.GetUnitPosition(attacker)
+			if ax and Dist2D(cx, cz, ax, az) < TAC.RESPOND_RADIUS then enemies = {attacker} end
+		end
+	end
+	local current = lance.focus
+	if current and Spring.ValidUnitID(current) and not Spring.GetUnitIsDead(current) and Spring.IsUnitInLos(current, myAlly) then
+		local x, _, z = Spring.GetUnitPosition(current)
+		local cud = UnitDefs[Spring.GetUnitDefID(current) or -1]
+		local keepRadius = (current == lance.attacker) and TAC.RESPOND_RADIUS or FOCUS_RADIUS * 1.5
+		-- keep a structure focus only while no mobile enemy needs shooting
+		if x and Dist2D(cx, cz, x, z) < keepRadius and ((cud and cud.canMove) or #enemies == 0) then
+			return true
+		end
+	end
+	lance.focus = nil
+	if #enemies == 0 then return false end
+	local best
+	if Sloppy(POOR_TARGET_CHANCE) then -- poor trade: shoot whatever
+		best = enemies[math.random(1, #enemies)]
+	else
+		local bestScore
+		for _, unitID in ipairs(enemies) do
+			local ud = UnitDefs[Spring.GetUnitDefID(unitID)]
+			local value = math.min(1, (ud.metalCost or 0) / 20000) -- GUESS: c-bill value scale
+			local score = HealthFrac(unitID) - 0.4 * value -- GUESS: low health first, then value
+			if not bestScore or score < bestScore then
+				best, bestScore = unitID, score
+			end
+		end
+	end
+	if not best then return false end
+	IssueFocus(lance, active, best)
+	return true
+end
+
+-- at an enemy beacon with nothing mobile to shoot: destroy whatever blocks the capture, nearest first
+local function LanceClearBlockers(lance, active, target, cx, cz, myAlly)
+	local blockers = CapBlockers(target.id, target.x, target.z, myAlly)
+	local best, bestDist
+	for _, unitID in ipairs(blockers) do
+		local x, _, z = Spring.GetUnitPosition(unitID)
+		local d = x and Dist2D(cx, cz, x, z) or math.huge
+		if not bestDist or d < bestDist then best, bestDist = unitID, d end
+	end
+	if not best then return false end
+	IssueFocus(lance, active, best)
+	return true
+end
+
+-- a lance's current focus target for this team, for air sorties
+local function TeamFocusTarget(teamID)
+	for _, lance in ipairs(teamLances[teamID] or EMPTY_TABLE) do
+		local focus = lance.focus
+		if focus and Spring.ValidUnitID(focus) and not Spring.GetUnitIsDead(focus) then
+			return focus
+		end
+	end
+end
+
+-- Uplink strike at a point, used to support pushes. Banker/Veteran only cheat in the shortfall.
+local PUSH_STRIKE_COSTS = {8000, 12000, 16000} -- NAC, NPPC, Naval Laser (outpost_uplink.lua)
+local function StrikeAt(teamID, x, z)
+	local frame = Spring.GetGameFrame()
+	local canFire = GG.artyCanFire and GG.artyCanFire[teamID]
+	if not canFire or canFire > frame then return false end
+	for uplinkID in pairs(teamOutpostIDs[teamID]["OUTPOST_UPLINK"]) do
+		if Spring.ValidUnitID(uplinkID) and not Spring.GetUnitIsDead(uplinkID) then
+			local pick = math.random(math.max(1, math.min((GG.uplinkLevels and GG.uplinkLevels[uplinkID]) or 1, #PUSH_STRIKE_COSTS)))
+			local cmdDesc = (Spring.GetUnitCmdDescs(uplinkID, pick + 8) or EMPTY_TABLE)[1]
+			local cost = PUSH_STRIKE_COSTS[pick]
+			if cmdDesc then
+				local cBills = GG.GetTeamResource(teamID, "cbills")
+				if cBills < cost then
+					if difficulty > 1 then
+						GG.ChangeTeamResource(teamID, "cbills", cost - cBills)
+					else
+						return false
+					end
+				end
+				x, z = ScatterPoint(x, z)
+				Spring.GiveOrderToUnit(uplinkID, cmdDesc.id, {x, Spring.GetGroundHeight(x, z), z}, EMPTY_TABLE)
+				teamLastPushStrike[teamID] = frame
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- centre of the densest visible enemy cluster near a point
+local function EnemyClusterNear(teamID, myAlly, x, z, radius)
+	local enemies = VisibleEnemiesNear(teamID, myAlly, x, z, radius)
+	if #enemies < PUSH_STRIKE_MIN_ENEMIES then return nil end
+	local bestX, bestZ, bestN
+	for _, unitID in ipairs(enemies) do
+		local ux, _, uz = Spring.GetUnitPosition(unitID)
+		local n, sx, sz = 0, 0, 0
+		for _, other in ipairs(enemies) do
+			local ox, _, oz = Spring.GetUnitPosition(other)
+			if Dist2D(ux, uz, ox, oz) < STRIKE_CLUSTER_RADIUS then
+				n, sx, sz = n + 1, sx + ox, sz + oz
+			end
+		end
+		if not bestN or n > bestN then
+			bestX, bestZ, bestN = sx / n, sz / n, n
+		end
+	end
+	if bestN and bestN >= PUSH_STRIKE_MIN_ENEMIES then return bestX, bestZ end
+end
+
+-- fold a lance down to one mech into the nearest other active lance with room
+local function MergeLoneMech(teamID, lance, lances)
+	local unitID, unitDefID = next(lance.members)
+	if not unitID then return end
+	local ux, _, uz = Spring.GetUnitPosition(unitID)
+	local best, bestDist
+	for _, other in ipairs(lances) do
+		if other ~= lance and other.state ~= "forming" and other.count < LANCE_SIZE then
+			local ox, oz = LanceCentre(LanceActiveMembers(other))
+			if ox and ux then
+				local d = Dist2D(ux, uz, ox, oz)
+				if not bestDist or d < bestDist then
+					best, bestDist = other, d
+				end
+			end
+		end
+	end
+	if best then
+		LanceRemoveUnit(unitID)
+		best.members[unitID] = unitDefID
+		best.count = best.count + 1
+		unitLance[unitID] = best
+		best.waypoint = nil
+	end
+end
+
+local function NearestOwnSpot(teamID, ours, x, z)
+	local best, bestDist
+	for _, beacon in ipairs(ours) do
+		local d = Dist2D(x, z, beacon.x, beacon.z)
+		if not bestDist or d < bestDist then best, bestDist = beacon, d end
+	end
+	if best then return best.x, best.z end
+	local dz = dropZoneIDs[teamID]
+	if dz and Spring.ValidUnitID(dz) then
+		local dx, _, dzz = Spring.GetUnitPosition(dz)
+		return dx, dzz
+	end
+end
+
+TAC.IsLanceMech = function(unitID) return unitLance[unitID] ~= nil end
+
+-- send a mech to repair: a free mech bay, else wait beside the nearest busy one, else the nearest own beacon
+TAC.SendHome = function(unitID, teamID, ours)
+	local x, _, z = Spring.GetUnitPosition(unitID)
+	if not x then return end
+	local freeBay, freeD, anyBay, anyD
+	for bayID in pairs(teamOutpostIDs[teamID]["OUTPOST_MECHBAY"]) do
+		if Spring.ValidUnitID(bayID) and not Spring.GetUnitIsDead(bayID) then
+			local bx, _, bz = Spring.GetUnitPosition(bayID)
+			local d = Dist2D(x, z, bx, bz)
+			local cargo = Spring.GetUnitIsTransporting(bayID)
+			if not (cargo and cargo[1]) and (not freeD or d < freeD) then freeBay, freeD = bayID, d end
+			if not anyD or d < anyD then anyBay, anyD = bayID, d end
+		end
+	end
+	local st = micro[unitID]
+	if st then -- stop holding fire, shoot back on the way out
+		TAC.SetFire(unitID, st, false)
+		st.engaged, st.cooling = false, false
+	end
+	if freeBay then
+		teamMechsNeedingBays[unitID] = true -- flag cleared on unload
+		Spring.GiveOrderToUnit(unitID, CMD.LOAD_ONTO, {freeBay}, EMPTY_TABLE)
+	elseif anyBay then
+		teamMechsNeedingBays[unitID] = true
+		local bx, _, bz = Spring.GetUnitPosition(anyBay)
+		local f = math.min(1, TAC.BAY_WAIT / math.max(anyD, 1))
+		local wx, wz = ClampMap(bx + (x - bx) * f, bz + (z - bz) * f)
+		Spring.GiveOrderToUnit(unitID, CMD.MOVE, {wx, Spring.GetGroundHeight(wx, wz), wz}, EMPTY_TABLE)
+	else
+		local rx, rz = NearestOwnSpot(teamID, ours, x, z)
+		if rx then
+			Spring.GiveOrderToUnit(unitID, CMD.MOVE, {rx, Spring.GetGroundHeight(rx, rz), rz}, EMPTY_TABLE)
+		end
+	end
+end
+
+-- Retreat and repair: badly damaged, dry or crippled mechs leave the fight for a mech bay, or the nearest own beacon
+local function CheckRetreats(teamID, lance, ours)
+	local frame = Spring.GetGameFrame()
+	local persona = GetPersona(teamID)
+	local threshold = persona.retreatHP
+	if (teamMomentum[teamID] or 0) < persona.regroupAt then threshold = threshold + 0.1 end
+	for unitID in pairs(lance.members) do
+		if Spring.ValidUnitID(unitID) and not Spring.GetUnitIsDead(unitID) then
+			local hp = HealthFrac(unitID)
+			local started = retreating[unitID]
+			local t = threshold + ((lance.plan == "break") and 0.1 or 0) - ((lance.plan == "push") and 0.05 or 0)
+			-- crippled: out of ammo for the main gun, lost the arm carrying it, or under half firepower left
+			local crippled = TAC.Crippled(unitID, lance.members[unitID])
+			local inBay = Spring.GetUnitTransporter(unitID)
+			if started then
+				if not inBay and not crippled and (hp >= RETREAT_REJOIN_HP or frame - started > RETREAT_MAX_TIME) then
+					retreating[unitID] = nil -- back into the lance
+					lance.waypoint = nil
+				elseif not inBay and (frame - started) % TAC.BAY_RETRY < LANCE_TICK
+					and next(teamOutpostIDs[teamID]["OUTPOST_MECHBAY"]) then
+					TAC.SendHome(unitID, teamID, ours) -- a bay may have come free (or been built)
+				end
+			elseif (hp < t or crippled) and not inBay then
+				retreating[unitID] = frame
+				TAC.SendHome(unitID, teamID, ours)
+			end
+		end
+	end
+end
+
+-- Roaming scout: one fast mech spots for the long-range mechs
+local function UpdateScout(teamID, targets, ours)
+	local scoutID = teamScout[teamID]
+	if scoutID and (not Spring.ValidUnitID(scoutID) or Spring.GetUnitIsDead(scoutID)) then
+		teamScout[teamID], scoutID = nil, nil
+	end
+	if not scoutID then
+		if (teamMechCounts[teamID] or 0) < SCOUT_MIN_ARMY then return end
+		-- pick the fastest FAST-role mech, preferring ones whose description says scout
+		local best, bestScore
+		for _, lance in ipairs(teamLances[teamID] or EMPTY_TABLE) do
+			for unitID, unitDefID in pairs(lance.members) do
+				if GetMechRole(unitDefID) == ROLE_FAST and not retreating[unitID] and not teamMechsNeedingBays[unitID] then
+					local ud = UnitDefs[unitDefID]
+					local score = (ud.speed or 0) + (((ud.tooltip or ""):lower():find("scout")) and 1000 or 0)
+					if not bestScore or score > bestScore then best, bestScore = unitID, score end
+				end
+			end
+		end
+		if not best then return end
+		LanceRemoveUnit(best)
+		teamScout[teamID], scoutID = best, best
+		Spring.GiveOrderToUnit(best, CMD.FIRE_STATE, {1}, EMPTY_TABLE) -- return fire only, it's here to look
+	end
+	local x, _, z = Spring.GetUnitPosition(scoutID)
+	if not x then return end
+	if HealthFrac(scoutID) < SCOUT_RETREAT_HP then
+		-- hurt: go home and become an ordinary lance mech again
+		teamScout[teamID] = nil
+		Spring.GiveOrderToUnit(scoutID, CMD.FIRE_STATE, {2}, EMPTY_TABLE)
+		retreating[scoutID] = Spring.GetGameFrame()
+		local rx, rz = NearestOwnSpot(teamID, ours, x, z)
+		if rx then Spring.GiveOrderToUnit(scoutID, CMD.MOVE, {rx, Spring.GetGroundHeight(rx, rz), rz}, EMPTY_TABLE) end
+		LanceAddUnit(scoutID, Spring.GetUnitDefID(scoutID), teamID)
+		return
+	end
+	if (Spring.GetUnitCommandCount and Spring.GetUnitCommandCount(scoutID) or 0) > 0 then return end
+	-- idle: next look-out point, short of a random non-allied beacon
+	if #targets == 0 then return end
+	local beacon = targets[math.random(1, #targets)]
+	local d = Dist2D(x, z, beacon.x, beacon.z)
+	local tx, tz = beacon.x, beacon.z
+	if d > SCOUT_STANDOFF then
+		tx = beacon.x + (x - beacon.x) / d * SCOUT_STANDOFF + math.random(-150, 150)
+		tz = beacon.z + (z - beacon.z) / d * SCOUT_STANDOFF + math.random(-150, 150)
+	end
+	tx = math.max(16, math.min(Game.mapSizeX - 16, tx))
+	tz = math.max(16, math.min(Game.mapSizeZ - 16, tz))
+	Spring.GiveOrderToUnit(scoutID, CMD.MOVE, {tx, Spring.GetGroundHeight(tx, tz), tz}, EMPTY_TABLE)
+end
+
+-- where a lance in trouble should fall back to: the nearest other lance that isn't
+-- itself falling back, else the nearest own beacon / dropzone
+local function NearestFriendlySpot(teamID, lance, lances, ours, cx, cz)
+	local bx, bz, bestDist
+	for _, other in ipairs(lances) do
+		if other ~= lance and other.lastCX and other.state ~= "fallback" and other.count > 0 then
+			local d = Dist2D(cx, cz, other.lastCX, other.lastCZ)
+			if not bestDist or d < bestDist then bx, bz, bestDist = other.lastCX, other.lastCZ, d end
+		end
+	end
+	if bx then return bx, bz end
+	return NearestOwnSpot(teamID, ours, cx, cz)
+end
+
+-- fire coming from something we can't see: charge toward it or get out of its sight
+local function LanceRespondUnseen(lance, active, cx, cz, myAlly, ours)
+	local frame = Spring.GetGameFrame()
+	local attacker = lance.attacker
+	if not attacker or frame - (lance.underFire or -99999) >= TAC.UNDER_FIRE_TIME then return false end
+	if not Spring.ValidUnitID(attacker) or Spring.GetUnitIsDead(attacker) or Spring.IsUnitInLos(attacker, myAlly) then return false end
+	local ax, _, az = Spring.GetUnitPosition(attacker)
+	if not ax or Dist2D(cx, cz, ax, az) > 3000 then return false end
+	if frame - (lance.respondFrame or -99999) < 5 * 30 then return true end -- already responding
+	lance.respondFrame = frame
+	ax, az = ClampMap(ax + math.random(-TAC.CHARGE_NOISE, TAC.CHARGE_NOISE), az + math.random(-TAC.CHARGE_NOISE, TAC.CHARGE_NOISE))
+	local hp, n = 0, 0
+	for unitID in pairs(active) do hp, n = hp + HealthFrac(unitID), n + 1 end
+	if n > 0 and hp / n > 0.45 then
+		-- healthy enough: run at it so it's inside our guns
+		for unitID in pairs(active) do
+			if not TAC.InCombat(unitID) then
+				Spring.GiveOrderToUnit(unitID, CMD.FIGHT, {ax, Spring.GetGroundHeight(ax, az), az}, EMPTY_TABLE)
+			end
+		end
+	else
+		-- too beaten up: back away from it toward friends
+		local fx, fz = NearestOwnSpot(lance.teamID, ours, cx, cz)
+		if fx then
+			for unitID in pairs(active) do
+				if not TAC.InCombat(unitID) then
+					Spring.GiveOrderToUnit(unitID, CMD.MOVE, {fx, Spring.GetGroundHeight(fx, fz), fz}, EMPTY_TABLE)
+				end
+			end
+		end
+	end
+	lance.waypoint, lance.waypointFrame = {x = ax, z = az}, frame
+	return true
+end
+
+local function UpdateTeamLances(teamID)
+	local lances = teamLances[teamID]
+	if not lances then return end
+	local frame = Spring.GetGameFrame()
+	local persona = GetPersona(teamID)
+	teamMomentum[teamID] = (teamMomentum[teamID] or 0) * MOMENTUM_DECAY
+	local momentum = teamMomentum[teamID]
+	local pressing = momentum > 0.4 -- GUESS
+
+	-- launch a partial forming lance if it has waited long enough
+	local forming = teamFormingLance[teamID]
+	if forming then
+		local waited = frame - forming.formedFrame
+		local waitMult = persona.formWait * (pressing and 0.5 or 1)
+		if (forming.count >= 2 and waited > LANCE_FORM_WAIT * waitMult) or (forming.count >= 1 and waited > LANCE_FORM_WAIT_SOLO * waitMult) then
+			teamFormingLance[teamID] = nil
+			forming.state = "attack"
+			forming.target = nil
+		end
+	end
+
+	-- drop empty lances, merge lone survivors
+	for i = #lances, 1, -1 do
+		local lance = lances[i]
+		LanceActiveMembers(lance) -- prunes dead members
+		if lance.count <= 0 then
+			if teamFormingLance[teamID] == lance then teamFormingLance[teamID] = nil end
+			table.remove(lances, i)
+		elseif lance.count == 1 and lance.state ~= "forming" and #lances > 1 then
+			MergeLoneMech(teamID, lance, lances)
+			if lance.count <= 0 then table.remove(lances, i) end
+		end
+	end
+
+	local ours, targets, myAlly = GetBeaconsFor(teamID)
+	local threatened = GetThreatenedBeacons(teamID, ours, myAlly)
+
+	UpdateScout(teamID, targets, ours)
+
+	-- momentum: after a run of losses, pull back and regroup for a while
+	if momentum < persona.regroupAt and not (teamRegroupUntil[teamID] and frame < teamRegroupUntil[teamID] + REGROUP_TIME) then
+		teamRegroupUntil[teamID] = frame + REGROUP_TIME
+		for _, lance in ipairs(lances) do
+			if lance.state == "attack" or lance.state == "hold" then
+				lance.state, lance.target, lance.waypoint = "regroup", nil, nil
+			end
+		end
+	end
+
+	-- assign defenders: nearest free lance to each threatened beacon, capped by personality
+	local deployed = 0
+	for _, lance in ipairs(lances) do
+		if lance.state ~= "forming" then deployed = deployed + 1 end
+	end
+	local defendShare = persona.defendShare * (pressing and 0.5 or 1)
+	local maxDefenders = math.max(1, math.floor(deployed * defendShare + 0.5))
+	local defending = {}
+	for _, lance in ipairs(lances) do
+		if lance.state == "defend" then
+			-- keep defending while that beacon is still under threat
+			local still = false
+			for _, beacon in ipairs(threatened) do
+				if beacon.id == lance.target then still = true end
+			end
+			if still then
+				defending[lance.target] = true
+			else
+				-- held it: strike back toward where they came from instead of wandering off
+				local bx, _, bz
+				if lance.target and Spring.ValidUnitID(lance.target) then bx, _, bz = Spring.GetUnitPosition(lance.target) end
+				if bx then lance.counter = {x = bx, z = bz, untilFrame = frame + TAC.COUNTER_TIME} end
+				lance.state, lance.target, lance.waypoint, lance.progressDist = "attack", nil, nil, nil
+			end
+		end
+	end
+	local numDefending = 0
+	for _ in pairs(defending) do numDefending = numDefending + 1 end
+	for _, beacon in ipairs(threatened) do
+		if numDefending >= maxDefenders then break end
+		if not defending[beacon.id] then
+			local best, bestDist
+			for _, lance in ipairs(lances) do
+				if lance.state == "attack" or lance.state == "hold" or lance.state == "regroup" then
+					local cx, cz = LanceCentre(LanceActiveMembers(lance))
+					if cx then
+						local d = Dist2D(cx, cz, beacon.x, beacon.z)
+						if not bestDist or d < bestDist then best, bestDist = lance, d end
+					end
+				end
+			end
+			if best then
+				best.state, best.target, best.waypoint, best.flank = "defend", beacon.id, nil, 0
+				defending[beacon.id] = true
+				numDefending = numDefending + 1
+			end
+		end
+	end
+
+	-- which lances are in a fight right now (from what they reported last tick)
+	local fights = {}
+	for _, lance in ipairs(lances) do
+		if lance.state ~= "forming" and lance.lastCX and lance.count > 0
+			and (lance.focus or frame - (lance.underFire or -99999) < TAC.UNDER_FIRE_TIME) then
+			fights[#fights + 1] = lance
+		end
+	end
+
+	-- move every lance
+	for _, lance in ipairs(lances) do
+		CheckRetreats(teamID, lance, ours)
+		local active = LanceActiveMembers(lance)
+		local cx, cz = LanceCentre(active)
+		if cx then
+			lance.lastCX, lance.lastCZ = cx, cz
+		end
+		if cx and lance.state == "forming" then
+			LanceFocusFire(lance, active, cx, cz, myAlly) -- defend the dropzone while gathering
+		elseif cx then
+			-- outgunned: disengage as a group toward friends, then try again
+			if lance.state ~= "fallback" and lance.state ~= "regroup" then
+				local counterBonus = (lance.counter and frame < lance.counter.untilFrame) and TAC.COUNTER_MOMENTUM or 0
+				local plan = AssessLance(lance, active, cx, cz, myAlly, persona, momentum + (pressing and 0.3 or 0) + counterBonus)
+				if plan == "break" then
+					lance.state, lance.fallbackUntil, lance.target, lance.focus, lance.assist = "fallback", frame + TAC.FALLBACK_TIME, nil, nil, nil
+					local fx, fz = NearestFriendlySpot(teamID, lance, lances, ours, cx, cz)
+					if fx then
+						for unitID in pairs(active) do
+							Spring.GiveOrderToUnit(unitID, CMD.MOVE, {fx, Spring.GetGroundHeight(fx, fz), fz}, EMPTY_TABLE)
+						end
+					end
+					lance.waypoint, lance.waypointFrame = {x = fx or cx, z = fz or cz}, frame
+				end
+			end
+			if lance.state == "fallback" and frame >= (lance.fallbackUntil or 0) then
+				lance.state, lance.waypoint, lance.progressDist = "attack", nil, nil
+			end
+
+			-- regroup: gather at the nearest own beacon until the regroup window ends
+			if lance.state == "regroup" then
+				if frame >= (teamRegroupUntil[teamID] or 0) then
+					lance.state, lance.target = "attack", nil
+				else
+					local rx, rz = NearestOwnSpot(teamID, ours, cx, cz)
+					if rx and LanceWaypointReached(lance, active) and Dist2D(cx, cz, rx, rz) > LANCE_GATHER_RADIUS then
+						lance.flank = 0
+						OrderLanceTo(lance, active, cx, cz, rx, rz)
+					end
+					LanceFocusFire(lance, active, cx, cz, myAlly)
+				end
+			end
+
+			-- assist: a lance not in a fight goes to help a nearby lance that is
+			if (lance.state == "attack" or lance.state == "hold") and not lance.focus
+				and frame - (lance.underFire or -99999) >= TAC.UNDER_FIRE_TIME then
+				for _, other in ipairs(fights) do
+					if other ~= lance and other.state ~= "fallback" and Dist2D(cx, cz, other.lastCX, other.lastCZ) < TAC.ASSIST_RADIUS then
+						lance.state, lance.assist, lance.waypoint = "assist", other, nil
+						break
+					end
+				end
+			end
+			if lance.state == "assist" then
+				local other = lance.assist
+				local stillFighting = other and other.count > 0 and other.lastCX and other.state ~= "fallback"
+					and (other.focus or frame - (other.underFire or -99999) < TAC.UNDER_FIRE_TIME)
+				if not stillFighting then
+					lance.state, lance.assist, lance.waypoint, lance.progressDist = "attack", nil, nil, nil
+				else
+					local engaged = LanceFocusFire(lance, active, cx, cz, myAlly)
+					if not engaged and (LanceWaypointReached(lance, active) or frame - (lance.waypointFrame or 0) > 10 * 30) then
+						lance.flank = 0
+						OrderLanceTo(lance, active, cx, cz, other.lastCX, other.lastCZ)
+					end
+				end
+			end
+
+			-- validate current target
+			local target
+			if lance.target and Spring.ValidUnitID(lance.target) then
+				local x, _, z = Spring.GetUnitPosition(lance.target)
+				target = {id = lance.target, x = x, z = z}
+			end
+			if lance.state == "attack" and target and Spring.GetUnitAllyTeam(target.id) == myAlly then
+				-- we took it: hold a moment so it can be outposted / defended, then move on
+				lance.state, lance.holdUntil = "hold", frame + (pressing and 0 or LANCE_HOLD_TIME)
+			end
+			if lance.state ~= "attack" then lance.blockers = nil end
+			if lance.state == "hold" and frame >= (lance.holdUntil or 0) then
+				lance.state, lance.target, target = "attack", nil, nil
+			end
+			if lance.state == "attack" and not target then
+				local beacon = PickAttackTarget(lance, cx, cz, targets, lances, myAlly)
+				if beacon then
+					lance.target, lance.waypoint, lance.progressDist, lance.blockers = beacon.id, nil, nil, nil
+					target = beacon
+					-- flanking: if another lance already has this target, come in from a side
+					local others = 0
+					for _, other in ipairs(lances) do
+						if other ~= lance and other.target == beacon.id and other.state == "attack" then others = others + 1 end
+					end
+					lance.flank = (others == 0) and 0 or ((others % 2 == 1) and 1 or -1)
+				end
+			end
+
+			if lance.state == "attack" or lance.state == "defend" or lance.state == "hold" then
+				-- shoot first: shared target, or whoever is shooting at us
+				local engaged = LanceFocusFire(lance, active, cx, cz, myAlly) or LanceRespondUnseen(lance, active, cx, cz, myAlly, ours) or lance.microEngaged
+				if target and lance.state ~= "hold" then
+					local capR = BeaconCapRadius(target.id)
+					local d = Dist2D(cx, cz, target.x, target.z)
+					-- closing on an enemy beacon: what blocks the capture is fair game for every mech (combat loop
+					-- weighs them), and becomes the lance's shared target whenever no enemy mech is the focus
+					lance.blockers = nil
+					if lance.state == "attack" and d < capR * TAC.CLEAR_RADIUS_MULT then
+						local list = CapBlockers(target.id, target.x, target.z, myAlly)
+						if #list > 0 then
+							lance.blockers = {}
+							for _, b in ipairs(list) do
+								local bud = UnitDefs[Spring.GetUnitDefID(b) or -1]
+								lance.blockers[b] = (bud and bud.canMove) and 0.4 or 1 -- outposts and walls get the full pull
+							end
+							local f = lance.focus
+							local fud = f and Spring.ValidUnitID(f) and UnitDefs[Spring.GetUnitDefID(f) or -1]
+							if not (fud and fud.canMove) then
+								engaged = LanceClearBlockers(lance, active, target, cx, cz, myAlly) or engaged
+							end
+						end
+					end
+					if not engaged and LanceWaypointReached(lance, active) then
+						OrderLanceTo(lance, active, cx, cz, target.x, target.z)
+					end
+					-- can't get there? give up on this beacon for a while and pick another
+					if lance.state == "attack" then
+						if engaged then
+							lance.progressFrame = frame
+						elseif not lance.progressDist or d < lance.progressDist - TAC.STUCK_MIN_PROGRESS then
+							lance.progressDist, lance.progressFrame = d, frame
+						elseif frame - (lance.progressFrame or frame) > TAC.STUCK_CHECK_TIME and d > capR * 1.5 then
+							MarkUnreachable(teamID, target.id)
+							lance.target, lance.waypoint, lance.progressDist = nil, nil, nil
+						end
+					end
+					-- time an uplink strike with the push
+					if lance.state == "attack" and d < PUSH_STRIKE_RANGE
+						and frame - (teamLastPushStrike[teamID] or -99999) > 30 * 30 then
+						local sx, sz = EnemyClusterNear(teamID, myAlly, target.x, target.z, PUSH_STRIKE_RANGE * 0.6)
+						if sx then StrikeAt(teamID, sx, sz) end
+					end
+				elseif not target and lance.state == "attack" and not engaged then
+					-- nothing left to take: hunt the nearest enemy
+					local unitID = next(active)
+					local enemyID = unitID and Spring.GetUnitNearestEnemy(unitID, 99999, true)
+					if enemyID and LanceWaypointReached(lance, active) then
+						local ex, _, ez = Spring.GetUnitPosition(enemyID)
+						if ex then OrderLanceTo(lance, active, cx, cz, ex, ez) end
+					end
+				end
+			end
+		end
+	end
+end
+
+-- every 0.5s: each lance mech near an enemy runs its own combat loop
+local function UpdateTeamMicro(teamID)
+	local frame = Spring.GetGameFrame()
+	local myAlly = select(6, Spring.GetTeamInfo(teamID))
+	for _, lance in ipairs(teamLances[teamID] or EMPTY_TABLE) do
+		local any = false
+		for unitID, unitDefID in pairs(LanceActiveMembers(lance)) do
+			if lance.state == "fallback" then
+				local st = micro[unitID]
+				if st and st.engaged then -- disengaging as a group: let the fallback order stand
+					st.engaged, st.target, st.leg, st.cooling = false, nil, nil, false
+					TAC.SetFire(unitID, st, false)
+				end
+			elseif TAC.MicroMech(lance, unitID, unitDefID, myAlly, frame) then
+				any = true
+			end
+		end
+		lance.microEngaged = any
+	end
+end
+
+-- a member went idle: force its lance to re-issue orders on the next tick.
+-- Returns true if the lance layer owns this mech (forming lances just wait).
+local function LanceUnitIdle(unitID)
+	local lance = unitLance[unitID]
+	if lance then
+		lance.waypoint = nil
+		lance.focus = nil
+		return true
+	end
+	for _, scoutID in pairs(teamScout) do
+		if scoutID == unitID then return true end -- the scout picks its next point on the tick
+	end
+	if beaconGuards[unitID] then return true end -- stays put on its beacon
+	return false
+end
+
+-- a mech came out of a dropship or mech bay: rejoin its old lance or join the forming one
+local function LanceUnitReady(unitID, unitDefID, teamID)
+	retreating[unitID] = nil
+	if (tonumber(UnitDefs[unitDefID].customParams.speed) or 999) < SLOW_SPEED then
+		-- too slow to keep up with anyone: guard the nearest beacon we own
+		beaconGuards[unitID] = true
+		local x, _, z = Spring.GetUnitPosition(unitID)
+		local ours = GetBeaconsFor(teamID)
+		local gx, gz = NearestOwnSpot(teamID, ours, x, z)
+		if gx then
+			Spring.GiveOrderToUnit(unitID, CMD.FIGHT, {gx, Spring.GetGroundHeight(gx, gz), gz}, EMPTY_TABLE)
+		end
+		return
+	end
+	local lance = unitLance[unitID]
+	if lance and lance.count > 0 then
+		lance.waypoint = nil
+	else
+		LanceAddUnit(unitID, unitDefID, teamID)
+	end
+end
+
+-- momentum and intel bookkeeping, called from UnitDestroyed / UnitGiven
+local function LanceOnUnitDestroyed(unitID, unitDefID, teamID, attackerTeam)
+	retreating[unitID] = nil
+	micro[unitID] = nil
+	beaconGuards[unitID] = nil
+	for _, seen in pairs(enemySeen) do seen[unitID] = nil end
+	local ud = UnitDefs[unitDefID]
+	if not ud or ud.customParams.baseclass ~= "mech" then return end
+	if AI_TEAMS[teamID] then MomentumChange(teamID, -MOMENTUM_LOSS) end
+	if attackerTeam and AI_TEAMS[attackerTeam] and not Spring.AreTeamsAllied(teamID, attackerTeam) then
+		MomentumChange(attackerTeam, MOMENTUM_KILL)
+	end
+end
+
+-- a lance member took damage: remember it's in a fight and who's shooting
+local function LanceOnUnitDamaged(unitID, unitTeam, attackerID, attackerTeam)
+	if attackerTeam and not Spring.AreTeamsAllied(unitTeam, attackerTeam) and unitLance[unitID] then
+		TAC.MicroState(unitID).hitFrame = Spring.GetGameFrame() -- this mech starts moving
+	end
+	local lance = unitLance[unitID]
+	if not lance or not attackerTeam or Spring.AreTeamsAllied(unitTeam, attackerTeam) then return end
+	lance.underFire = Spring.GetGameFrame()
+	if attackerID then lance.attacker = attackerID end
+end
+
+local function LanceOnUnitGiven(unitID, unitDefID, newTeam, oldTeam)
+	if unitDefID ~= BEACON_ID then return end
+	if AI_TEAMS[newTeam] then MomentumChange(newTeam, MOMENTUM_BEACON) end
+	if AI_TEAMS[oldTeam] then MomentumChange(oldTeam, -MOMENTUM_BEACON) end
+end
+--------------------------------------------------------------------------------
+-- END LANCE COMBAT LAYER
+--------------------------------------------------------------------------------
+
+-- STRATEGIC OUTPOST PLACEMENT ---------------------------------------------------------------
+-- Every one of our beacons gets a "frontness" from 0 (safe rear) to 1 (front line): how close it is to
+-- enemy-held beacons (neutral ones count as half a threat), ranked against our other beacons and also
+-- measured in absolute distance, plus a bump if enemies are at the beacon right now.
+-- Each outpost type then scores the beacon by its role:
+--   front line (defence):       Garrison, Turret Control
+--   near the front (support):   Mech Bay, Sensor, EWAR, Artillery, Vehicle Pad
+--   deep rear (protect these):  Aircon, C3 Array, Uplink, Cruise Missile Launcher
+-- All values here are GUESSES to tune in playtests. Functions live in TAC to stay under the 200-local limit.
+TAC.FRONT_NEAR = 1500 -- an enemy beacon this close makes ours fully front line
+TAC.FRONT_FAR_MIN = 5000 -- ...and this far (or half the map diagonal if bigger) makes it fully rear
+TAC.NEUTRAL_DIST_MULT = 1.6 -- neutral beacons count as if this much further away than enemy ones
+TAC.FRONT_THREAT_BONUS = 0.35 -- added to frontness while enemies are at the beacon
+TAC.ARTY_REACH = 7500 * 0.9 -- Long Tom range 7500: only worth it if an enemy beacon is in reach
+TAC.LAUNCHER_REACH = 13000 * 0.95 -- cruise missile range 13000
+TAC.SENSOR_USEFUL = 4500 -- sensor/EWAR radar 2500: further than this from the enemy they see/jam little
+TAC.DEBUG_OUTPOSTS = false -- true: echo each outpost choice with the beacon's frontness
+
+-- SPENDING: mechs come first. Outposts, outpost upgrades, turrets and (Regular) cruise missiles only spend
+-- C-Bills above what the next wave of mechs needs, outposts are capped by army size, and a destroyed
+-- outpost isn't replaced for a while. All GUESSES to tune.
+TAC.OUTPOST_BASE = 3 -- outposts allowed with no army at all (the dropzone's opening three)
+TAC.OUTPOSTS_PER_MECH = 0.5 -- plus one more for every two mechs on the field
+TAC.OPENING_TIME = 3 * 60 * 30 -- the dropzone's first outposts in the opening 3 minutes skip the reserve
+TAC.REBUILD_DELAY = 180 * 30 -- wait 3 minutes before re-outposting a point whose outpost was destroyed
+TAC.beaconRebuildFrame = {} -- beaconRebuildFrame[beaconID] = frame before which we don't outpost it
+
+-- C-Bills kept back for the next wave: same size of wave Spam saves for, none if there are no mech slots free
+TAC.MechReserve = function(teamID)
+	local slots = GG.TeamSlotsRemaining(teamID) or 0
+	if slots <= 0 then return 0 end
+	local side = GG.teamSide[teamID]
+	local mechs = side and sideMechs[side]
+	if not mechs or #mechs == 0 then return 0 end
+	local reserve = math.min(slots, LANCE_SIZE) * UnitDefs[mechs[math.ceil(#mechs / 2)]].metalCost
+	if difficulty > 1 then reserve = reserve * 0.5 end -- Banker/Veteran get 1500 per mech ordered on top
+	return reserve
+end
+
+TAC.SpareCBills = function(teamID)
+	return GG.GetTeamResource(teamID, "cbills") - TAC.MechReserve(teamID)
+end
+
+-- outposts we own plus ones ordered and on their way
+TAC.OutpostTotal = function(teamID)
+	local total = 0
+	for _, count in pairs(teamOutpostCounts[teamID] or EMPTY_TABLE) do total = total + count end
+	for pointID in pairs(TAC.orderedOutposts) do
+		local outpostID = GG.outpostIDs[pointID]
+		local name, team = TAC.PointOutpostType(pointID)
+		if team == teamID and type(outpostID) ~= "number" then total = total + 1 end
+	end
+	return total
+end
+
+TAC.Bell = function(f, centre, width)
+	local d = (f - centre) / width
+	return math.max(0, 1 - d * d)
+end
+
+TAC.OUTPOST_ROLES = { -- weight = function(f, info) for frontness f and beacon info
+	OUTPOST_GARRISON      = function(f, info) return 2.0 * f * f * (info.threatened and 2 or 1) end,
+	OUTPOST_TURRETCONTROL = function(f, info) return 1.6 * f * f * (info.threatened and 1.5 or 1) end,
+	OUTPOST_MECHBAY       = function(f, info) return 1.5 * TAC.Bell(f, 0.6, 0.4) * (info.typeCounts.OUTPOST_MECHBAY == 0 and 2 or 1) end,
+	OUTPOST_VEHICLEPAD    = function(f, info) return 1.0 * TAC.Bell(f, 0.65, 0.35) end,
+	OUTPOST_SENSOR        = function(f, info) return 1.0 * TAC.Bell(f, 0.7, 0.3) * (info.dEnemy <= TAC.SENSOR_USEFUL and 1 or 0.2) end,
+	OUTPOST_EWAR          = function(f, info) return 0.9 * TAC.Bell(f, 0.7, 0.3) * (info.dEnemy <= TAC.SENSOR_USEFUL and 1 or 0.2) end,
+	OUTPOST_ARTILLERY     = function(f, info) return info.dEnemyBeacon <= TAC.ARTY_REACH and 1.2 * TAC.Bell(f, 0.6, 0.35) or 0 end,
+	OUTPOST_AIRCON        = function(f, info) return 1.3 * (1 - f) ^ 2 end,
+	OUTPOST_UPLINK        = function(f, info) return 1.3 * (1 - f) ^ 2 end,
+	OUTPOST_LAUNCHER      = function(f, info) return info.dEnemyBeacon <= TAC.LAUNCHER_REACH and 1.0 * (1 - f) ^ 2 or 0 end,
+	OUTPOST_C3ARRAY       = function(f, info)
+		-- more mechs than command capacity: C3 is urgent, but still placed as far back as we can
+		if info.needC3 then return 4 * (1 - f) + 0.5 end
+		return 1.0 * (1 - f) ^ 2
+	end,
+}
+TAC.STACKABLE_OUTPOSTS = {OUTPOST_GARRISON = true, OUTPOST_TURRETCONTROL = true} -- fine to have two at one beacon
+
+-- distance from (x, z) to the nearest enemy beacon, nearest neutral beacon (scaled) and enemy start
+TAC.EnemyDistances = function(teamID, targets, x, z)
+	local dBeacon, dAny = math.huge, math.huge
+	for _, b in ipairs(targets) do
+		local d = Dist2D(x, z, b.x, b.z)
+		if b.neutral then
+			dAny = math.min(dAny, d * TAC.NEUTRAL_DIST_MULT)
+		else
+			dBeacon = math.min(dBeacon, d)
+			dAny = math.min(dAny, d)
+		end
+	end
+	if dBeacon == math.huge then -- no enemy beacon on the map: fall back to enemy start positions
+		local gaiaTeam = Spring.GetGaiaTeamID()
+		for _, otherTeam in ipairs(Spring.GetTeamList()) do
+			if otherTeam ~= gaiaTeam and not Spring.AreTeamsAllied(otherTeam, teamID) then
+				local sx, _, sz = Spring.GetTeamStartPosition(otherTeam)
+				if sx and sx > 0 then dBeacon = math.min(dBeacon, Dist2D(x, z, sx, sz)) end
+			end
+		end
+		dAny = math.min(dAny, dBeacon)
+	end
+	return dAny, dBeacon
+end
+
+-- frontness 0..1 of one of our beacons, plus the facts the outpost roles need
+TAC.BeaconFrontInfo = function(teamID, beaconID)
+	local ours, targets, myAlly = GetBeaconsFor(teamID)
+	local bx, _, bz = Spring.GetUnitPosition(beaconID)
+	if not bx then return nil end
+	local dAny, dBeacon = TAC.EnemyDistances(teamID, targets, bx, bz)
+	-- absolute: how near the enemy is in elmos
+	local far = math.max(TAC.FRONT_FAR_MIN, 0.5 * math.sqrt(Game.mapSizeX ^ 2 + Game.mapSizeZ ^ 2))
+	local fAbs = 1
+	if dAny < math.huge then
+		fAbs = math.max(0, math.min(1, (far - dAny) / (far - TAC.FRONT_NEAR)))
+	else
+		fAbs = 0.5
+	end
+	-- relative: share of our other beacons that are further from the enemy than this one
+	local f = fAbs
+	if #ours > 1 then
+		local further = 0
+		for _, b in ipairs(ours) do
+			if b.id ~= beaconID and TAC.EnemyDistances(teamID, targets, b.x, b.z) > dAny then
+				further = further + 1
+			end
+		end
+		f = 0.5 * fAbs + 0.5 * further / (#ours - 1)
+	end
+	local threatened = #VisibleEnemiesNear(teamID, myAlly, bx, bz, BeaconCapRadius(beaconID) * THREAT_RADIUS_MULT) > 0
+	if threatened then f = math.min(1, f + TAC.FRONT_THREAT_BONUS) end
+	return {f = f, dEnemy = dAny, dEnemyBeacon = dBeacon, threatened = threatened}
+end
+
+-- what we ordered at each point, until the outpost lands: orderedOutposts[pointID] = {name = ..., team = ...}
+-- (game_outposts only stores true for an ordered point, so without this three outposts ordered together
+-- could all be the same type)
+TAC.orderedOutposts = {}
+
+-- the outpost type at a point: landed (from its unitDef) or still on its way (from our order)
+TAC.PointOutpostType = function(pointID)
+	local outpostID = GG.outpostIDs[pointID]
+	if type(outpostID) == "number" and Spring.ValidUnitID(outpostID) then
+		TAC.orderedOutposts[pointID] = nil
+		return UnitDefs[Spring.GetUnitDefID(outpostID)].name:upper()
+	end
+	local ordered = TAC.orderedOutposts[pointID]
+	if ordered and (outpostID or pendingOutpostPoints[pointID]) then return ordered.name, ordered.team end
+	TAC.orderedOutposts[pointID] = nil -- order refused, or the outpost has since died
+end
+
+-- outpost types standing or on their way at this beacon
+TAC.BeaconOutpostTypes = function(beaconID)
+	local types = {}
+	for _, pointID in pairs(GG.beaconOutpostPointIDs[beaconID] or EMPTY_TABLE) do
+		local name = TAC.PointOutpostType(pointID)
+		if name then types[name] = (types[name] or 0) + 1 end
+	end
+	return types
+end
+
+-- best outpost for this beacon, or nil if we can't place one
+TAC.ChooseOutpost = function(teamID, beaconID)
+	local info = TAC.BeaconFrontInfo(teamID, beaconID)
+	if not info then return nil end
+	local counts = teamOutpostCounts[teamID]
+	info.typeCounts = {}
+	for _, name in ipairs(AI_OUTPOST_OPTIONS) do
+		info.typeCounts[name] = counts[AI_OUTPOST_DEFS[name]] or 0
+	end
+	for pointID, ordered in pairs(TAC.orderedOutposts) do -- plus ones still on their way
+		local name, team = TAC.PointOutpostType(pointID)
+		if team == teamID and info.typeCounts[name] then info.typeCounts[name] = info.typeCounts[name] + 1 end
+	end
+	info.needC3 = teamMechCounts[teamID] > ((info.typeCounts.OUTPOST_C3ARRAY + 1) * 4)
+		or (GG.TeamSlotsRemaining(teamID) or 0) <= 0 -- no mech slots left: command capacity is what we need
+	local here = TAC.BeaconOutpostTypes(beaconID)
+	local bestName, bestScore = nil, 0
+	for _, name in ipairs(AI_OUTPOST_OPTIONS) do
+		local role = TAC.OUTPOST_ROLES[name]
+		if role and AI_CMDS["CMD_" .. name] then
+			local score = role(info.f, info)
+			score = score / (1 + 0.5 * info.typeCounts[name]) -- spread out: each one we own makes another less useful
+			if here[name] then score = score * (TAC.STACKABLE_OUTPOSTS[name] and 0.6 or 0.15) end
+			score = score * (0.85 + 0.3 * math.random()) -- a little variety between games
+			if score > bestScore then bestName, bestScore = name, score end
+		end
+	end
+	if TAC.DEBUG_OUTPOSTS and bestName then
+		Spring.Echo(string.format("SpamBot team %d: beacon %d frontness %.2f (enemy %.0f away%s) -> %s",
+			teamID, beaconID, info.f, info.dEnemy, info.threatened and ", under attack" or "", bestName))
+	end
+	return bestName
+end
+
 local function Outpost(beaconID, teamID)
 	beaconID = beaconID or GG.dropZoneBeaconIDs[teamID]
 	if not beaconID then 
@@ -204,7 +2168,8 @@ local function Outpost(beaconID, teamID)
 	if not AI_TEAMS[teamID] or beaconTeam ~= teamID then
 		return false
 	end
-	if not GG.beaconOutpostPointIDs[beaconID] or beaconOutpostCounts[beaconID] == #(GG.beaconOutpostPointIDs[beaconID]) then -- beacon's not deployed yet or fully outposted
+	local outpostPointID = GG.beaconOutpostPointIDs[beaconID] and FreeOutpostPoint(beaconID)
+	if not outpostPointID then -- beacon's not deployed yet, fully outposted, or every free point already has an order queued
 		--Spring.Echo("Outpost 1 (return false, full count) BID:", beaconID, "TID:", teamID, beaconOutpostCounts[beaconID], #(GG.beaconOutpostPointIDs[beaconID]))
 		return false 
 	end 
@@ -214,28 +2179,36 @@ local function Outpost(beaconID, teamID)
 		return true
 	elseif beaconID then -- gonna outpost a point, could still be nil if dropZoneBeaconIDs is behind the times
 		--Spring.Echo("Outpost 3", unitID, teamID, beaconOutpostCounts[unitID], GG.beaconOutpostPointIDs[unitID])
-		-- C3 if we have more mechs than capacity, otherwise try just randomly picking
-		local randPick = teamMechCounts[teamID] > ((teamOutpostCounts[teamID][UnitDefNames["outpost_c3array"].id] + 1) * 4) and 1 or math.random(#AI_OUTPOST_OPTIONS)
-		local cmd = "CMD_" .. AI_OUTPOST_OPTIONS[randPick]
+		if (TAC.beaconRebuildFrame[beaconID] or 0) > Spring.GetGameFrame() then return false end -- lost one here recently
+		if Spring.GetUnitRulesParam(outpostPointID, "secure") == 0 then return false end -- under attack: game_outposts refuses
+		-- mechs first: outposts are capped by army size and only bought with C-Bills to spare after the next wave.
+		-- Exceptions: a C3 when we're out of mech slots, and the dropzone's opening outposts.
+		local slotsFull = (GG.TeamSlotsRemaining(teamID) or 0) <= 0
+		local total = TAC.OutpostTotal(teamID)
+		local overCap = total >= TAC.OUTPOST_BASE + TAC.OUTPOSTS_PER_MECH * (teamMechCounts[teamID] or 0)
+		if overCap and not slotsFull then return false end
+		-- pick the outpost whose role suits where this beacon sits relative to the front
+		local choice = TAC.ChooseOutpost(teamID, beaconID)
+		if not choice then return false end
+		local cmd = "CMD_" .. choice
+		local urgentC3 = slotsFull and choice == "OUTPOST_C3ARRAY"
+		if overCap and not urgentC3 then return false end
+		local opening = Spring.GetGameFrame() < TAC.OPENING_TIME and total < TAC.OUTPOST_BASE
+		-- checked before Banker's cheat below, which otherwise makes every outpost free
+		if not (urgentC3 or opening) and TAC.SpareCBills(teamID) < (difficulty > 1 and 0 or AI_CMDS[cmd].cost) then
+			return false
+		end
 		--Spring.Echo("AI team", teamID, "has", (teamOutpostCounts[teamID][UnitDefNames["outpost_c3array"].id] + 1) * 4, "slots and", teamMechCounts[teamID], "mechs. Choice is", cmd)
 		if difficulty > 1 then -- cheat the required resources in
 			GG.ChangeTeamResource(teamID, "cbills", AI_CMDS[cmd].cost)
 		end
 		if GG.GetTeamResource(teamID, "cbills") > AI_CMDS[cmd].cost then
-			-- outpostPointIDs[outpostID] = outpostPointID
-			-- outpostIDs[outpostPointID] = outpostID
-			-- need to check available slot rather than just picking...
-			for slot, outpostPointID in pairs(GG.beaconOutpostPointIDs[beaconID]) do
-				local currOutpost = GG.outpostIDs[outpostPointID]
-				if not currOutpost then -- found free slot
-					GG.Delay.DelayCall(Spring.GiveOrderToUnit, {outpostPointID, AI_CMDS[cmd].id, {}, {}}, 1)
-					beaconOutpostCounts[beaconID] = (beaconOutpostCounts[beaconID] or 0) + 1
-					--Spring.Echo("Outpost 4 (return true with cmd) BID:", beaconID, "TID:", teamID, beaconOutpostCounts[beaconID], GG.beaconOutpostPointIDs[beaconID], slot, cmd)
-					return true
-				end
-			end
-			--Spring.Echo("Outpost 5 (return false no free slot) BID:", beaconID, "TID:", teamID, beaconOutpostCounts[beaconID], #(GG.beaconOutpostPointIDs[beaconID]))
-			return false
+			-- reserve the point now so other Outpost calls this frame pick a different one;
+			-- OrderOutpost counts it only if game_outposts accepts the order
+			pendingOutpostPoints[outpostPointID] = true
+			TAC.orderedOutposts[outpostPointID] = {name = choice, team = teamID}
+			GG.Delay.DelayCall(OrderOutpost, {beaconID, outpostPointID, teamID, AI_CMDS[cmd].id}, 1)
+			return true
 		end
 		--Spring.Echo("Outpost 6 (return false not enough c-bill) BID:", beaconID, "TID:", teamID, beaconOutpostCounts[beaconID], #(GG.beaconOutpostPointIDs[beaconID]))
 		return false
@@ -262,50 +2235,35 @@ local function Spam(teamID)
 	if unitID and Spring.ValidUnitID(unitID) then
 		local cmdDescs = Spring.GetUnitCmdDescs(unitID)
 		local side = GG.teamSide[teamID]
+		if not sideMechs[side] or #sideMechs[side] == 0 then return end -- no mechs known for this side
+		if not ShouldBuyNow(teamID, side) then return end -- saving up for a full wave
 		orderSizes[teamID] = 0
+		local pendingRoles = {} -- roles already in this order, for PickMechByRole
 		while orderSizes[teamID] < GG.TeamSlotsRemaining(teamID) do
 			--Spring.Echo("COMPARING:", orderSizes[teamID], GG.TeamSlotsRemaining(teamID))
 			local buildID
-			if difficulty > 1 then
+			if difficulty > 1 then -- Banker and Veteran
 				GG.ChangeTeamResource(teamID, "cbills", 1500)
-				if difficulty > 2 then
-					GG.ChangeTeamResource(teamID, "cbills", 2500)
-					if difficulty == 4 then -- Assaults only
-						buildID = -sideAssaults[side][math.random(1, #sideAssaults[side])]
-					elseif difficulty == 3 then -- jumpers only
-						buildID = -sideJumpers[side][math.random(1, #sideJumpers[side])]
-					end
-					GG.ChangeTeamResource(teamID, "tonnage", 100)
-				else
-					buildID = SimpleReverseSearch(sideMechs[side], 
-							math.max(UnitDefs[sideMechs[side][1]].metalCost, 
-							GG.GetTeamResource(teamID, "cbills") * math.random(5, 95)/100), 
-							GG.GetTeamResource(teamID, "tonnage"))
-				end
-			else
-				--local cmdDesc = cmdDescs[math.random(1, #cmdDescs)]
-				buildID = SimpleReverseSearch(sideMechs[side], 
-						math.max(UnitDefs[sideMechs[side][1]].metalCost, 
-						GG.GetTeamResource(teamID, "cbills") * math.random(5, 95)/100), 
-						GG.GetTeamResource(teamID, "tonnage"))
 			end
+			buildID = PickMechByRole(teamID, side, GG.GetTeamResource(teamID, "cbills"), GG.GetTeamResource(teamID, "tonnage"), pendingRoles)
 			if buildID then
 				GG.Delay.DelayCall(Spring.GiveOrderToUnit, {unitID, -buildID, EMPTY_TABLE, EMPTY_TABLE}, 1)
 				orderSizes[teamID] = orderSizes[teamID] + 1
 				--Spring.Echo("Adding to order;", orderSizes[teamID], UnitDefs[-buildID] and UnitDefs[-buildID].name or "wtf", GG.TeamSlotsRemaining(teamID))
 			elseif orderSizes[teamID] == 0 then 
 				-- couldn't find any affordable mechs, try upgrading 
-				local beaconID = teamBeacons[teamID][math.random(#teamBeacons[teamID])]
+				local beacons = teamBeacons[teamID]
+				local beaconID = #beacons > 0 and beacons[math.random(#beacons)] or nil -- nil falls back to the dropzone beacon
 				if not Outpost(beaconID, teamID) then
-				
+
 					-- outpost failed, try upgrading dropship
-					local nextLevel = teamDropshipOutposts[teamID] + 1
+					local nextLevel = (teamDropshipOutposts[teamID] or 1) + 1
 					if nextLevel <= 3 then
 						local cost = AI_CMDS["CMD_DROPZONE_" .. nextLevel].cost
 						if difficulty > 1 then
 							GG.ChangeTeamResource(teamID, "cbills", cost)
 						end
-						if GG.GetTeamResource(teamID, "cbills") > cost then
+						if GG.GetTeamResource(teamID, "cbills") > cost and TAC.SpareCBills(teamID) >= (difficulty > 1 and 0 or cost) then
 							GG.Delay.DelayCall(Spring.GiveOrderToUnit, {unitID, AI_CMDS["CMD_DROPZONE_" .. nextLevel].id, EMPTY_TABLE, EMPTY_TABLE}, 1)
 							teamDropshipOutposts[teamID] = nextLevel
 						end
@@ -318,76 +2276,96 @@ local function Spam(teamID)
 	end
 end
 
-local availablePerks = {} -- availablePerks[unitID] = {cmdDescID = true, ...}
-local availablePerkCounts = {} -- availablePerkCounts[unitID] = number
+-- Perk() reads what is still buyable from the unit's command menu each time instead of keeping its own list,
+-- so a purchase that fails (not enough XP or C-Bills yet) is simply tried again later.
+local APP_DONE_PATTERNS = {"%(Trained%)", "%(Installed%)", "%(Purchased%)"}
 
-local function Perk(unitID, unitDefID, perkID, firstTime)
-	local ud = UnitDefs[unitDefID]
-	local cp = ud.customParams
-	if firstTime then
-		availablePerks[unitID] = {}
-		availablePerkCounts[unitID] = 0
-		local cmdDescs = Spring.GetUnitCmdDescs(unitID)
-		for id, cmdDesc in pairs(cmdDescs) do
-			if cmdDesc.action:find("perk") then
-				availablePerks[unitID][id] = true
-				availablePerkCounts[unitID] = availablePerkCounts[unitID] + 1
-			end
-		end
+local function AppAvailable(cmdDesc)
+	local appType = GG.appDefTypes[cmdDesc.id]
+	if appType ~= "perks" and appType ~= "upgrades" then return false end
+	if cmdDesc.disabled then return false end -- unit_perks disables apps that can't be afforded right now
+	for _, pattern in ipairs(APP_DONE_PATTERNS) do
+		if (cmdDesc.name or ""):find(pattern) then return false end -- every level already bought
 	end
-	if cp.baseclass == "mech" and Spring.GetUnitExperience(unitID) < GG.PERK_XP_COST then
-		return 
-	end -- TODO: check for cost of c-bill outposts, its not in the cmdDesc, it's in the perkDef!
-	local ID
-	local count = availablePerkCounts[unitID]
-	if not perkID and count and count > 0 then -- attempt to compare number with nil, via UnitDestroyed
-		local cmdDescs = Spring.GetUnitCmdDescs(unitID)
-		ID = math.random(1, #cmdDescs)
-		while not (availablePerks[unitID][ID]) do
-			ID = math.random(1, #cmdDescs)
-		end
-		perkID = cmdDescs[ID].id
-	end
-	if perkID and ID then
-		availablePerks[unitID][ID] = false
-		availablePerkCounts[unitID] = count - 1
-		GG.Delay.DelayCall(Spring.GiveOrderToUnit, {unitID, perkID, EMPTY_TABLE, EMPTY_TABLE}, 1)
+	return true
+end
+
+local function BuyPerk(unitID, perkID)
+	if not Spring.ValidUnitID(unitID) or Spring.GetUnitIsDead(unitID) then return end
+	local index = Spring.FindUnitCmdDesc(unitID, perkID)
+	local cmdDesc = index and Spring.GetUnitCmdDescs(unitID, index)[1]
+	if cmdDesc and AppAvailable(cmdDesc) then
+		Spring.GiveOrderToUnit(unitID, perkID, EMPTY_TABLE, EMPTY_TABLE)
 	end
 end
 
-local availableMods = {} -- availableMods[unitID] = {cmdDescID = true, ...}
-local availableModsCounts = {} -- availableModsCounts[unitID] = number
+-- perkID is a preferred perk; if the unit can't take it now a random available one is bought instead
+local function Perk(unitID, unitDefID, perkID)
+	if not Spring.ValidUnitID(unitID) or Spring.GetUnitIsDead(unitID) then return end
+	local cp = UnitDefs[unitDefID].customParams
+	if cp.baseclass == "mech" and Spring.GetUnitExperience(unitID) < GG.PERK_XP_COST then
+		return
+	end -- TODO: check for cost of c-bill outposts, its not in the cmdDesc, it's in the perkDef!
+	if cp.baseclass ~= "mech" and TAC.SpareCBills(Spring.GetUnitTeam(unitID)) <= 0 then
+		return -- outpost/dropship upgrades cost C-Bills: mechs first
+	end
+	local options = {}
+	local preferredAvailable = false
+	for _, cmdDesc in pairs(Spring.GetUnitCmdDescs(unitID) or EMPTY_TABLE) do
+		if AppAvailable(cmdDesc) then
+			options[#options + 1] = cmdDesc.id
+			if cmdDesc.id == perkID then preferredAvailable = true end
+		end
+	end
+	if not preferredAvailable then
+		if #options == 0 then return end
+		perkID = options[math.random(#options)]
+	end
+	GG.Delay.DelayCall(BuyPerk, {unitID, perkID}, 1)
+end
 
--- TODO: generalise Perk instead of this copy paste job, complicated by the fact that mods are in bay menu but apply to mech
+-- Mods are read from the mechbay menu each time, like perks. A mod is only bought when unit_perks can price it
+-- for this mech (fixed price, or applyTo() true with a priceFunction): otherwise its costFunction gets a nil
+-- amount and AllowCommand errors in perk_defs deductSalvage. unit_perks does not check the price itself.
+local function ModPrice(appDef, mechDefID)
+	if appDef.applyTo and not appDef.applyTo(mechDefID) then return nil end -- mod doesn't apply to this mech
+	if appDef.price then return appDef.price end
+	if appDef.applyTo and appDef.priceFunction then return appDef.priceFunction(mechDefID) end
+	return nil -- unit_perks has no cached price for it
+end
+
+local function ModAvailable(cmdDesc, mechDefID, salvage)
+	if GG.appDefTypes[cmdDesc.id] ~= "mods" or cmdDesc.disabled then return false end
+	local name = cmdDesc.name or ""
+	-- already applied, mech fully modded, or would remove a conflicting mod
+	if name:find("%(Applied%)") or name:find("Fully") or name:find("%(Conflict%)") then return false end
+	local appDef = GG.appDefs[cmdDesc.id]
+	local price = appDef and ModPrice(appDef, mechDefID)
+	return price ~= nil and (Spring.IsNoCostEnabled() or price <= salvage)
+end
+
+local function BuyMod(unitID, mechbayID, modID)
+	if not Spring.ValidUnitID(mechbayID) or Spring.GetUnitIsDead(mechbayID) then return end
+	if (Spring.GetUnitIsTransporting(mechbayID) or EMPTY_TABLE)[1] ~= unitID then return end -- mech left the bay
+	local index = Spring.FindUnitCmdDesc(mechbayID, modID)
+	local cmdDesc = index and Spring.GetUnitCmdDescs(mechbayID, index)[1]
+	local salvage = GG.GetTeamResource(Spring.GetUnitTeam(mechbayID), "salvage")
+	if cmdDesc and ModAvailable(cmdDesc, Spring.GetUnitDefID(unitID), salvage) then
+		Spring.GiveOrderToUnit(mechbayID, modID, EMPTY_TABLE, EMPTY_TABLE)
+	end
+end
+
 local function Mod(unitID, mechbayID, salvage)
-	if not availableMods[unitID] then -- first time, setup
-		availableMods[unitID] = {}
-		availableModsCounts[unitID] = 0
-		local cmdDescs = Spring.GetUnitCmdDescs(mechbayID)
-		for id, cmdDesc in pairs(cmdDescs) do
-			if cmdDesc.action:find("mod") then
-				availableMods[unitID][id] = true
-				availableModsCounts[unitID] = availableModsCounts[unitID] + 1
-			end
+	if not Spring.ValidUnitID(unitID) or not Spring.ValidUnitID(mechbayID) then return end
+	local mechDefID = Spring.GetUnitDefID(unitID)
+	local options = {}
+	for _, cmdDesc in pairs(Spring.GetUnitCmdDescs(mechbayID) or EMPTY_TABLE) do
+		if ModAvailable(cmdDesc, mechDefID, salvage or 0) then
+			options[#options + 1] = cmdDesc.id
 		end
 	end
-	local modID, cost, ID
-	if availableModsCounts[unitID] > 0 then
-		--Spring.Echo("Available mods for", UnitDefs[Spring.GetUnitDefID(unitID)].name, availableModsCounts[unitID])
-		local cmdDescs = Spring.GetUnitCmdDescs(mechbayID)
-		local ID = math.random(1, #cmdDescs)
-		while not (availablePerks[unitID][ID]) do
-			ID = math.random(1, #cmdDescs)
-			--Spring.Echo("I'm in a loop", ID)
-		end
-		modID = cmdDescs[ID].id
-		--Spring.Echo("Mod selected for", UnitDefs[Spring.GetUnitDefID(unitID)].name, cmdDescs[ID].name)
-	end	
-	if modID and ID then -- TODO: lookup cost of mod, it's not in the cmdDesc but in the perkDef...
-		availableMods[unitID][ID] = false
-		availableModsCounts[unitID] = availableModsCounts[unitID] - 1
-		GG.Delay.DelayCall(Spring.GiveOrderToUnit, {mechbayID, modID, EMPTY_TABLE, EMPTY_TABLE}, 1)
-	end
+	if #options == 0 then return end
+	GG.Delay.DelayCall(BuyMod, {unitID, mechbayID, options[math.random(#options)]}, 1)
 end
 
 local function RunAndJump(unitID, unitDefID, cmdID, spotNum, replace)
@@ -402,11 +2380,13 @@ local function RunAndJump(unitID, unitDefID, cmdID, spotNum, replace)
 	local speed = UnitDefs[unitDefID].speed
 	local distCovered = speed * jumpReload
 	-- find target
+	if not spotNum and #flagSpots == 0 then return end -- no beacons known yet
 	local spot = flagSpots[spotNum or math.random(1, #flagSpots)]
+	if not spot then return end
 	local offsetX = math.random(50, 150)
 	local offsetZ = math.random(50, 150)
-	offsetX = offsetX * -1 ^ (offsetX % 2)
-	offsetZ = offsetZ * -1 ^ (offsetZ % 2)
+	offsetX = offsetX * (-1) ^ (offsetX % 2)
+	offsetZ = offsetZ * (-1) ^ (offsetZ % 2)
 	local target = {x = spot.x + offsetX, z = spot.z + offsetZ}
 	local cx, _, cz = Spring.GetUnitPosition(unitID)
 	local targetVector = {x = target.x - cx, z = target.z - cz}
@@ -455,7 +2435,9 @@ local function GetSpotTarget(teamID, filter)
 		local enemyBeacons = {}
 		for beaconID, beaconTeamID in pairs(beaconIDs) do
 			--Spring.Echo("GST Loop", beaconID, beaconTeamID, teamID)
-			if beaconTeamID ~= teamID then
+			-- was beaconTeamID ~= teamID, which also hit allied beacons; check live owner's allyteam
+			local liveTeam = Spring.ValidUnitID(beaconID) and Spring.GetUnitTeam(beaconID)
+			if liveTeam and not Spring.AreTeamsAllied(liveTeam, teamID) and liveTeam ~= Spring.GetGaiaTeamID() then
 				table.insert(enemyBeacons, beaconID)
 			end
 		end
@@ -465,20 +2447,24 @@ local function GetSpotTarget(teamID, filter)
 			--Spring.Echo("GetSpotTarget2", teamID, Spring.GetUnitTeam(targetID), filter, #enemyBeacons, targetID)
 			spot.x, _, spot.z = Spring.GetUnitPosition(targetID)
 		end
-	else
+		if not spot then return end -- no enemy-held beacon to hit
+	elseif #flagSpots > 0 then
 		-- any flag, ours or theirs
 		spot = flagSpots[math.random(1, #flagSpots)]
 	end
+	if not spot or not spot.x then return nil end -- nothing to target; callers must check
 	local offsetX = math.random(50, 150)
 	local offsetZ = math.random(50, 150)
-	offsetX = offsetX * -1 ^ (offsetX % 2)
-	offsetZ = offsetZ * -1 ^ (offsetZ % 2)
+	offsetX = offsetX * (-1) ^ (offsetX % 2)
+	offsetZ = offsetZ * (-1) ^ (offsetZ % 2)
 	return spot.x + offsetX, 0, spot.z + offsetZ
 end
 
 
 
 local function GetUnitTarget(unitID, teamID, range)
+	local focus = TeamFocusTarget(teamID) -- support whatever a lance is shooting
+	if focus then return focus end
 	local outpost = next(teamTargets[teamID])
 	return outpost or Spring.GetUnitNearestEnemy(unitID, range or 9999999, true)
 end
@@ -487,31 +2473,57 @@ local function Wander(unitID, cmd)
 	if Spring.ValidUnitID(unitID) then
 		--GG.Delay.DelayCall(Spring.GiveOrderToUnit, {unitID, CMD.MOVE_STATE, {2}, {}}, 1)
 		if cmd then
-			GG.Delay.DelayCall(Spring.GiveOrderToUnit, {unitID, cmd, {GetSpotTarget(_, false)}, EMPTY_TABLE}, 1)
+			local x, y, z = GetSpotTarget(nil, false)
+			if x then
+				GG.Delay.DelayCall(Spring.GiveOrderToUnit, {unitID, cmd, {x, y, z}, EMPTY_TABLE}, 1)
+			end
 		end
-		GG.Delay.DelayCall(Spring.GiveOrderToUnit, {unitID, CMD.FIGHT, {GetSpotTarget(_, false)}, {"shift"}}, 1)
+		local x, y, z = GetSpotTarget(nil, false)
+		if x then
+			GG.Delay.DelayCall(Spring.GiveOrderToUnit, {unitID, CMD.FIGHT, {x, y, z}, {"shift"}}, 1)
+		end
 	end
 end
 
 local function CallStrike(unitID, cmd, func, param1, param2)
 	if Spring.ValidUnitID(unitID) then
-		if Spring.GetUnitIsDead(unitID) then
-			uplinkIDs[unitID] = nil
+		if Spring.GetUnitIsDead(unitID) or not cmd then
 			return
 		end
 		-- TODO: track enemy units rather than just spamming at beacons
 		-- in this case cmd should be passed
 		--Spring.Echo("CallStrike", unitID, cmd, func, params)
-		GG.Delay.DelayCall(Spring.GiveOrderToUnit, {unitID, cmd, {func(param1, param2)}, EMPTY_TABLE}, 1)
+		local params = {func(param1, param2)}
+		if params[1] == nil then return end -- no target found
+		GG.Delay.DelayCall(Spring.GiveOrderToUnit, {unitID, cmd, params, EMPTY_TABLE}, 1)
 	end
 end
 
--- TODO: properly lookup costs
+-- strike prices from outpost_uplink.lua artyWeaponInfo (NAC, NPPC, Naval Laser)
 local UPLINK_CMD_COSTS = {
 	8000,
+	12000,
 	16000,
-	360000,
 }
+
+-- Fire an uplink strike at an enemy beacon. Banker/Veteran only cheat in the
+-- shortfall for a strike that is actually being fired (was: 8k + up to 360k a minute).
+local function FireUplinkStrike(unitID, cmdID, teamID, cost)
+	if not Spring.ValidUnitID(unitID) or Spring.GetUnitIsDead(unitID) or not cmdID then return end
+	local x, y, z = GetSpotTarget(teamID, true)
+	if not x then return end -- no enemy beacon to hit
+	local cBills = GG.GetTeamResource(teamID, "cbills")
+	if cBills < cost then
+		if difficulty > 1 then
+			GG.ChangeTeamResource(teamID, "cbills", cost - cBills)
+		else
+			return
+		end
+	end
+	x, z = ScatterPoint(x, z) -- human-like imperfect aim (none on Veteran)
+	y = Spring.GetGroundHeight(x, z)
+	GG.Delay.DelayCall(Spring.GiveOrderToUnit, {unitID, cmdID, {x, y, z}, EMPTY_TABLE}, 1)
+end
 
 local function CleanTeamOutPosts(teamID, outpostName, unitID)
 	if unitID then
@@ -524,7 +2536,7 @@ end
 local TC_RANGE = UnitDefs[AI_OUTPOST_DEFS["OUTPOST_TURRETCONTROL"]].buildDistance
 
 local function TurretControlCalls(teamID)
-	local cBills = GG.GetTeamResource(teamID, "cbills")
+	local cBills = TAC.SpareCBills(teamID) -- only what the next wave of mechs doesn't need
 	local runningTotal = 0
 	for unitID in pairs(teamOutpostIDs[teamID]["OUTPOST_TURRETCONTROL"]) do
 		local likeToBuy = {}
@@ -532,19 +2544,15 @@ local function TurretControlCalls(teamID)
 		for i, cmdDesc in pairs(cmdDescs) do
 			if not cmdDesc.disabled and cmdDesc.id < 0 then
 				local unitDef = UnitDefs[-cmdDesc.id]
-				if unitDef.metalCost < cBills + runningTotal then
-					runningTotal = runningTotal + unitDef.metalCost
+				-- only consider turrets we can still afford after what earlier turret controls have spent
+				if unitDef.metalCost < cBills - runningTotal then
 					table.insert(likeToBuy, cmdDesc.id)
 				end
 			end
 		end
 		if #likeToBuy > 0 then
-			local buildID
-			if #likeToBuy == 1 then
-				buildID = likeToBuy[1]
-			else
-				buildID = likeToBuy[math.random(1,#likeToBuy)]
-			end
+			local buildID = likeToBuy[math.random(1, #likeToBuy)]
+			runningTotal = runningTotal + UnitDefs[-buildID].metalCost
 			local cx, cy, cz = Spring.GetUnitPosition(unitID)
 			local params = {cx + math.random(50, TC_RANGE), cy, cz + math.random(50, TC_RANGE)}
 			Spring.GiveOrderToUnit(unitID, buildID, params, EMPTY_TABLE)
@@ -564,9 +2572,11 @@ local function LauncherCalls(teamID)
 			-- attack
 			--Spring.Echo("Nuke 'em!")
 			local targetID = GetUnitTarget(unitID, teamID)
-			Spring.GiveOrderToUnit(unitID, CMD.ATTACK, {targetID}, EMPTY_TABLE)
-		elseif queued == 0 then
-			-- stockpile more
+			if targetID then
+				Spring.GiveOrderToUnit(unitID, CMD.ATTACK, {targetID}, EMPTY_TABLE)
+			end
+		elseif queued == 0 and (difficulty > 1 or TAC.SpareCBills(teamID) > 0) then
+			-- stockpile more (Regular only with C-Bills to spare after the next wave of mechs)
 			if difficulty > 1 then
 				GG.ChangeTeamResource(teamID, "cbills", 10000)
 			end
@@ -640,20 +2650,16 @@ local function UplinkCalls(teamID)
 			--CleanTeamOutPosts(teamID, "OUTPOST_UPLINK", unitID)
 		else
 			-- always try arty first as well as others
-			local cBills = GG.GetTeamResource(teamID, "cbills")
-			local randPick = math.random(GG.uplinkLevels[unitID]) 
-			local artyCmdDesc = Spring.GetUnitCmdDescs(unitID, randPick + 8)[1]
-			if difficulty > 1 then -- cheat the required resources in
-				GG.ChangeTeamResource(teamID, "cbills", UPLINK_CMD_COSTS[1])
-				GG.ChangeTeamResource(teamID, "cbills", UPLINK_CMD_COSTS[randPick])
-			end
-			if cBills > UPLINK_CMD_COSTS[1] then
+			local randPick = math.random(math.max(1, math.min(GG.uplinkLevels[unitID] or 1, #UPLINK_CMD_COSTS)))
+			local artyCmdDesc = (Spring.GetUnitCmdDescs(unitID, randPick + 8) or EMPTY_TABLE)[1]
+			local cost = UPLINK_CMD_COSTS[randPick]
+			if artyCmdDesc and (difficulty > 1 or GG.GetTeamResource(teamID, "cbills") >= cost) then
 				local currFrame = Spring.GetGameFrame()
 				if artyFrame <= currFrame then
-					CallStrike(unitID, artyCmdDesc.id, GetSpotTarget, teamID, true)
+					FireUplinkStrike(unitID, artyCmdDesc.id, teamID, cost)
 				else -- not ready yet, try again when it is ready
-					GG.Delay.DelayCall(CallStrike, {unitID, artyCmdDesc.id, GetSpotTarget, teamID, true}, artyFrame - currFrame)
-				end	
+					GG.Delay.DelayCall(FireUplinkStrike, {unitID, artyCmdDesc.id, teamID, cost}, artyFrame - currFrame)
+				end
 			end
 			--[[if randPick > 1 and cBills > UPLINK_CMD_COSTS[randPick] then
 				local cmdDesc = Spring.GetUnitCmdDescs(unitID, randPick + 8)[1] -- skip irrelevant cmdDescs
@@ -667,7 +2673,7 @@ local function UplinkCalls(teamID)
 	end
 end
 
-local WAIT_TIME = 45 * 30 -- 45s
+local WAIT_TIME = 3 * 30 -- 3s (was 45s); lance mechs are re-ordered by UpdateTeamLances
 local function UnitIdleCheck(unitID, unitDefID, teamID)
 	if Spring.GetUnitIsDead(unitID) or not Spring.ValidUnitID(unitID) then return false end
 	local cmdQueueSize = (Spring.GetUnitCommandCount and Spring.GetUnitCommandCount(unitID)) or 0-- or Spring.GetCommandQueue(unitID, 0) or 0
@@ -677,6 +2683,9 @@ local function UnitIdleCheck(unitID, unitDefID, teamID)
 	end
 	local ud = UnitDefs[unitDefID]
 	local cp = ud.customParams
+	if cp.baseclass == "mech" and LanceUnitIdle(unitID) and not teamMechsNeedingBays[unitID] then
+		return -- the lance layer will give it new orders on its next tick
+	end
 	if cp.baseclass == "mech" then -- vehicles handled by unit_vehiclePad as they are always 'automated'
 		local mechbayID = next(teamOutpostIDs[teamID]["OUTPOST_MECHBAY"])--teamMechbayIDs[teamID]) 
 		if mechbayID and not Spring.GetUnitIsDead(mechbayID) and teamMechsNeedingBays[unitID] then -- in need of repair, go to a mechbay first
@@ -707,7 +2716,7 @@ local OUTPOST_FUNCTION_ALIASES = {
 function gadget:UnitLoaded(unitID, unitDefID, unitTeam, transportID, transportTeam)
 	--if teamMechbayIDs[transportTeam][transportID] then
 	if teamOutpostIDs[transportTeam]["OUTPOST_MECHBAY"][transportID] then
-		Mod(unitID, transportID, GG.GetTeamResource(teamID, "salvage"))
+		Mod(unitID, transportID, GG.GetTeamResource(transportTeam, "salvage"))
 	end
 end
 
@@ -738,6 +2747,7 @@ function gadget:UnitCreated(unitID, unitDefID, teamID)
 			-- set engagement range to weapon 1 range
 			Spring.SetUnitMaxRange(unitID, closeRange)
 			teamMechCounts[teamID] = teamMechCounts[teamID] + 1
+			RoleCountChange(teamID, unitDefID, 1)
 		elseif GG.outpostDefs[unitDefID] then
 			if AI_OUTPOST_DEFS[unitDef.name:upper()] then
 				teamOutpostCounts[teamID][unitDefID] = teamOutpostCounts[teamID][unitDefID] + 1
@@ -747,10 +2757,6 @@ function gadget:UnitCreated(unitID, unitDefID, teamID)
 				Perk(unitID, unitDefID, nil, true)
 			end
 		end
-		if difficulty > 2 then -- harder AI tonnage cheats, needs storage to do so
-			GG.SetTeamStorage(teamID, "tonnage", 1000000)
-			GG.ChangeTeamResource(teamID, "tonnage", 1000000)
-		end
 	end
 end
 
@@ -758,6 +2764,9 @@ function gadget:UnitUnloaded(unitID, unitDefID, teamID, transportID, transportTe
 	if AI_TEAMS[teamID] then
 		local ud = UnitDefs[unitDefID]
 		local cp = ud.customParams
+		if transportID and Spring.GetUnitDefID(transportID) == AI_OUTPOST_DEFS["OUTPOST_MECHBAY"] then
+			teamMechsNeedingBays[unitID] = nil -- repaired and rearmed
+		end
 		if AI_OUTPOST_DEFS[ud.name:upper()] then
 			-- TODO: really this should be updated here, but creates an even worse race condition than having it upon ordering
 			--[[local beaconID = Spring.GetUnitRulesParam(unitID, "beaconID")
@@ -776,18 +2785,21 @@ function gadget:UnitUnloaded(unitID, unitDefID, teamID, transportID, transportTe
 			Perk(unitID, unitDefID, nil, true)
 		elseif cp.jumpjets then
 			--Spring.Echo("JUMP MECH!")
-			Perk(unitID, unitDefID, PERK_JUMP_RANGE, true)
-			RunAndJump(unitID, unitDefID)
+			Perk(unitID, unitDefID, PERK_JUMP)
+			LanceUnitReady(unitID, unitDefID, teamID) -- was RunAndJump(unitID, unitDefID)
+			Spring.SetUnitMaxRange(unitID, ud.customParams.maxrange) -- also undoes the out-of-ammo range cut
 		elseif cp.baseclass == "mech" then
 			--Spring.Echo("MECH!")
 			Perk(unitID, unitDefID, nil, true)
-			Wander(unitID, tonumber(cp.tonnage) <= 35 and CMD.MOVE)
+			LanceUnitReady(unitID, unitDefID, teamID) -- was Wander(unitID, tonumber(cp.tonnage) <= 35 and CMD.MOVE)
 			Spring.SetUnitMaxRange(unitID, ud.customParams.maxrange)
 		end
 	end
 end
 
 function gadget:UnitDestroyed(unitID, unitDefID, teamID, attackerID, attackerDefID, attackerTeam)
+	LanceOnUnitDestroyed(unitID, unitDefID, teamID, attackerTeam)
+	teamMechsNeedingBays[unitID] = nil
 	if AI_TEAMS[teamID] then
 	
 		local beaconID = Spring.GetUnitRulesParam(unitID, "beaconID") -- not cleared until 5 frames later by game_outposts
@@ -799,8 +2811,8 @@ function gadget:UnitDestroyed(unitID, unitDefID, teamID, attackerID, attackerDef
 			for _, name in pairs(AI_OUTPOST_OPTIONS) do
 				teamOutpostIDs[teamID][name][unitID] = nil
 			end
-			-- try building a new outpost
-			Outpost(beaconID, teamID)
+			-- don't replace it straight away: mechs first, and the once-a-minute check rebuilds it later
+			TAC.beaconRebuildFrame[beaconID] = Spring.GetGameFrame() + TAC.REBUILD_DELAY
 		elseif UnitDefs[unitDefID].name:find("dropzone") then -- TODO: "DROPZONE_IDS[unitDefID] then" should work here
 			dropZoneIDs[teamID] = nil
 			-- TODO: why doesn't it get auto-switched like it does for player? Presume it is a widget so isn't executed as unsynced?
@@ -810,6 +2822,8 @@ function gadget:UnitDestroyed(unitID, unitDefID, teamID, attackerID, attackerDef
 			end
 		elseif UnitDefs[unitDefID].customParams.baseclass == "mech" then
 			teamMechCounts[teamID] = teamMechCounts[teamID] - 1
+			RoleCountChange(teamID, unitDefID, -1)
+			LanceRemoveUnit(unitID)
 			Spam(teamID)
 		end
 	end
@@ -825,6 +2839,11 @@ function gadget:UnitDestroyed(unitID, unitDefID, teamID, attackerID, attackerDef
 end
 
 function gadget:UnitGiven(unitID, unitDefID, newTeam, oldTeam)
+	LanceOnUnitGiven(unitID, unitDefID, newTeam, oldTeam)
+	if unitLance[unitID] then
+		LanceRemoveUnit(unitID)
+		RoleCountChange(oldTeam, unitDefID, -1)
+	end
 	if unitDefID == BEACON_ID then
 		beaconIDs[unitID] = newTeam
 		table.insert(teamBeacons[newTeam], unitID)
@@ -837,7 +2856,7 @@ function gadget:UnitGiven(unitID, unitDefID, newTeam, oldTeam)
 			end
 		end
 		if toRemove > 0 then
-			table.remove(teamBeacons[oldTeam], i)
+			table.remove(teamBeacons[oldTeam], toRemove)
 		end
 		if AI_TEAMS[newTeam] then
 			Outpost(unitID, newTeam)
@@ -863,7 +2882,34 @@ end
 	return true
 end]]
 
+function gadget:UnitDamaged(unitID, unitDefID, unitTeam, damage, paralyzer, weaponDefID, projectileID, attackerID, attackerDefID, attackerTeam)
+	if AI_TEAMS[unitTeam] then
+		LanceOnUnitDamaged(unitID, unitTeam, attackerID, attackerTeam)
+	end
+end
+
+function gadget:UnitEnteredLos(unitID, unitTeam, allyTeam, unitDefID)
+	-- counter-buying intel: remember enemy mechs our allyteam has seen
+	if unitDefID and select(6, Spring.GetTeamInfo(unitTeam)) ~= allyTeam then
+		NoteEnemySeen(unitID, unitTeam, allyTeam, unitDefID)
+	end
+end
+
 function gadget:GameFrame(n)
+	if n % TAC.MICRO_TICK == 7 then -- per-mech range, heat and ammo control
+		for teamID in pairs(AI_TEAMS) do
+			if not select(3, Spring.GetTeamInfo(teamID)) then
+				UpdateTeamMicro(teamID)
+			end
+		end
+	end
+	if n % LANCE_TICK == 15 then -- lance orders, offset from the once-a-minute work
+		for teamID in pairs(AI_TEAMS) do
+			if not select(3, Spring.GetTeamInfo(teamID)) then
+				UpdateTeamLances(teamID)
+			end
+		end
+	end
 	if n % (30 * 60) == 0 then -- once a minute
 		for teamID in pairs(AI_TEAMS) do
 			if not select(3, Spring.GetTeamInfo(teamID)) then -- not dead
