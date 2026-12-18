@@ -1,3 +1,4 @@
+-- Modified by zvero + ChatGPT
 VFS.Include("LuaRules/Includes/utilities.lua", nil, VFS.ZIP)
 
 local PROFILE_PATH 
@@ -234,11 +235,30 @@ for name, ud in pairs(UnitDefs) do
 	end
 	if cp then
 		if not ud.objectname then
+			local modelName = name
+			local factionPrefix = name:sub(1, 2)
+			local neutralModelClass = cp.dropship or cp.baseclass == "mech" or cp.baseclass == "vehicle" or cp.baseclass == "vtol" or cp.baseclass == "aero"
+			if neutralModelClass and name:sub(3, 3) == "_" and (VALID_SIDES[factionPrefix] or factionPrefix == "jf" or factionPrefix == "mc") then
+				modelName = name:sub(4)
+			end
+			local function ModelPath(model)
+				if cp.dropship then
+					return "dropship/" .. model .. ".s3o"
+				elseif cp.baseclass then
+					return cp.baseclass .. "/" .. (cp.baseclass == "mech" and (ud.name:gsub(" ", "") .. "/") or "") .. model .. ".s3o"
+				end
+			end
+			ud.objectname = ModelPath(modelName)
+			-- Safety net: if the unprefixed model is missing but the old faction-prefixed one is present, use it and say so.
+			if ud.objectname and modelName ~= name and not VFS.FileExists("objects3d/" .. ud.objectname, VFS.ZIP) then
+				local prefixedPath = ModelPath(name)
+				if VFS.FileExists("objects3d/" .. prefixedPath, VFS.ZIP) then
+					Spring.Echo("[UnitDefs_post.lua]: " .. name .. " has no unprefixed model " .. ud.objectname .. ", falling back to " .. prefixedPath)
+					ud.objectname = prefixedPath
+				end
+			end
 			if cp.dropship then
-				ud.objectname = "dropship/" .. name .. ".s3o"
 				cp.normaltex = cp.normaltex or "unittextures/normals/" .. ud.name .. "_Normals.dds"
-			elseif cp.baseclass then
-				ud.objectname = cp.baseclass .. "/" .. (cp.baseclass == "mech" and (ud.name:gsub(" ", "") .. "/") or "") .. name .. ".s3o"
 			end
 		end
 		if cp.ignoreatbeacon then
