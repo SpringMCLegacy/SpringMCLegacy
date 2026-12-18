@@ -247,6 +247,19 @@ local function RestartSelector(allMode)
 	end
 end
 
+-- Shared by the /texmod and /texmodall actions registered in Initialize and by
+-- TextCommand (the /luaui texmod path).
+local function HandleTexmodCommand(name)
+	local cheatsEnabled = Spring.IsCheatingEnabled and Spring.IsCheatingEnabled() or false
+	if not cheatsEnabled then
+		Spring.Echo("[MCL TexMods] /" .. name .. " requires /cheat.")
+		return true
+	end
+
+	RestartSelector(name == "texmodall")
+	return true
+end
+
 local function DrawPreview(texmod, x, y, size, hovered)
 	local path = previewPaths[texmod]
 	if not path then
@@ -373,6 +386,8 @@ function widget:Initialize()
 
 	myTeamID = Spring.GetMyTeamID()
 	debugAll = false
+	widgetHandler:AddAction("texmod", function() return HandleTexmodCommand("texmod") end, nil, "t")
+	widgetHandler:AddAction("texmodall", function() return HandleTexmodCommand("texmodall") end, nil, "t")
 	factionHandoff.directLaunch = Spring.GetGameRulesParam
 		and Spring.GetGameRulesParam("runningWithoutScript") == 1
 	do
@@ -504,7 +519,7 @@ function widget:DrawScreen()
 	gl.Color(1, 1, 1, 1)
 	gl.Text(CanonicalSideCaption(), centerX, centerY + titleOffset, 22 * scale, "oc")
 	gl.Color(0.72, 0.72, 0.72, 1)
-	gl.Text(debugAll and "Debug mode: showing every paint scheme in Gamedata/texmods.lua" or "Choose a force paint scheme - missing unit textures automatically use Team", centerX, centerY + statusOffset, 12 * scale, "oc")
+	gl.Text(debugAll and "Debug mode: showing every paint scheme in Gamedata/texmods.lua" or "Choose a force paint scheme - missing overrides use the model's native texture", centerX, centerY + statusOffset, 12 * scale, "oc")
 
 	for i = 1, #allowedTexmods do
 		DrawRingWedge(i, i == hoveredIndex)
@@ -559,14 +574,7 @@ function widget:TextCommand(command)
 		return false
 	end
 
-	local cheatsEnabled = Spring.IsCheatingEnabled and Spring.IsCheatingEnabled() or false
-	if not cheatsEnabled then
-		Spring.Echo("[MCL TexMods] /" .. normalized .. " requires /cheat.")
-		return true
-	end
-
-	RestartSelector(normalized == "texmodall")
-	return true
+	return HandleTexmodCommand(normalized)
 end
 
 function widget:IsAbove(mx, my)
@@ -578,8 +586,8 @@ function widget:GetTooltip(mx, my)
 	local texmod = allowedTexmods[hoveredIndex]
 	local preview = previewPaths[texmod] and " Preview: " .. previewPaths[texmod] .. "." or ""
 	if texmod == TEXMOD.DEFAULT_TEXMOD then
-		return "Team: use the model's normal *_Team.dds texture." .. preview
+		return "Team: disable texture overrides and use each model's native texture." .. preview
 	end
 	local display = TEXMOD.GetTexmodDisplayName(texmod, texmodData)
-	return display .. " (" .. texmod .. "): use *_" .. texmod .. ".dds where available; missing textures fall back to Team." .. preview
+	return display .. " (" .. texmod .. "): use *_" .. texmod .. ".dds where available; otherwise try the faction override, then the model's native texture." .. preview
 end

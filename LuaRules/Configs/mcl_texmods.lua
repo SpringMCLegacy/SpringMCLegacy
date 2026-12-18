@@ -12,8 +12,10 @@ local M = {
 	BOT_BUDDY_MODOPTION = "texmod_botbuddy",
 	BOT_BUDDY_DEFAULT = false,
 	UNIT_PARAM = "texmod",
-	UNIT_PARAM_ENABLE = "player",
-	UNIT_PARAM_DISABLE = "none",
+	-- Mechs, aerofighters, vehicles and dropships take texmods unless
+	-- customParams.texmod is false/"none". Beacons, outposts, turrets, walls,
+	-- dropzones and other structures only with an explicit customParams.texmod.
+	UNIT_PARAM_DISABLE = "false",
 	RECHECK_FRAMES = 15,
 	TEXMOD_DATA_PATH = "Gamedata/texmods.lua",
 
@@ -22,6 +24,15 @@ local M = {
 	},
 
 	FORCE_DISABLE_UNIT_NAMES = {
+	},
+
+	-- customParams.baseclass values that take texmods without opting in.
+	-- Any unit with customParams.dropship is eligible too.
+	ELIGIBLE_BASECLASSES = {
+		mech = true,
+		aero = true,
+		vehicle = true,
+		vtol = true,
 	},
 }
 
@@ -71,15 +82,18 @@ end
 -- (including the public "side" TeamRulesParam and legacy startUnit path) back to
 -- their faction entries. Paint membership comes only from Gamedata/texmods.lua.
 function M.LoadSideData()
-	local ok, data = pcall(VFS.Include, "gamedata/sidedata.lua", {})
+	-- No empty environment: MCL's sidedata.lua calls pairs(), which an empty {}
+	-- environment hides, so the include failed and every faction lookup missed.
+	local ok, data = pcall(VFS.Include, "gamedata/sidedata.lua", nil, VFS.ZIP)
 	if not ok or type(data) ~= "table" then
+		Spring.Echo("[MCL TexMods] Could not load gamedata/sidedata.lua: " .. tostring(data))
 		return {}
 	end
 	return data
 end
 
 function M.LoadTexmodData()
-	local ok, data = pcall(VFS.Include, M.TEXMOD_DATA_PATH, {})
+	local ok, data = pcall(VFS.Include, M.TEXMOD_DATA_PATH, nil, VFS.ZIP)
 	if not ok or type(data) ~= "table" then
 		return {}
 	end
@@ -340,26 +354,7 @@ function M.BotBuddyTexmodsEnabled()
 end
 
 function M.UnitDefExplicitEligibility(unitDef)
-	if not unitDef then
-		return false
-	end
-	local name = unitDef.name
-	if name and M.FORCE_DISABLE_UNIT_NAMES[name] then
-		return false
-	end
-
-	local cp = unitDef.customParams or {}
-	local mode = Lower(cp[M.UNIT_PARAM])
-	if mode == M.UNIT_PARAM_DISABLE then
-		return false
-	end
-	if name and M.FORCE_ENABLE_UNIT_NAMES[name] then
-		return true
-	end
-	if mode == M.UNIT_PARAM_ENABLE then
-		return true
-	end
-	return Lower(cp.baseclass) == "mech"
+	return unitDef ~= nil and not M.UnitDefExplicitlyDisabled(unitDef)
 end
 
 function M.UnitDefExplicitlyDisabled(unitDef)
@@ -369,8 +364,30 @@ function M.UnitDefExplicitlyDisabled(unitDef)
 	if unitDef.name and M.FORCE_DISABLE_UNIT_NAMES[unitDef.name] then
 		return true
 	end
-	local cp = unitDef.customParams or {}
-	return Lower(cp[M.UNIT_PARAM]) == M.UNIT_PARAM_DISABLE
+	if unitDef.name and M.FORCE_ENABLE_UNIT_NAMES[unitDef.name] then
+		return false
+	end
+
+	local customParams = unitDef.customParams or {}
+	local value = customParams[M.UNIT_PARAM]
+	if value == false or value == 0 then
+		return true
+	end
+	if value ~= nil then
+		local mode = Lower(tostring(value))
+		if mode == "false" or mode == "0" or mode == "no" or mode == "off"
+			or mode == "disabled" or mode == "none" then
+			return true
+		end
+		-- Any other explicit value (e.g. "player") opts the unit in.
+		return false
+	end
+	-- Only mechs, aerofighters, vehicles/VTOLs and dropships take texmods by
+	-- default; beacons, outposts, turrets, walls and dropzones are never looked up.
+	if customParams.dropship then
+		return false
+	end
+	return not M.ELIGIBLE_BASECLASSES[Lower(customParams.baseclass)]
 end
 
 return M
