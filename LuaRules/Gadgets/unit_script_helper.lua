@@ -15,6 +15,7 @@ if (gadgetHandler:IsSyncedCode()) then
 
 -- Localisations
 local modOptions = Spring.GetModOptions()
+local wreckPoses -- Gamedata/wreckposes.lua, loaded on first use
 -- Synced Read
 local GetUnitPieceInfo 		= Spring.GetUnitPieceInfo
 local GetUnitPieceMap		= Spring.GetUnitPieceMap
@@ -296,6 +297,56 @@ function gadget:UnitCreated(unitID, unitDefID, teamID, builderID)
 			info.rightArmIDs = rightArmIDs
 			info.leftArmIDs = leftArmIDs
 			info.gait = GetMechLegs(unitID, pieceMap, pieceInfos) -- walk animation leg chains, see MechGait.lua
+			-- pieces each lost limb takes with it (arms from the shoulder, legs from the knee), for wrecks
+			-- (scripts/Mech.lua Killed): limbTrees[limb] = {[pieceIndex] = pieceName}
+			local function Tree(name, out)
+				if not (name and pieceMap[name]) or out[pieceMap[name]] then return out end
+				out[pieceMap[name]] = name
+				local inf = pieceInfos[name]
+				for _, child in ipairs((inf and inf.children) or {}) do Tree(child, out) end
+				return out
+			end
+			local function NameOf(p)
+				for name, num in pairs(pieceMap) do if num == p then return name end end
+			end
+			local g = info.gait
+			info.limbTrees = {
+				left_arm = Tree("lupperarm", {}),
+				right_arm = Tree("rupperarm", {}),
+				left_leg = Tree(g and g.legs[1] and NameOf(g.legs[1].lower) or "llowerleg", {}),
+				right_leg = Tree(g and g.legs[2] and NameOf(g.legs[2].lower) or "rlowerleg", {}),
+			}
+			-- every piece's descendants (not itself), for the death fall (scripts/Anims/MechWreckPose.lua)
+			info.pieceDescendants = {}
+			for name, num in pairs(pieceMap) do
+				local list = {}
+				for p in pairs(Tree(name, {})) do
+					if p ~= num then list[#list + 1] = p end
+				end
+				table.sort(list)
+				info.pieceDescendants[num] = list
+			end
+			-- each piece's parent piece (nil for the root)
+			info.pieceParent = {}
+			for name, num in pairs(pieceMap) do
+				local inf = pieceInfos[name]
+				local parent = inf and inf.parent and pieceMap[inf.parent]
+				if parent and parent ~= num then info.pieceParent[num] = parent end
+			end
+			-- the pose of the hand-made wreck model, if it matches this model (Gamedata/wreckposes.lua,
+			-- picked in unitdefs_post.lua): the death fall ends in it (scripts/Anims/MechWreckPose.lua)
+			if cp.wreckpose then
+				wreckPoses = wreckPoses or VFS.Include("gamedata/wreckposes.lua") or {}
+				local src = wreckPoses[cp.wreckpose]
+				if src then
+					local pcs = {}
+					for name, e in pairs(src.pieces) do
+						local num = pieceMap[name] or pieceMap[name:lower()]
+						if num then pcs[num] = e end
+					end
+					info.wreckPose = {corpse = src.corpse, fall = src.fall, alias = src.alias or {}, pieces = pcs}
+				end
+			end
 		end
 			info.cockpit = pieceMap["cockpit"]
 		--elseif cp.dropship then

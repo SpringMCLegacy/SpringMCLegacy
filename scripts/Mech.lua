@@ -28,6 +28,7 @@ local IsUnitTAGed = GG.IsUnitTAGed
 include "smokeunit.lua"
 include "aimShare.lua" -- one weapon at a time turns the torso, see that file
 include ("anims/mechs/" .. unitDef.name:sub(4, (unitDef.name:find("_", 4) or 0) - 1) .. ".lua")
+include "anims/mechwreckpose.lua" -- death falls into the hand-made wreck model's pose
 
 -- Info from lusHelper gadget
 -- non-local so perks can change them (flagrant lack of encapsulation!)
@@ -501,8 +502,10 @@ function SetLimbMaxHP(mult)
 	end
 end
 
+local lastHitX, lastHitZ -- direction of the last real hit, for which way the mech falls when it dies
 function script.HitByWeapon(x, z, weaponID, damage, piece)
 	if weaponID == -314 then return end -- avoid infinite recursion in ammo cookoff
+	if damage and damage > 0 and (x ~= 0 or z ~= 0) then lastHitX, lastHitZ = x, z end
 	local wd = WeaponDefs[weaponID]
 	local hitPiece = piece or GetUnitLastAttackedPiece(unitID) or ""
 	--Spring.Echo("HIT PIECE?", hitPiece, damage, heatDamage)
@@ -985,8 +988,77 @@ function script.Killed(recentDamage, maxHealth)
 	local lArm = limbHPs["left_arm"] <= 0
 	local rArm = limbHPs["right_arm"] <= 0
 	local corpseType = (rArm and lArm) and "both" or rArm and "right" or lArm and "left" or nil
-	if not corpseType then return 1 end
-	-- spawn relevant feature
 	local heading = Spring.GetUnitHeading(unitID)
-	local featureID = Spring.CreateFeature(unitDef.name .. "_x_" .. corpseType, x,y,z, heading, teamID)
+	if not (info.wreckPose and MechWreckPoseFall) or Spring.GetUnitTransporter(unitID) then
+		-- no hand-made wreck model (or carried): the standing corpse feature, lost arms hidden on it
+		local featureID = Spring.CreateFeature(unitDef.name .. "_x" .. (corpseType and ("_" .. corpseType) or ""), x, y, z, heading, teamID)
+		if featureID and corpseType then
+			local map = Spring.GetFeaturePieceMap(featureID) or {}
+			local alias = info.wreckPose and info.wreckPose.alias or {}
+			for limb, lost in pairs({left_arm = lArm, right_arm = rArm}) do
+				for _, name in pairs(lost and info.limbTrees and info.limbTrees[limb] or {}) do
+					local p = map[alias[name] or name]
+					if p then Spring.SetFeaturePieceVisible(featureID, p, false) end
+				end
+			end
+		end
+		return
+	end
+	local lostL, lostR = limbHPs["left_leg"] <= 0, limbHPs["right_leg"] <= 0
+	-- pieces of lost arms (from the shoulder), found by unit_script_helper.lua. Legs stay on, as in life.
+	local hiddenNames = {}
+	local trees = info.limbTrees or {}
+	for limb, lost in pairs({left_arm = lArm, right_arm = rArm}) do
+		if lost and trees[limb] then
+			for _, name in pairs(trees[limb]) do hiddenNames[name] = true end
+		end
+	end
+	local poseYaw -- which way the wreck lies
+	if not jumping then
+		-- how fast it was going (forward +, reversing -), then stop it dead: no sliding while it falls
+		local vx, _, vz = Spring.GetUnitVelocity(unitID)
+		local fx, _, fz = Spring.GetUnitDirection(unitID)
+		local vf = (vx or 0) * (fx or 0) + (vz or 0) * (fz or 0)
+		local maxV = math.max(0.1, (unitDef.speed or 30) / 30)
+		local rush = math.min(1, math.abs(vf) / maxV)
+		Spring.MoveCtrl.Enable(unitID)
+		Spring.MoveCtrl.SetVelocity(unitID, 0, 0, 0)
+		local moving = rush > 0.3
+		local kind, dir, lostLeg = "topple", nil, nil
+		if lostL and lostR then
+			kind = "kneel"
+		elseif moving then -- momentum carries it over the way it was going
+			dir = {0, (vf >= 0) and 1 or -1}
+			lostLeg = lostL and 1 or lostR and 2 or nil
+		elseif lostL then
+			lostLeg = 1
+		elseif lostR then
+			lostLeg = 2
+		elseif stackpoleProb > diceRoll or excessHeat > 0 or shutdownRunning then
+			kind = "kneel"
+		elseif math.random() < 0.2 then
+			kind = "kneel"
+		elseif lastHitX then
+			dir = {lastHitX, lastHitZ}
+		else
+			dir = {0, (math.random() < 0.5) and 1 or -1}
+		end
+		do
+			-- fall into the hand-made wreck model's pose, turned a little toward the fall direction
+			local wdir = dir
+			if kind == "kneel" then
+				wdir = nil -- crumples the way the wreck model lies
+			elseif lostLeg and not moving then
+				local leg = info.gait and info.gait.legs and info.gait.legs[lostLeg]
+				local lx = leg and Spring.GetUnitPiecePosition(unitID, leg.foot)
+				if lx then wdir = {(lx >= 0) and 0.8 or -0.8, 0.6} end -- over the broken leg
+			end
+			poseYaw = MechWreckPoseFall(wdir, moving and rush or 0)
+		end
+		x, y, z = Spring.GetUnitBasePosition(unitID)
+	end
+	-- the hand-made wreck model takes the mech's place, turned the way it fell, lost arms hidden
+	-- (dying in mid-jump: straight to the wreck)
+	MechWreckPoseSpawn(poseYaw or 0, unitDef.name .. "_x" .. (corpseType and ("_" .. corpseType) or ""), hiddenNames)
+	return -- no engine corpse
 end

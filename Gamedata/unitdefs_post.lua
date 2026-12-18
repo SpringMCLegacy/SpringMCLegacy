@@ -641,6 +641,19 @@ VPAD_UD.customparams.vpadspawn = VPAD_SPAWNOPTIONS
 --table.echo(VPAD_UD.customparams.spawn)
 --table.echo(HPAD_UD.customparams.spawn)
 
+-- Mechs with a hand-made wreck model fall into that wreck's pose when they die and leave that model
+-- (scripts/Anims/MechWreckPose.lua, Gamedata/wreckposes.lua): customparams.wreckpose names their entry.
+do
+	local poses = VFS.FileExists("gamedata/wreckposes.lua") and VFS.Include("gamedata/wreckposes.lua") or {}
+	for name, ud in pairs(UnitDefs) do
+		local cp = ud.customparams
+		if cp and cp.baseclass == "mech" and ud.objectname then
+			local poseKey = ud.objectname:lower():gsub("^.*[/\\]", ""):gsub("%.s3o$", "")
+			if poses[poseKey] then cp.wreckpose = poseKey end
+		end
+	end
+end
+
 for name, ud in pairs(UnitDefs) do
 	local cp = ud.customparams
 	-- convert all customparams subtables back into strings for Spring

@@ -703,3 +703,18 @@ function GaitShutdown()
 		lastPelvisY = 0
 	end
 end
+
+-- Death (scripts/Anims/MechWreckPose.lua): stop walking where the legs are, without snapping back to
+-- the rest pose, and hand over what the fall animation needs.
+function GaitDeathKit()
+	if not initialised then Init() end
+	alive = false -- the walk loop exits at its next frame
+	if not enabled then return nil end
+	jump = nil
+	return {
+		legs = legs, sign = sign, pose = pose, P = P, H = H, R = R, weight = weight, cfg = cfg,
+		pelvis = pelvisPiece, torso = torsoPiece,
+		ApplyPose = ApplyPose, SetTurn = SetTurn,
+		Stomp = Stomp,
+	}
+end

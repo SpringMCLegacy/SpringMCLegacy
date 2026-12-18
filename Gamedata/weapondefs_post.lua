@@ -6,6 +6,7 @@ local FeatureDefs = DEFS.featureDefs
 local FUNCTIONS_TO_REMOVE = {"new", "clone", "append"}
 
 local cegCache = {}
+local wreckPoses -- Gamedata/wreckposes.lua, loaded on first use
 
 local modOptions = Spring.GetModOptions()
 if not modOptions.startcbills then -- load via file
@@ -142,6 +143,7 @@ for unitName, ud in pairs(UnitDefs) do
 			table.insert(ud.sfxtypes.explosiongenerators, "custom:BlackSmoke")
 			table.insert(ud.sfxtypes.explosiongenerators, "custom:Sparks")
 			if ud.corpse and not FeatureDefs[ud.corpse] then -- don't override existing corpses e.g. Bishop
+				wreckPoses = wreckPoses or (VFS.FileExists("gamedata/wreckposes.lua") and VFS.Include("gamedata/wreckposes.lua")) or {}
 				--Spring.Echo("[WeaponDefs_post.lua]:" .. unitName .. " has a corpse (" .. ud.corpse .. ")")
 				local modelPath = ud.objectname:match("^(.*[/\\])") or ""
 				-- First level corpse
@@ -162,6 +164,9 @@ for unitName, ud in pairs(UnitDefs) do
 				for corpseType, path in pairs(corpseModels) do
 					local corpseModelExists = VFS.FileExists("objects3d/" .. path, VFS.ZIP)
 					corpseModel = (corpseModelExists and path) or (corpseModelBaseExists and corpseModels._x) or ud.objectname
+					-- mechs with a hand-made wreck model fall into its pose and leave that model (scripts/Anims/MechWreckPose.lua)
+					local pose = cp.baseclass == "mech" and cp.wreckpose and wreckPoses[cp.wreckpose]
+					if pose then corpseModel = pose.corpse end
 					local lArm = corpseType == "_x_both" or corpseType == "_x_left" or nil
 					local rArm = corpseType == "_x_both" or corpseType == "_x_right" or nil
 					local info = (lArm and rArm) and " (No arms)" or lArm and " (No left arm)" or rArm and " (No right arm)" or ""
