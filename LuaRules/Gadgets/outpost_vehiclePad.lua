@@ -87,12 +87,143 @@ local teamSideMults = {}
 local classes = {"vtol", "apc", "arty", "regular"}
 local weights = {"light", "medium", "heavy", "assault",} -- TODO: this is repeated elsewhere
 
+-- Militia squadrons (see LuaRules/Configs/militia_squads.lua)
+local squadConfig = VFS.Include("LuaRules/Configs/militia_squads.lua")
+local SQUAD_REROLL_FRAMES = 5 * 30 -- a squad picks a new objective at most once per 5s, all members follow it
+local sideSquads = {} -- sideSquads[side][toggle][tier] = {templates valid for this side, totalWeight = n}
+local sidePools = {} -- sidePools[side][toggle][class][weight] = {unitName, ...} (all tiers)
+local sideAvailable = {} -- sideAvailable[side][unitName] = true if this side's militia may field it
+local chassisInfo = {} -- chassisInfo[chassis] = {class = class, weight = weight}, e.g. chassisInfo["scorpion"]
+local padSquadScale = {} -- padSquadScale[unitID] = delay multiplier for the squad that was just delivered
+local squadMembers = {} -- squadMembers[teamID][squadNum] = {[unitID] = true, ...}
+local squadRerollFrames = {} -- squadRerollFrames[teamID][squadNum] = frame the squad last picked an objective
+
 local blackList = {
 	[UnitDefNames["salvager"].id] = true,
 	[UnitDefNames["brv"].id] = true,
 	[UnitDefNames["j27"].id] = true,
 	[UnitDefNames["savior"].id] = true,
 }
+
+local function Chassis(unitName)
+	return unitName:sub(4) -- strip "fs_" etc
+end
+
+-- Resolve one slot ("scorpion" or "@regular/heavy") to a concrete unitName for this side & toggle
+local function ResolveSlot(side, toggle, what)
+	local class, weight
+	if what:sub(1, 1) == "@" then
+		class, weight = what:match("^@(%a+)/(%a+)$")
+	else
+		local unitName = side .. "_" .. what
+		if sideAvailable[side][unitName] then return unitName end
+		local info = chassisInfo[what]
+		if not info then return nil end
+		class, weight = info.class, info.weight
+	end
+	-- prefer this toggle's pool, then the other toggle's (e.g. hover scouts in Regular squads)
+	for _, t in ipairs({toggle, 1 - toggle}) do
+		local pool = sidePools[side][t] and sidePools[side][t][class] and sidePools[side][t][class][weight]
+		if pool and #pool > 0 then
+			return pool[math.random(1, #pool)]
+		end
+	end
+	return nil
+end
+
+local function SlotValid(side, toggle, what)
+	if what:sub(1, 1) ~= "@" then
+		if sideAvailable[side][side .. "_" .. what] then return true end
+		-- named chassis this side lacks: is there a fallback of the same class & weight?
+		local info = chassisInfo[what]
+		if not info then return false end
+		what = "@" .. info.class .. "/" .. info.weight
+	end
+	local class, weight = what:match("^@(%a+)/(%a+)$")
+	for _, t in ipairs({toggle, 1 - toggle}) do
+		local pool = sidePools[side][t] and sidePools[side][t][class] and sidePools[side][t][class][weight]
+		if pool and #pool > 0 then return true end
+	end
+	return false
+end
+
+local function TemplateValid(side, toggle, template)
+	for _, slot in ipairs(template.units) do
+		if not SlotValid(side, toggle, slot[1]) then return false end
+	end
+	return true
+end
+
+local function BuildSquadTables()
+	-- pools & availability come from the tier 3 lists, which hold every weight a toggle can field
+	for side, lists in pairs(sideSpawnLists) do
+		sidePools[side] = {}
+		sideAvailable[side] = {}
+		for toggle = 0, 1 do
+			sidePools[side][toggle] = {}
+			local tierList = lists[toggle] and lists[toggle][3]
+			if tierList then
+				for class, weightTable in pairs(tierList) do
+					sidePools[side][toggle][class] = {}
+					for weight, unitList in pairs(weightTable) do
+						sidePools[side][toggle][class][weight] = {}
+						for _, unitName in ipairs(unitList) do
+							if UnitDefNames[unitName] and not blackList[UnitDefNames[unitName].id] then
+								table.insert(sidePools[side][toggle][class][weight], unitName)
+								sideAvailable[side][unitName] = true
+								chassisInfo[Chassis(unitName)] = chassisInfo[Chassis(unitName)] or {class = class, weight = weight}
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	for side in pairs(sideSpawnLists) do
+		local techBase = GG.SideTechBases and GG.SideTechBases[side] or "is"
+		local techSquads = squadConfig.squads[techBase] or squadConfig.squads.is
+		sideSquads[side] = {}
+		for toggle = 0, 1 do
+			sideSquads[side][toggle] = {}
+			for tier = 1, 3 do
+				local valid = {totalWeight = 0}
+				for _, template in ipairs((techSquads[toggle] or {})[tier] or {}) do
+					if TemplateValid(side, toggle, template) then
+						table.insert(valid, template)
+						valid.totalWeight = valid.totalWeight + (template.weight or 1)
+					else
+						Spring.Echo("[Vehicle Pad] squadron '" .. template.name .. "' has no valid units for side " .. side .. ", skipped")
+					end
+				end
+				sideSquads[side][toggle][tier] = valid
+			end
+		end
+	end
+end
+
+-- Pick a squadron for this pad and return the dropship cargo list and its total tonnage
+local function RandomSquad(side, toggle, tier)
+	local valid = sideSquads[side] and sideSquads[side][toggle] and sideSquads[side][toggle][tier]
+	if not valid or valid.totalWeight <= 0 then return nil end
+	local roll = math.random() * valid.totalWeight
+	local template = valid[#valid]
+	for _, t in ipairs(valid) do
+		roll = roll - (t.weight or 1)
+		if roll < 0 then template = t break end
+	end
+	local cargo, tons = {}, 0
+	for _, slot in ipairs(template.units) do
+		for i = 1, slot[2] or 1 do
+			local unitName = ResolveSlot(side, toggle, slot[1])
+			if unitName then
+				table.insert(cargo, {[unitName] = 1})
+				tons = tons + (tonumber(UnitDefNames[unitName].customParams.tonnage) or 0)
+			end
+		end
+	end
+	if #cargo == 0 then return nil end
+	return cargo, tons, template.name
+end
 
 function gadget:Initialize()
 	for sideName, shortName in pairs(GG.SideNames) do
@@ -107,6 +238,7 @@ function gadget:Initialize()
 			end
 		end--]]
 	end
+	BuildSquadTables()
 	for unitDefID, unitDef in pairs(UnitDefs) do
 		local basicType = unitDef.customParams.baseclass
 		if (basicType == "vehicle" or basicType == "vtol") and not blackList[unitDefID] then -- apc's are still vehicle but *identified* (not changed) in _post
@@ -279,6 +411,18 @@ local function Deliver(unitID, teamID)
 		local age = GetGameFrame() - spawnPads[unitID]
 		local currLevel = padLevels[unitID]
 		local spawnDefID = padToggles[unitID]
+		local side = vehiclePadSides[unitID]
+		local cargo, tons, squadName = RandomSquad(side, spawnDefID, currLevel)
+		if cargo then
+			local ref = squadConfig.refTons[spawnDefID] and squadConfig.refTons[spawnDefID][currLevel]
+			local scale = ref and tons > 0 and (tons / ref) or 1
+			padSquadScale[unitID] = math.max(squadConfig.DELAY_SCALE_MIN, math.min(squadConfig.DELAY_SCALE_MAX, scale))
+			--Spring.Echo("New Squadron:", squadName, tons .. "t", "delay x" .. padSquadScale[unitID])
+			GG.DropshipDelivery(GetUnitRulesParam(unitID, "beaconID"), unitID, teamID, GG.teamSide[teamID] .. "_dropship_markvii", cargo, 0, nil, 1)
+			return
+		end
+		-- no squadron available, fall back to a single random vehicle
+		padSquadScale[unitID] = 1
 		local class = ChooseElement(spawnDefID, currLevel, "class", classes)
 		local weight, weightIndex = ChooseElement(spawnDefID, currLevel, "weights", weights)
 		local vehName = RandomVehicle(unitID, spawnDefID, currLevel, class, weight, weightIndex)
@@ -293,7 +437,7 @@ end
 
 function LCLeft(beaconID, vPadID, teamID, died) -- called by LC once it has left, to start countdown
 	if ValidUnitID(vPadID) and (not GetUnitIsDead(vPadID)) and (teamID == GetUnitTeam(vPadID)) then
-		GG.Delay.DelayCall(Deliver, {vPadID, teamID}, (died and DEATH_DELAY or 0) + delays[padLevels[vPadID]] * (teamSideMults[teamID] or 1) + math.random(10) * 30)
+		GG.Delay.DelayCall(Deliver, {vPadID, teamID}, (died and DEATH_DELAY or 0) + delays[padLevels[vPadID]] * (teamSideMults[teamID] or 1) * (padSquadScale[vPadID] or 1) + math.random(10) * 30)
 		if died then
 			env = Spring.UnitScript.GetScriptEnv(vPadID)
 			if env then 
@@ -314,7 +458,13 @@ end
 
 local function SetSquad(cargoID, teamID)
 	if vehiclesDefCache[GetUnitDefID(cargoID)] then
-		unitSquads[cargoID] = teamSquadCounts[teamID]
+		local squadNum = teamSquadCounts[teamID]
+		unitSquads[cargoID] = squadNum
+		if squadNum then
+			squadMembers[teamID] = squadMembers[teamID] or {}
+			squadMembers[teamID][squadNum] = squadMembers[teamID][squadNum] or {}
+			squadMembers[teamID][squadNum][cargoID] = true
+		end
 	end
 end
 GG.SetSquad = SetSquad -- is this still used? Yes. Is it still needed? Yes without a significant refactor
@@ -342,9 +492,18 @@ function gadget:UnitDestroyed(unitID, unitDefID, teamID)
 	if spawnPads[unitID] then
 		spawnPads[unitID] = nil
 		padLevels[unitID] = nil
+		padSquadScale[unitID] = nil
 		local beaconID = GetUnitRulesParam(unitID, "beaconID")
 		if beaconID then -- currently this will only force landing craft to bugout if it was properly built, not /give en
 			GG.BeaconDropshipBugOut(beaconID, teamID, unitID)
+		end
+	end
+	local squadNum = unitSquads[unitID]
+	if squadNum and squadMembers[teamID] and squadMembers[teamID][squadNum] then
+		squadMembers[teamID][squadNum][unitID] = nil
+		if next(squadMembers[teamID][squadNum]) == nil then
+			squadMembers[teamID][squadNum] = nil
+			if squadRerollFrames[teamID] then squadRerollFrames[teamID][squadNum] = nil end
 		end
 	end
 	unitSquads[unitID] = nil
@@ -360,8 +519,8 @@ local function Wander(unitID, cmd)
 		local spot = flagSpots[spotNum]
 		local offsetX = math.random(50, 150)
 		local offsetZ = math.random(50, 150)
-		offsetX = offsetX * -1 ^ (offsetX % 2)
-		offsetZ = offsetZ * -1 ^ (offsetZ % 2)
+		offsetX = offsetX * (-1) ^ (offsetX % 2)
+		offsetZ = offsetZ * (-1) ^ (offsetZ % 2)
 		local y = GetGroundHeight(spot.x, spot.z)
 		cmd = CMD.FIGHT
 		GG.Delay.DelayCall(GiveOrderToUnit, {unitID, cmd, {spot.x + offsetX, y, spot.z + offsetZ}, {}}, 1)
@@ -381,8 +540,29 @@ local function UnitIdleCheck(unitID, unitDefID, teamID)
 	end
 	local unitSquad = unitSquads[unitID]
 	if not unitSquad then return end
+	-- the first member to go idle picks the squad's next objective and takes the whole squad with it,
+	-- so squadrons stay together instead of each vehicle wandering off on its own
+	squadRerollFrames[teamID] = squadRerollFrames[teamID] or {}
+	local frame = GetGameFrame()
+	local last = squadRerollFrames[teamID][unitSquad]
+	if last and frame - last < SQUAD_REROLL_FRAMES then
+		Wander(unitID)
+		return
+	end
+	squadRerollFrames[teamID][unitSquad] = frame
 	teamSquadSpots[teamID][unitSquad] = math.random(1, #flagSpots)
-	Wander(unitID)
+	local members = squadMembers[teamID] and squadMembers[teamID][unitSquad]
+	if members then
+		for memberID in pairs(members) do
+			if ValidUnitID(memberID) and not GetUnitIsDead(memberID)
+			and not ((GetUnitRulesParam(memberID, "deployed") or 0) > 0)
+			and not UnitDefs[GetUnitDefID(memberID)].canFly then -- VTOLs keep their patrol
+				Wander(memberID)
+			end
+		end
+	else
+		Wander(unitID)
+	end
 end
 
 
