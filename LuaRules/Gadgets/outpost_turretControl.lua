@@ -97,6 +97,7 @@ GG.LockHeavyTurrets = LockHeavyTurrets
 
 
 function LinkCheck(x, z, controllerID, teamID)
+	--Spring.Echo("LinkCheck", x, z, controllerID, teamID)
 	local nearUnits = GetUnitsInCylinder(x, z, MAX_BUILD_RANGE)
 	local count = 0
 	for _, unitID in pairs(nearUnits) do
@@ -117,6 +118,7 @@ end
 --GG.LinkCheck = LinkCheck
 
 function UpdateTurretSlots(unitID, teamID, delta)
+	--Spring.Echo("UpdateTurretSlots", unitID, teamID, delta)
 	if not unitID or unitID and Spring.GetUnitIsDead(unitID) then return false end
 	remainingSlots[unitID] = (remainingSlots[unitID] or 0) + delta 
 	if delta > 0 then -- regaining slots, check for linklost
@@ -247,7 +249,8 @@ function gadget:AllowUnitTransfer(unitID, unitDefID, oldTeam, newTeam, capture)
 		-- not being player transferred with TC, check for lost link
 		local linkState = GetUnitRulesParam(unitID, "LOST_LINK")
 		local lostLink = linkState == 1 and newTeam == GAIA_TEAM_ID
-		local regainLink = linkState == 0 and oldTeam == GAIA_TEAM_ID
+		local regainLink = linkState == 1 and oldTeam == GAIA_TEAM_ID
+		--Spring.Echo("transferring", transferring[unitID], "linkState", linkState, "lostLink", lostLink, "regainLink", regainLink)
 		return lostLink or regainLink
 	end
 	return true
