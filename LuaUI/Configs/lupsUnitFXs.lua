@@ -108,7 +108,7 @@ local function BuildTable(unitName)
 	return newTable
 end
 	
-local sideData = VFS.Include("gamedata/sidedata.lua", {})
+local sideData = VFS.Include("gamedata/sidedata.lua") -- caller env: sidedata.lua needs pairs()
 local Sides = {}
 for sideNum, data in pairs(sideData) do
 	Sides[data.shortName:lower()] = data.techBase
