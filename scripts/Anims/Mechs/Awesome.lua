@@ -1,361 +1,61 @@
---piece defines
--- NB. local here means main script can't read them, may want to change that for e.g. Killed (or put Killed in here for per-unit death anims! But then other pieces need to be none-local)
-local pelvis, torso, lupperleg, llowerleg, rupperleg, rlowerleg, lfoot, rfoot = piece ("pelvis", "torso", "lupperleg", "llowerleg", "rupperleg", "rlowerleg", "lfoot", "rfoot")
-local rupperarm, lupperarm = piece ("rupperarm", "lupperarm")
+-- Awesome: walk, turn and jump animation.
+-- Every mech uses the shared procedural gait in scripts/Anims/MechGait.lua. It reads this model's legs
+-- when the unit is created (forward-bending knees) and steps so that planted feet stay put at any speed.
+-- Tuning settings are listed below, all commented out so the defaults apply.
+GAIT = {
+	-- Uncomment a line and change its value to tune this chassis (all its variants share this file).
+	-- "auto" values are worked out per unit from its tonnage and leg shape when it is created.
+	-- R = leg reach (thigh + shin), H = hip height, both measured from the model.
 
---Turning/Movement Locals
-local LEG_SPEED = rad(300) 
-local LEG_TURN_SPEED = rad (300) 
+	-- Step rate and stride
+	-- cadence      = 0.65,  -- preferred step cycles per second (auto: 0.75 at 20t .. 0.55 at 100t)
+	-- cadenceScale = 1,     -- multiplies cadence: < 1 slower, heavier-looking steps
+	-- walkCadence  = 1.6,   -- fastest walking cadence (x cadence) before the mech starts to bound
+	-- duty         = 0.52,  -- share of a step cycle each foot is planted when walking
+	-- runDuty      = 0.16,  -- the same at a flat-out run; under 0.5 both feet leave the ground
+	-- stepMin      = 0.3,   -- shortest step, x R (slow walking)
+	-- stepMax      = 0.9,   -- longest walking step, x R (auto: from bob and the leg shape)
+	-- stepScale    = 1,     -- multiplies the step length the speed asks for
 
-function anim_Turn(clockwise)
-	Signal(SIG_ANIMATE)
-	SetSignalMask(SIG_ANIMATE)
-	while true do
---		Spring.Echo("anim_Turn")
-		--Left Leg Up...
-		Turn(pelvis, z_axis, rad(-5), LEG_TURN_SPEED * speedMod/ 2)
-		Turn(lupperleg, x_axis, rad(-40), LEG_TURN_SPEED * speedMod/ 1.5)
-		Turn(llowerleg, x_axis, rad(60), LEG_TURN_SPEED)
-		--Wait for turns...
-		WaitForTurn(pelvis, z_axis)
-		WaitForTurn(lupperleg, x_axis)
-		WaitForTurn(llowerleg, x_axis)
-		--Left Leg Down...
-		Turn(pelvis, z_axis, rad(0), LEG_TURN_SPEED)
-		Turn(lupperleg, x_axis, rad(0), LEG_TURN_SPEED * speedMod/ 1.5)
-		Turn(llowerleg, x_axis, rad(0), LEG_TURN_SPEED)
-		--Wait for turns...
-		WaitForTurn(pelvis, z_axis)
-		WaitForTurn(lupperleg, x_axis)
-		WaitForTurn(llowerleg, x_axis)
-		PlaySound("stomp")
-		GG.EmitSfxName(unitID, lfoot, "stomp_dust")
-		--Right Leg Up...
-		Turn(pelvis, z_axis, rad(5), LEG_TURN_SPEED * speedMod/ 2)
-		Turn(rupperleg, x_axis, rad(-40), LEG_TURN_SPEED * speedMod/ 1.5)
-		Turn(rlowerleg, x_axis, rad(60), LEG_TURN_SPEED)
-		--Wait for turns...
-		WaitForTurn(pelvis, z_axis)
-		WaitForTurn(rupperleg, x_axis)
-		WaitForTurn(rlowerleg, x_axis)
-		--Right Leg Down...
-		Turn(pelvis, z_axis, rad(0), LEG_TURN_SPEED * speedMod/ 2)
-		Turn(rupperleg, x_axis, rad(0), LEG_TURN_SPEED * speedMod/ 1.5)
-		Turn(rlowerleg, x_axis, rad(0), LEG_TURN_SPEED)
-		--Wait for turns
-		WaitForTurn(pelvis, z_axis)
-		WaitForTurn(rupperleg, x_axis)
-		WaitForTurn(rlowerleg, x_axis)
-		PlaySound("stomp")
-		GG.EmitSfxName(unitID, rfoot, "stomp_dust")
-	end
-end
+	-- Body
+	-- stand        = 0.7,   -- leg straightness while walking: 0 = model's rest pose, 1 = straight
+	--                       -- (auto: 0.7 normal knees, 0 bird legs)
+	-- bob          = 0.12,  -- hip drop from mid-step to footfall, x H; bigger also allows longer steps
+	--                       -- (auto: 0.11 at 20t .. 0.14 at 100t)
+	-- bobScale     = 1,     -- multiplies bob
+	-- runBob       = 2.4,   -- running step length, as a multiple of bob's drop
+	-- sweep        = 40,    -- degrees a leg may swing forward/back of straight down (x1.25 running)
+	--                       -- (auto: 40 normal knees, 30 bird legs)
+	-- flat         = 0,     -- 0..1 how level the hip stays through a step; higher bends the knees more
+	--                       -- (auto: 0 normal knees, 0.75 bird legs)
+	-- pushBack     = 0.15,  -- at a run, how much further behind the hip the foot pushes off, x R
+	-- toeOff       = 0.12,  -- at a run, how high the heel lifts on push-off, x R
+	-- hop          = 0.07,  -- how high the body floats between running strides, x H
+	-- roll         = 2,     -- degrees the torso sways over the planted leg (auto: 1.5 .. 3)
+	-- rollSign     = 1,     -- set to -1 if the torso sways away from the planted leg
+	-- lean         = 1,     -- degrees of forward lean at full speed (auto: 1.5 .. 0.75)
 
--- Walk script
-function anim_Walk()
-	Signal(SIG_ANIMATE)
-	SetSignalMask(SIG_ANIMATE)
-	while true do
---		Spring.Echo("anim_Walk")
-		--Spring.Echo("Step 0.5")
-		--Pelvis--
-		Turn(pelvis, z_axis, rad(2), LEG_SPEED)
-		--Left Leg--
-		Turn(lupperleg, x_axis, rad(7.5), LEG_SPEED)
-		Turn(llowerleg, x_axis, rad(2.5), LEG_SPEED)
-		Turn(lfoot, x_axis, rad(-7.5), LEG_SPEED * speedMod/ 4)
-		--Right Leg--
-		Turn(rupperleg, x_axis, rad(-22.5), LEG_SPEED)
-		Turn(rlowerleg, x_axis, rad(37.5), LEG_SPEED)
-		Turn(rfoot, x_axis, rad(0), LEG_SPEED)
-		--Wait For Turns...--
-		WaitForTurn(lupperleg, x_axis)
-		WaitForTurn(llowerleg, x_axis)
-		WaitForTurn(lfoot, x_axis)
-		WaitForTurn(rupperleg, x_axis)
-		WaitForTurn(rlowerleg, x_axis)
-		WaitForTurn(rfoot, x_axis)
-		--Spring.Echo("Step ONE")
-		--Pelvis--
-		Turn(pelvis, z_axis, rad(2), LEG_SPEED)
-		--Left Leg--
-		Turn(lupperleg, x_axis, rad(15), LEG_SPEED)
-		Turn(llowerleg, x_axis, rad(5), LEG_SPEED)
-		Turn(lfoot, x_axis, rad(-15), LEG_SPEED * speedMod/ 4)
-		--Right Leg--
-		Turn(rupperleg, x_axis, rad(-45), LEG_SPEED)
-		Turn(rlowerleg, x_axis, rad(75), LEG_SPEED)
-		Turn(rfoot, x_axis, rad(0), LEG_SPEED)
-		--Wait For Turns...--
-		WaitForTurn(lupperleg, x_axis)
-		WaitForTurn(llowerleg, x_axis)
-		WaitForTurn(lfoot, x_axis)
-		WaitForTurn(rupperleg, x_axis)
-		WaitForTurn(rlowerleg, x_axis)
-		WaitForTurn(rfoot, x_axis)
-		--Sleep(10)
-		--Spring.Echo("Step 1.5")
-		--Pelvis--
-		Turn(pelvis, z_axis, rad(2), LEG_SPEED)
-		--Left Leg--
-		Turn(lupperleg, x_axis, rad(17.5), LEG_SPEED)
-		Turn(llowerleg, x_axis, rad(7.5), LEG_SPEED)
-		Turn(lfoot, x_axis, rad(-17.5), LEG_SPEED * speedMod/ 4)
-		--Right Leg--
-		Turn(rupperleg, x_axis, rad(-47.5), LEG_SPEED)
-		Turn(rlowerleg, x_axis, rad(50), LEG_SPEED)
-		Turn(rfoot, x_axis, rad(0), LEG_SPEED)
-		--Wait For Turns...--
-		WaitForTurn(lupperleg, x_axis)
-		WaitForTurn(llowerleg, x_axis)
-		WaitForTurn(lfoot, x_axis)
-		WaitForTurn(rupperleg, x_axis)
-		WaitForTurn(rlowerleg, x_axis)
-		WaitForTurn(rfoot, x_axis)
-		--Spring.Echo("Step TWO")
-		--Pelvis--
-		Turn(pelvis, z_axis, rad(3), LEG_SPEED * speedMod/ 4)
-		--Left Leg--
-		Turn(lupperleg, x_axis, rad(20), LEG_SPEED)
-		Turn(llowerleg, x_axis, rad(10), LEG_SPEED)
-		Turn(lfoot, x_axis, rad(-20), LEG_SPEED)
-		--Right Leg--
-		Turn(rupperleg, x_axis, rad(-50), LEG_SPEED)
-		Turn(rlowerleg, x_axis, rad(25), LEG_SPEED)
-		Turn(rfoot, x_axis, rad(0), LEG_SPEED)
-		--Wait For Turns...--
-		WaitForTurn(lupperleg, x_axis)
-		WaitForTurn(llowerleg, x_axis)
-		WaitForTurn(lfoot, x_axis)
-		WaitForTurn(rupperleg, x_axis)
-		WaitForTurn(rlowerleg, x_axis)
-		WaitForTurn(rfoot, x_axis)
-		--Sleep(10)
-		--Spring.Echo("Step 2.5")
-		--Pelvis--
-		Turn(pelvis, z_axis, rad(3), LEG_SPEED * speedMod/ 4)
-		--Left Leg--
-		Turn(lupperleg, x_axis, rad(10), LEG_SPEED)
-		Turn(llowerleg, x_axis, rad(42.5), LEG_SPEED)
-		Turn(lfoot, x_axis, rad(-10), LEG_SPEED)
-		--Right Leg--
-		Turn(rupperleg, x_axis, rad(-40), LEG_SPEED)
-		Turn(rlowerleg, x_axis, rad(20), LEG_SPEED)
-		Turn(rfoot, x_axis, rad(7.5), LEG_SPEED)
-		--Wait For Turns...--
-		WaitForTurn(lupperleg, x_axis)
-		WaitForTurn(llowerleg, x_axis)
-		WaitForTurn(lfoot, x_axis)
-		WaitForTurn(rupperleg, x_axis)
-		WaitForTurn(rlowerleg, x_axis)
-		WaitForTurn(rfoot, x_axis)
-		PlaySound("stomp")
-		GG.EmitSfxName(unitID, rfoot, "stomp_dust")
-		--Sleep(10)
-		--Spring.Echo("Step THREE")
-		--Arms & Torso--
-		Move(torso, y_axis, -1, LEG_SPEED * speedMod* 4)
-		Move(rupperarm, y_axis, -2, LEG_SPEED * speedMod* 4)
-		Move(lupperarm, y_axis, -2, LEG_SPEED * speedMod* 4)
-		--Pelvis--
-		Turn(pelvis, z_axis, rad(-2), LEG_SPEED * speedMod/ 4)
-		--Left Leg--
-		Turn(lupperleg, x_axis, rad(0), LEG_SPEED)
-		Turn(llowerleg, x_axis, rad(75), LEG_SPEED)
-		Turn(lfoot, x_axis, rad(0), LEG_SPEED)
-		--Right Leg--
-		Turn(rupperleg, x_axis, rad(-30), LEG_SPEED)
-		Turn(rlowerleg, x_axis, rad(15), LEG_SPEED)
-		Turn(rfoot, x_axis, rad(15), LEG_SPEED)
-		--Wait For Turns...--
-		WaitForTurn(lupperleg, x_axis)
-		WaitForTurn(llowerleg, x_axis)
-		WaitForTurn(lfoot, x_axis)
-		WaitForTurn(rupperleg, x_axis)
-		WaitForTurn(rlowerleg, x_axis)
-		WaitForTurn(rfoot, x_axis)
-		--Sleep(10)
-		--Spring.Echo("Step 3.5")
-		--Arms & Torso--
-		Move(torso, y_axis, 0, LEG_SPEED)
-		Move(rupperarm, y_axis, 0, LEG_SPEED)
-		Move(lupperarm, y_axis, 0, LEG_SPEED)
-		--Pelvis--
-		Turn(pelvis, z_axis, rad(-2), LEG_SPEED * speedMod/ 4)
-		--Left Leg--
-		Turn(lupperleg, x_axis, rad(-22.5), LEG_SPEED)
-		Turn(llowerleg, x_axis, rad(75), LEG_SPEED)
-		Turn(lfoot, x_axis, rad(15), LEG_SPEED)
-		--Right Leg--
-		Turn(rupperleg, x_axis, rad(-15), LEG_SPEED)
-		Turn(rlowerleg, x_axis, rad(10), LEG_SPEED)
-		Turn(rfoot, x_axis, rad(7.5), LEG_SPEED)
-		--Wait For Turns...--
-		WaitForTurn(lupperleg, x_axis)
-		WaitForTurn(llowerleg, x_axis)
-		WaitForTurn(lfoot, x_axis)
-		WaitForTurn(rupperleg, x_axis)
-		WaitForTurn(rlowerleg, x_axis)
-		WaitForTurn(rfoot, x_axis)
-		--Sleep(10)
-		--Spring.Echo("Step FOUR")
-		--Pelvis--
-		Turn(pelvis, z_axis, rad(-3), LEG_SPEED * speedMod/ 4)
-		--Left Leg--
-		Turn(lupperleg, x_axis, rad(-45), LEG_SPEED)
-		Turn(llowerleg, x_axis, rad(75), LEG_SPEED)
-		Turn(lfoot, x_axis, rad(30), LEG_SPEED)
-		--Right Leg--
-		Turn(rupperleg, x_axis, rad(0), LEG_SPEED)
-		Turn(rlowerleg, x_axis, rad(5), LEG_SPEED)
-		Turn(rfoot, x_axis, rad(0), LEG_SPEED)
-		--Wait For Turns...--
-		WaitForTurn(lupperleg, x_axis)
-		WaitForTurn(llowerleg, x_axis)
-		WaitForTurn(lfoot, x_axis)
-		WaitForTurn(rupperleg, x_axis)
-		WaitForTurn(rlowerleg, x_axis)
-		WaitForTurn(rfoot, x_axis)
-		--Sleep(10)
-		--Spring.Echo("Step 4.5")
-		--Pelvis--
-		Turn(pelvis, z_axis, rad(-3), LEG_SPEED * speedMod/ 4)
-		--Left Leg--
-		Turn(lupperleg, x_axis, rad(-47.5), LEG_SPEED)
-		Turn(llowerleg, x_axis, rad(50), LEG_SPEED)
-		Turn(lfoot, x_axis, rad(15), LEG_SPEED)
-		--Right Leg--
-		Turn(rupperleg, x_axis, rad(10), LEG_SPEED)
-		Turn(rlowerleg, x_axis, rad(7.5), LEG_SPEED)
-		Turn(rfoot, x_axis, rad(-10), LEG_SPEED)
-		--Wait For Turns...--
-		WaitForTurn(lupperleg, x_axis)
-		WaitForTurn(llowerleg, x_axis)
-		WaitForTurn(lfoot, x_axis)
-		WaitForTurn(rupperleg, x_axis)
-		WaitForTurn(rlowerleg, x_axis)
-		WaitForTurn(rfoot, x_axis)
-		--Sleep(10)
-		--Spring.Echo("Step FIVE")
-		--Pelvis--
-		Turn(pelvis, z_axis, rad(-3), LEG_SPEED * speedMod/ 4)
-		--Left Leg--
-		Turn(lupperleg, x_axis, rad(-50), LEG_SPEED)
-		Turn(llowerleg, x_axis, rad(25), LEG_SPEED)
-		Turn(lfoot, x_axis, rad(0), LEG_SPEED)
-		--Right Leg--
-		Turn(rupperleg, x_axis, rad(20), LEG_SPEED)
-		Turn(rlowerleg, x_axis, rad(10), LEG_SPEED)
-		Turn(rfoot, x_axis, rad(-20), LEG_SPEED)
-		--Wait For Turns...--
-		WaitForTurn(lupperleg, x_axis)
-		WaitForTurn(llowerleg, x_axis)
-		WaitForTurn(lfoot, x_axis)
-		WaitForTurn(rupperleg, x_axis)
-		WaitForTurn(rlowerleg, x_axis)
-		WaitForTurn(rfoot, x_axis)
-		--Sleep(10)
-		--Spring.Echo("Step 5.5")
-		--Pelvis--
-		Turn(pelvis, z_axis, rad(-3), LEG_SPEED * speedMod/ 4)
-		--Left Leg--
-		Turn(lupperleg, x_axis, rad(-40), LEG_SPEED)
-		Turn(llowerleg, x_axis, rad(20), LEG_SPEED)
-		Turn(lfoot, x_axis, rad(7.5), LEG_SPEED)
-		--Right Leg--
-		Turn(rupperleg, x_axis, rad(10), LEG_SPEED)
-		Turn(rlowerleg, x_axis, rad(42.5), LEG_SPEED)
-		Turn(rfoot, x_axis, rad(-10), LEG_SPEED)
-		--Wait For Turns...--
-		WaitForTurn(lupperleg, x_axis)
-		WaitForTurn(llowerleg, x_axis)
-		WaitForTurn(lfoot, x_axis)
-		WaitForTurn(rupperleg, x_axis)
-		WaitForTurn(rlowerleg, x_axis)
-		WaitForTurn(rfoot, x_axis)
-		PlaySound("stomp")
-		GG.EmitSfxName(unitID, lfoot, "stomp_dust")
-		--Sleep(10)
-		--Spring.Echo("Step SIX")
-		--Arms & Torso--
-		Move(torso, y_axis, -1, LEG_SPEED * speedMod* 4)
-		Move(rupperarm, y_axis, -2, LEG_SPEED * speedMod* 4)
-		Move(lupperarm, y_axis, -2, LEG_SPEED * speedMod* 4)
-		--Pelvis--
-		Turn(pelvis, z_axis, rad(2), LEG_SPEED * speedMod/ 4)
-		--Left Leg--
-		Turn(lupperleg, x_axis, rad(-30), LEG_SPEED)
-		Turn(llowerleg, x_axis, rad(15), LEG_SPEED)
-		Turn(lfoot, x_axis, rad(15), LEG_SPEED)
-		--Right Leg--
-		Turn(rupperleg, x_axis, rad(0), LEG_SPEED)
-		Turn(rlowerleg, x_axis, rad(75), LEG_SPEED)
-		Turn(rfoot, x_axis, rad(0), LEG_SPEED)
-		--Wait For Turns...--
-		WaitForTurn(lupperleg, x_axis)
-		WaitForTurn(llowerleg, x_axis)
-		WaitForTurn(lfoot, x_axis)
-		WaitForTurn(rupperleg, x_axis)
-		WaitForTurn(rlowerleg, x_axis)
-		WaitForTurn(rfoot, x_axis)
-		--Sleep(10)
-		--Spring.Echo("Step 6.5")
-		--Arms & Torso--
-		Move(torso, y_axis, 0, LEG_SPEED)
-		Move(rupperarm, y_axis, 0, LEG_SPEED)
-		Move(lupperarm, y_axis, 0, LEG_SPEED)
-		--Pelvis--
-		Turn(pelvis, z_axis, rad(2), LEG_SPEED * speedMod/ 4)
-		--Left Leg--
-		Turn(lupperleg, x_axis, rad(-15), LEG_SPEED)
-		Turn(llowerleg, x_axis, rad(7.5), LEG_SPEED)
-		Turn(lfoot, x_axis, rad(7.5), LEG_SPEED)
-		--Right Leg--
-		Turn(rupperleg, x_axis, rad(-22.5), LEG_SPEED)
-		Turn(rlowerleg, x_axis, rad(75), LEG_SPEED)
-		Turn(rfoot, x_axis, rad(0), LEG_SPEED)
-		--Wait For Turns...--
-		WaitForTurn(lupperleg, x_axis)
-		WaitForTurn(llowerleg, x_axis)
-		WaitForTurn(lfoot, x_axis)
-		WaitForTurn(rupperleg, x_axis)
-		WaitForTurn(rlowerleg, x_axis)
-		WaitForTurn(rfoot, x_axis)
-		--Sleep(10)
-		--Spring.Echo("Step SEVEN")
-		--Pelvis--
-		Turn(pelvis, z_axis, rad(3), LEG_SPEED * speedMod/ 4)
-		--Left Leg--
-		Turn(lupperleg, x_axis, rad(0), LEG_SPEED)
-		Turn(llowerleg, x_axis, rad(0), LEG_SPEED)
-		Turn(lfoot, x_axis, rad(0), LEG_SPEED)
-		--Right Leg--
-		Turn(rupperleg, x_axis, rad(-45), LEG_SPEED)
-		Turn(rlowerleg, x_axis, rad(75), LEG_SPEED)
-		Turn(rfoot, x_axis, rad(0), LEG_SPEED)
-		--Wait For Turns...--
-		WaitForTurn(lupperleg, x_axis)
-		WaitForTurn(llowerleg, x_axis)
-		WaitForTurn(lfoot, x_axis)
-		WaitForTurn(rupperleg, x_axis)
-		WaitForTurn(rlowerleg, x_axis)
-		WaitForTurn(rfoot, x_axis)
-		--Sleep(10)
-	end
-end
+	-- Feet
+	-- lift         = 0.17,  -- swing foot height, x H (auto: 0.2 at 20t .. 0.15 at 100t)
+	-- runLift      = 1.4,   -- lift multiplier at full run
+	-- turnLift     = 0.6,   -- lift multiplier when stepping round on the spot
+	-- footRoll     = 16,    -- degrees of heel-to-toe roll during a step
+	-- toeCurl      = 12,    -- degrees the front toes curl while the foot is in the air
+	-- stompSound   = "stomp",      -- sound at each footfall (false for none)
+	-- stompCEG     = "stomp_dust", -- effect at each footfall (false for none)
 
-function anim_Reset()
-	Signal(SIG_ANIMATE)
---	Spring.Echo("anim_Reset")
-	Turn(pelvis, z_axis, rad(0), LEG_SPEED)
-	Turn(lupperleg, x_axis, rad(0), LEG_SPEED)
-	Turn(llowerleg, x_axis, rad(0), LEG_SPEED)
-	Turn(lfoot, x_axis, rad(0), LEG_SPEED)
-	Turn(rupperleg, x_axis, rad(0), LEG_SPEED)
-	Turn(rlowerleg, x_axis, rad(0), LEG_SPEED)
-	Turn(rfoot, x_axis, rad(0), LEG_SPEED)
-	Move(lupperarm, y_axis, 0, LEG_SPEED)
-	Move(rupperarm, y_axis, 0, LEG_SPEED)
-	PlaySound("stomp")
-	Sleep(100)
-end
+	-- Turning
+	-- twistMax     = 40,    -- degrees a planted leg may twist while the mech turns
+	-- abduct       = true,  -- splay a planted leg sideways to keep its foot put while turning
+
+	-- Terrain
+	-- terrain      = true,  -- feet follow uneven ground
+	-- terrainMax   = 0.3,   -- largest ground difference a foot adapts to, x H
+	-- terrainLag   = 0.4,   -- seconds the hip takes to settle to a new ground level
+
+	-- Jumping
+	-- jumpCrouch   = 0.28,  -- crouch before take-off, x H
+	-- landCrouch   = 0.25,  -- crouch on landing, x H (auto: 0.18 at 20t .. 0.32 at 100t)
+}
+
+include "anims/mechgait.lua"

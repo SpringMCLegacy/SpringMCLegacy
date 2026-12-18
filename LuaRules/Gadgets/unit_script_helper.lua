@@ -59,6 +59,95 @@ local function FindPieceProgenitor(unitID, pieceName, extra)
 	return nil
 end
 
+-- mech leg analysis for the walk animation (scripts/Anims/MechGait.lua reads info.gait)
+-- pieceInfos[pieceName] = GetUnitPieceInfo result, gathered in UnitCreated's piece loop
+local function GetMechLegs(unitID, pieceMap, pieceInfos)
+	-- model-space rest position (sum of offsets up the parent chain)
+	local function RestPos(name)
+		local x, y, z, guard = 0, 0, 0, 0
+		local inf = pieceInfos[name]
+		if inf and not inf.offset and Spring.GetUnitPiecePosition then -- older engines: read the posed position (still at rest)
+			return Spring.GetUnitPiecePosition(unitID, pieceMap[name])
+		end
+		while inf and guard < 32 do
+			local o = inf.offset or {0, 0, 0}
+			x, y, z = x + (o[1] or 0), y + (o[2] or 0), z + (o[3] or 0)
+			local parent = inf.parent
+			if not parent or parent == "" or parent == inf.name then break end
+			inf = pieceInfos[parent]
+			guard = guard + 1
+		end
+		return x, y, z
+	end
+	local function Children(name)
+		local inf = pieceInfos[name]
+		return (inf and inf.children) or {}
+	end
+	local function FindDescendant(name, pattern, depth)
+		depth = depth or 0
+		if depth > 4 then return nil end
+		for _, c in ipairs(Children(name)) do
+			if c:lower():find(pattern) then return c end
+		end
+		for _, c in ipairs(Children(name)) do
+			local found = FindDescendant(c, pattern, depth + 1)
+			if found then return found end
+		end
+		return nil
+	end
+	local function BuildLeg(side)
+		local upperName = side .. "upperleg"
+		if not pieceMap[upperName] then return nil end
+		local lowerName = FindDescendant(upperName, "lowerleg")
+		if not lowerName then return nil end
+		local leg = {side = side, upper = pieceMap[upperName], lower = pieceMap[lowerName], footExtras = {}, frontToes = {}, backToes = {}}
+		local footName
+		for _, c in ipairs(Children(lowerName)) do
+			if c:lower():find("foot") then footName = c break end
+		end
+		if not footName then -- no foot piece: the first toe-like child is the end of the leg (e.g. Strider)
+			for _, c in ipairs(Children(lowerName)) do
+				if c:lower():find("toe") then footName = c break end
+			end
+		end
+		if not footName then return nil end
+		leg.foot = pieceMap[footName]
+		for _, c in ipairs(Children(lowerName)) do -- other toes hanging off the shin (e.g. Enfield) stay level too
+			local lc = c:lower()
+			if c ~= footName and (lc:find("toe") or lc:find("foot")) then leg.footExtras[#leg.footExtras + 1] = pieceMap[c] end
+		end
+		local hx, hy, hz = RestPos(upperName)
+		local _, ky, kz = RestPos(lowerName)
+		local fx, fy, fz = RestPos(footName)
+		for _, c in ipairs(Children(footName)) do
+			if c:lower():find("toe") then
+				local _, _, tz = RestPos(c)
+				if tz > fz + 0.3 then leg.frontToes[#leg.frontToes + 1] = pieceMap[c]
+				elseif tz < fz - 0.3 then leg.backToes[#leg.backToes + 1] = pieceMap[c] end
+			end
+		end
+		leg.hx, leg.hy, leg.hz = hx, hy, hz
+		leg.ax, leg.ay, leg.az = fx, fy, fz
+		leg.t0y, leg.t0z = ky - hy, kz - hz
+		leg.s0y, leg.s0z = fy - ky, fz - kz
+		leg.l1 = math.sqrt(leg.t0y ^ 2 + leg.t0z ^ 2)
+		leg.l2 = math.sqrt(leg.s0y ^ 2 + leg.s0z ^ 2)
+		leg.R = leg.l1 + leg.l2
+		leg.dy0, leg.dz0 = fy - hy, fz - hz
+		if leg.l1 < 0.5 or leg.l2 < 0.5 or leg.dy0 > -1 then return nil end
+		-- knee side: perpendicular distance of the knee from the hip-ankle line; near-straight legs count as normal
+		local d0 = math.sqrt(leg.dy0 ^ 2 + leg.dz0 ^ 2)
+		local perp = (leg.dy0 * leg.t0z - leg.dz0 * leg.t0y) / d0
+		leg.reverse = perp > 0.13 * leg.R -- straight-ish legs (Fafnir, Longbow, Urbanmech) bend like knees
+		return leg
+	end
+	if not pieceMap.pelvis then return nil end
+	local left, right = BuildLeg("l"), BuildLeg("r")
+	if not (left and right) then return nil end
+	local _, py, pz = RestPos("pelvis")
+	return {pelvis = pieceMap.pelvis, torso = pieceMap.torso, pelvisY = py, pelvisZ = pz, legs = {left, right}}
+end
+
 function gadget:UnitCreated(unitID, unitDefID, teamID, builderID)
 	local info = GG.lusHelper[unitDefID]
 	local ud = UnitDefs[unitDefID]
@@ -92,6 +181,7 @@ function gadget:UnitCreated(unitID, unitDefID, teamID, builderID)
 		local leftArmIDs = {}
 		local rightArmIDs = {}
 		local numJets = 0
+		local pieceInfos = {} -- pieceName => GetUnitPieceInfo, for the leg analysis
 		
 		-- HTurret only
 		local missileIDs = {} -- visible missile models i.e. Arrow / ADA
@@ -110,7 +200,9 @@ function gadget:UnitCreated(unitID, unitDefID, teamID, builderID)
 		local trackEmitterIDs = {}
 		
 		for pieceName, pieceNum in pairs(pieceMap) do
-			local parent = GetUnitPieceInfo(unitID, pieceNum)["parent"]
+			local pieceInfo = GetUnitPieceInfo(unitID, pieceNum)
+			pieceInfos[pieceName] = pieceInfo
+			local parent = pieceInfo["parent"]
 			local weapNumPos = pieceName:find("_") or 0
 			local weapNumEndPos = pieceName:find("_", weapNumPos+1) or 0
 			local weaponNum = tonumber(pieceName:sub(weapNumPos+1,weapNumEndPos-1))
@@ -203,6 +295,7 @@ function gadget:UnitCreated(unitID, unitDefID, teamID, builderID)
 			info.leftArmMasterID = GetArmMasterWeapon(leftArmIDs)
 			info.rightArmIDs = rightArmIDs
 			info.leftArmIDs = leftArmIDs
+			info.gait = GetMechLegs(unitID, pieceMap, pieceInfos) -- walk animation leg chains, see MechGait.lua
 		end
 			info.cockpit = pieceMap["cockpit"]
 		--elseif cp.dropship then
