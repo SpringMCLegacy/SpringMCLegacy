@@ -26,6 +26,7 @@ local IsUnitTAGed = GG.IsUnitTAGed
 
 -- includes
 include "smokeunit.lua"
+include "aimShare.lua" -- one weapon at a time turns the torso, see that file
 include ("anims/mechs/" .. unitDef.name:sub(4, (unitDef.name:find("_", 4) or 0) - 1) .. ".lua")
 
 -- Info from lusHelper gadget
@@ -151,9 +152,13 @@ for weaponID = 1, numWeapons do
 	SetUnitRulesParam(unitID, "weapon_" .. weaponID, "active")
 end
 
+local SIG_RESTORE = {} -- one restore thread for the whole mech, killed whenever any weapon aims
 local function RestoreAfterDelay(delay)
+	Signal(SIG_RESTORE)
+	SetSignalMask(SIG_RESTORE)
 	Sleep(delay)
-	Turn(torso, y_axis, 0, TORSO_SPEED)
+	AimShareReset(torso)
+	AimShareTurn(torso, 0, TORSO_SPEED)
 	for id in pairs(mantlets) do
 		Turn(mantlets[id], x_axis, 0, ELEVATION_SPEED)
 	end
@@ -741,41 +746,65 @@ end
 GG.WeaponCanFire = WeaponCanFire
 
 function script.AimWeapon(weaponID, heading, pitch)
-	if running or playerDisabled[weaponID] or shutdownRunning then return false end
+	if running or playerDisabled[weaponID] or shutdownRunning then
+		AimShareRelease(torso, weaponID)
+		return false
+	end
 	Signal(2 ^ weaponID) -- 2 'to the power of' weapon ID
 	SetSignalMask(2 ^ weaponID)
 
+	if amsIDs[weaponID] and flares[weaponID] then -- AMS has its own turret, leaves the torso alone
+		Turn(turrets[weaponID], y_axis, heading, TORSO_SPEED * 10)
+		WaitForTurn(turrets[weaponID], y_axis)
+		Turn(flares[weaponID], x_axis, -pitch, ELEVATION_SPEED * 10)
+		return true
+	end
+
+	-- every other weapon fires along the torso: only one of them turns it at a time
+	-- (the sight cone may turn it only while no weapon wants it)
+	if not AimShareClaim(torso, weaponID, heading, TORSO_SPEED, weaponID == numWeapons + 1) then
+		return false -- torso is aimed at another target; don't fire sideways
+	end
+	Signal(SIG_RESTORE)
+
+	local pitchPiece
 	if weaponID == leftArmMasterID or weaponID == rightArmMasterID then
 		if weaponID == leftArmMasterID then
-			Turn(lupperarm, x_axis, -pitch, ELEVATION_SPEED)
+			pitchPiece = lupperarm
 		elseif weaponID == rightArmMasterID then
-			Turn(rupperarm, x_axis, -pitch, ELEVATION_SPEED)
+			pitchPiece = rupperarm
 		end
+		Turn(pitchPiece, x_axis, -pitch, ELEVATION_SPEED)
 	elseif missileWeaponIDs[weaponID] then
 		if launchers[weaponID] then
+			pitchPiece = launchers[weaponID]
 			Turn(launchers[weaponID], x_axis, -pitch, ELEVATION_SPEED)
 		else
 			for i = 1, burstLengths[weaponID] do
 				Turn(launchPoints[weaponID][i] or launchPoints[weaponID][1], x_axis, -pitch, ELEVATION_SPEED)
 			end
+			pitchPiece = launchPoints[weaponID][1]
 		end
 	elseif flares[weaponID] then
-		if amsIDs[weaponID] then 
-			Turn(turrets[weaponID], y_axis, heading, TORSO_SPEED * 10)
-			WaitForTurn(turrets[weaponID], y_axis)
-			Turn(flares[weaponID], x_axis, -pitch, ELEVATION_SPEED * 10)
-			return true 
-		elseif mantlets[weaponID] then
-			Turn(mantlets[weaponID], x_axis, -pitch, ELEVATION_SPEED)
-		else
-			Turn(flares[weaponID], x_axis, -pitch, ELEVATION_SPEED)
-		end
+		pitchPiece = mantlets[weaponID] or flares[weaponID]
+		Turn(pitchPiece, x_axis, -pitch, ELEVATION_SPEED)
 	end
 
-	Turn(torso, y_axis, heading, TORSO_SPEED)
 	WaitForTurn(torso, y_axis)
+	local _, userTarget = Spring.GetUnitWeaponTarget(unitID, weaponID)
+	if pitchPiece and not userTarget then
+		WaitForTurn(pitchPiece, x_axis)
+	end
 	StartThread(RestoreAfterDelay, RESTORE_DELAY)
-	return WeaponCanFire(weaponID)
+	-- WaitForTurn ends when the torso stops, which may be at another weapon's heading
+	if not AimShareOnTarget(torso, weaponID, heading) then
+		return false
+	end
+	local canFire = WeaponCanFire(weaponID)
+	if not canFire and not spinSpeeds[weaponID] then
+		AimShareRelease(torso, weaponID) -- out of ammo, arm gone etc: let another weapon have the torso
+	end
+	return canFire
 end
 
 local weaponsToReset = {}
@@ -798,6 +827,7 @@ function script.BlockShot(weaponID, targetID, userTarget)
 		if distance and distance < minRange then
 			--Spring.Echo("Can't fire weapon " .. weaponID .. " as target is within minimum range")
 			if not inhibitors[weaponID] then
+				AimShareRelease(torso, weaponID) -- don't hold the torso on a target we can't shoot
 				return true 
 			else
 				GG.ApplyPPC(unitID, unitDefID)

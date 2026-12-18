@@ -21,6 +21,7 @@ end
 
 -- includes
 include "smokeunit.lua"
+include "aimShare.lua" -- one weapon at a time turns the main turret, see that file
 
 -- Info from lusHelper gadget
 numWeapons = info.numWeapons
@@ -144,11 +145,15 @@ for weaponID = 1, info.numWeapons do
 	SetUnitRulesParam(unitID, "weapon_" .. weaponID, "active")
 end
 
+local SIG_RESTORE = {} -- one restore thread for the whole vehicle, killed whenever any weapon aims
 local function RestoreAfterDelay()
+	Signal(SIG_RESTORE)
+	SetSignalMask(SIG_RESTORE)
 	Spring.SetUnitRulesParam(unitID, "fighting", 1)
 	Sleep(RESTORE_DELAY)
 	if turret then
-		Turn(turret, y_axis, 0, TURRET_SPEED)
+		AimShareReset(turret)
+		AimShareTurn(turret, 0, TURRET_SPEED)
 	end
 	for id in pairs(mantlets) do
 		Turn(mantlets[id], x_axis, 0, ELEVATION_SPEED)
@@ -788,6 +793,8 @@ end
 function script.AimWeapon(weaponID, heading, pitch)
 	Signal(2 ^ weaponID) -- 2 'to the power of' weapon ID
 	SetSignalMask(2 ^ weaponID)
+	Signal(SIG_RESTORE)
+	local onMainTurret = false
 	-- use a weapon-specific turret if it exists
 	if turretOnTurretIDs[weaponID] then
 		WaitForTurn(turret, y_axis)
@@ -809,8 +816,12 @@ function script.AimWeapon(weaponID, heading, pitch)
 		WaitForTurn(turrets[weaponID], y_axis)
 	elseif turrets[weaponID] then
 		Turn(turrets[weaponID], y_axis, heading, TURRET_2_SPEED)
-	elseif mainTurretIDs[weaponID] then -- otherwise use main
-		Turn(turret, y_axis, heading, TURRET_SPEED)
+	elseif mainTurretIDs[weaponID] and turret then -- otherwise use main
+		-- only one weapon at a time turns the main turret (see aimShare.lua)
+		if not AimShareClaim(turret, weaponID, heading, TURRET_SPEED, weaponID == numWeapons + 1) then
+			return false -- turret is aimed at another target; don't fire sideways
+		end
+		onMainTurret = true
 	elseif amsIDs[weaponID] then 
 		Turn(flares[weaponID], y_axis, heading, TURRET_SPEED * 10)
 		Turn(flares[weaponID], x_axis, -pitch, ELEVATION_SPEED * 50)
@@ -839,7 +850,18 @@ function script.AimWeapon(weaponID, heading, pitch)
 		WaitForTurn(mantlets[weaponID], x_axis)
 	end
 	StartThread(RestoreAfterDelay)
-	return WeaponCanFire(weaponID)
+	if onMainTurret then
+		-- WaitForTurn ends when the turret stops, which may be at another weapon's heading
+		WaitForTurn(turret, y_axis)
+		if not AimShareOnTarget(turret, weaponID, heading) then
+			return false
+		end
+	end
+	local canFire = WeaponCanFire(weaponID)
+	if onMainTurret and not canFire and not spinSpeeds[weaponID] then
+		AimShareRelease(turret, weaponID)
+	end
+	return canFire
 end
 
 local ROCK_SPEED = math.rad(5000/info.tonnage) -- heavier units should rock less

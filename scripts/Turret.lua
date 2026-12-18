@@ -15,6 +15,7 @@ local IsUnitTAGed = GG.IsUnitTAGed
 
 -- includes
 include "smokeunit.lua"
+include "aimShare.lua" -- one weapon at a time turns the main turret, see that file
 
 -- Info from lusHelper gadget
 local numWeapons = info.numWeapons
@@ -403,7 +404,13 @@ function script.AimWeapon(weaponID, heading, pitch)
 	Signal(2 ^ weaponID) -- 2 'to the power of' weapon ID
 	SetSignalMask(2 ^ weaponID)
 
-	Turn(turret, y_axis, heading - FACING, TURRET_SPEED)
+	-- only one weapon at a time turns the turret (see aimShare.lua); AMS always may,
+	-- the others then hold fire until it is back on their target
+	if amsIDs[weaponID] then
+		AimShareTurn(turret, heading - FACING, TURRET_SPEED)
+	elseif not AimShareClaim(turret, weaponID, heading - FACING, TURRET_SPEED, weaponID == numWeapons + 1) then
+		return false -- turret is aimed at another target; don't fire sideways
+	end
 	
 	if mantlets[weaponID] then
 		Turn(mantlets[weaponID], x_axis, -pitch, ELEVATION_SPEED)
@@ -435,7 +442,14 @@ function script.AimWeapon(weaponID, heading, pitch)
 		end
 	end
 	StartThread(RestoreAfterDelay, RESTORE_DELAY, weaponID)
-	return WeaponCanFire(weaponID)
+	if not amsIDs[weaponID] and not AimShareOnTarget(turret, weaponID, heading - FACING) then
+		return false -- WaitForTurn ended with the turret on another weapon's heading
+	end
+	local canFire = WeaponCanFire(weaponID)
+	if not canFire and not spinSpeeds[weaponID] then
+		AimShareRelease(turret, weaponID)
+	end
+	return canFire
 end
 
 function script.BlockShot(weaponID, targetID, userTarget)
