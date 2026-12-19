@@ -30,6 +30,7 @@ local Artillery_Class = Weapon:New{
 		weaponclass			= "projectile",
 		ammotype			= "sniper",
 		shockwave			= true,
+		scarscale			= 0.5, -- ground scar at half the AoE diameter (weapondefs_post)
     },
 }
 

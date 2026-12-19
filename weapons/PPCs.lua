@@ -135,6 +135,7 @@ local NPPC = PPC_Class:New{
 	customparams = {
 		heatdamage			= 7,
 		projectilelups		= {"nppcTail"},
+		scarscale			= 0.5, -- Orbital Uplink strike: half-size ground scars
 	}
 }
 

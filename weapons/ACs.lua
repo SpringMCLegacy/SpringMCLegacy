@@ -358,6 +358,7 @@ local NAC10 = AC_Class:New{
 	},
 	customparams = {
 		shockwave			= true,
+		scarscale			= 0.5, -- Orbital Uplink strike: half-size ground scars
     },
 }
 

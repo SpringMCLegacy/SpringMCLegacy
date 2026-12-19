@@ -94,6 +94,11 @@ for weapName, wd in pairs(WeaponDefs) do
 		end
 		wd.minintensity = 1.0
 	end
+	-- customparams.scarscale shrinks the ground scar relative to the AoE (0.5 = half the diameter);
+	-- by default the engine sizes a scar from craterAreaOfEffect, i.e. the full AoE
+	if cp.scarscale and not wd.scardiameter then
+		wd.scardiameter = (wd.craterareaofeffect or wd.areaofeffect or 8) * tonumber(cp.scarscale)
+	end
 	cp.textcolour = WeaponColour(weapName)
 	-- remove the functions so Spring doesn't complain about invalid tags
 	for _, f in pairs(FUNCTIONS_TO_REMOVE) do
