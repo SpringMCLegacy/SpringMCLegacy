@@ -22,6 +22,19 @@
 --
 -- Native Recoil water and map-border behavior remain enabled and untouched.
 --
+-- r7 (2026-12-19) DEPTH FIX:
+--   Both rings are rasterized with the custom far-plane projection so distant
+--   terrain is not clipped, but the depth they WRITE is now the depth the
+--   native camera projection would give the same point (gl_FragDepth).
+--   Before r7 the exterior wrote custom-projection depth, which reads as
+--   NEARER than the true distance. Units, features and dropships drawn
+--   afterwards with the native projection then failed the depth test and were
+--   hidden behind exterior terrain that was actually behind them (the error
+--   is hundreds to thousands of elmos, worst when zoomed in, since the native
+--   far plane shrinks while the custom one stays at 100000).
+--   The playable-terrain ordering test also used an inverted depth
+--   linearization (B/(z - A) instead of B/(ndc + A)); fixed.
+--
 -- Intentionally excluded:
 --   - Custom water
 --   - Ground pre/post call-ins
@@ -42,7 +55,7 @@ function widget:GetInfo()
     }
 end
 
-local SOURCE_VERSION = "2026-08-29-r6"
+local SOURCE_VERSION = "2026-12-19-r7"
 
 --------------------------------------------------------------------------------
 -- Configuration
@@ -138,6 +151,11 @@ local CFG = {
     -- Used ONLY by the distant terrain pass.
     customFarClip = 100000,
 
+    -- Depth convention of the native camera. Recoil switches to
+    -- glClipControl(ZERO_TO_ONE) when the GPU supports it ("clip-space
+    -- control support: 1" in infolog). nil = auto-detect from Platform.
+    clipZeroToOne = nil,
+
     --------------------------------------------------------------------------
     -- Culling
     --------------------------------------------------------------------------
@@ -175,6 +193,8 @@ local STATE = {
     uniform = {},
 
     mapDepthAvailable = false,
+
+    clipZeroToOne = true,
 
     minHeight = -1000,
     maxHeight = 1000,
@@ -560,6 +580,7 @@ out DataVS
     vec3 worldPos;
     float outsideDistance;
     float sourceTerrainHeight;
+    float viewDepth;
 };
 
 
@@ -716,10 +737,18 @@ void main()
     sourceTerrainHeight =
         sampledTerrainHeight;
 
+    vec4 viewPos =
+        viewMatrix
+        * world;
+
+    // Linear distance along the camera axis. Interpolates exactly (it is
+    // linear in view space) and is used to write native-projection depth.
+    viewDepth =
+        -viewPos.z;
+
     gl_Position =
         projectionMatrix
-        * viewMatrix
-        * world;
+        * viewPos;
 }
 ]]
 
@@ -741,10 +770,9 @@ uniform float useMapDepthMask;
 uniform float mapDepthClearThreshold;
 uniform float depthOrderBias;
 
-uniform vec3 nativeCameraPos;
-uniform vec3 nativeCameraForward;
 uniform float nativeProjectionA;
 uniform float nativeProjectionB;
+uniform float clipZeroToOne;
 
 uniform vec3 unexploredFogColor;
 uniform float unexploredFogAlpha;
@@ -772,6 +800,7 @@ in DataVS
     vec3 worldPos;
     float outsideDistance;
     float sourceTerrainHeight;
+    float viewDepth;
 };
 
 out vec4 fragColor;
@@ -779,10 +808,40 @@ out vec4 fragColor;
 
 void main()
 {
-    // Native playable terrain and the exterior extension use different
-    // projection far planes, so raw hardware depth values are not directly
-    // comparable. Sample native depth only to detect a playable surface, then
-    // compare both surfaces in the same native camera-space distance.
+    // Write the depth the NATIVE camera projection would produce for this
+    // point, so units/features/dropships drawn later with the native
+    // projection depth-test correctly against the exterior terrain.
+    // ndc = -A + B / d for the native projection's A (m[10]) and B (m[14]).
+    // Beyond the native far plane this clamps to 1.0 (nothing native is
+    // drawn there anyway).
+    float safeViewDepth =
+        max(
+            viewDepth,
+            0.001
+        );
+
+    float nativeNdcDepth =
+        -nativeProjectionA
+        + nativeProjectionB
+        / safeViewDepth;
+
+    float nativeWindowDepth =
+        (clipZeroToOne > 0.5)
+        ? nativeNdcDepth
+        : (nativeNdcDepth * 0.5 + 0.5);
+
+    gl_FragDepth =
+        clamp(
+            gl_DepthRange.near
+            + gl_DepthRange.diff
+            * nativeWindowDepth,
+            0.0,
+            1.0
+        );
+
+    // Playable terrain ordering. Now that depth is native this mostly mirrors
+    // the hardware test; it is kept to resolve near-coincident surfaces at the
+    // map edge in favour of the playable map.
     if (useMapDepthMask > 0.5)
     {
         vec2 screenUV =
@@ -799,35 +858,36 @@ void main()
             ).r;
 
         // Clear native depth means no playable terrain is present here.
-        // Skip all additional ordering math in that common exterior case.
         if (nativeMapDepth < mapDepthClearThreshold)
         {
+            float mapWindow =
+                (nativeMapDepth - gl_DepthRange.near)
+                / max(
+                    gl_DepthRange.diff,
+                    0.000001
+                );
+
+            float mapNdc =
+                (clipZeroToOne > 0.5)
+                ? mapWindow
+                : (mapWindow * 2.0 - 1.0);
+
             float denominator =
-                nativeMapDepth
-                - nativeProjectionA;
+                mapNdc
+                + nativeProjectionA;
 
             if (abs(denominator) > 0.000001)
             {
                 float nativeViewDepth =
-                    abs(
-                        nativeProjectionB
-                        / denominator
-                    );
-
-                // One subtraction and one dot product gives the exterior
-                // fragment's distance along the native camera forward axis.
-                float exteriorViewDepth =
-                    dot(
-                        worldPos.xyz
-                        - nativeCameraPos,
-                        nativeCameraForward
-                    );
+                    nativeProjectionB
+                    / denominator;
 
                 // Native playable terrain wins only when it is actually nearer.
                 if (
-                    nativeViewDepth
+                    nativeViewDepth > 0.0
+                    && nativeViewDepth
                     + depthOrderBias
-                    < exteriorViewDepth
+                    < safeViewDepth
                 )
                 {
                     discard;
@@ -1017,10 +1077,9 @@ local REQUIRED_UNIFORMS = {
     "mapDepthClearThreshold",
     "depthOrderBias",
 
-    "nativeCameraPos",
-    "nativeCameraForward",
     "nativeProjectionA",
     "nativeProjectionB",
+    "clipZeroToOne",
 
     "unexploredFogColor",
     "unexploredFogAlpha",
@@ -1464,52 +1523,39 @@ local function UploadSharedUniforms(focusX, focusZ)
         CFG.depthOrderBias
     )
 
-    local cameraX,
-          cameraY,
-          cameraZ,
-          forwardX,
-          forwardY,
-          forwardZ,
-          projectionA,
-          projectionB =
-        GetNativeDepthOrderingState()
+    -- Native projection depth terms (always needed: the shader writes
+    -- native-projection depth for every exterior fragment).
+    local projection = {
+        gl.GetMatrixData(
+            "projection"
+        )
+    }
 
-    local depthOrderingAvailable =
-        STATE.mapDepthAvailable
-        and cameraX ~= nil
-        and projectionA ~= nil
-        and projectionB ~= nil
+    local projectionA =
+        projection[11] or -1.0
+
+    local projectionB =
+        projection[15] or -1.0
+
+    gl.Uniform(
+        U.nativeProjectionA,
+        projectionA
+    )
+
+    gl.Uniform(
+        U.nativeProjectionB,
+        projectionB
+    )
+
+    gl.Uniform(
+        U.clipZeroToOne,
+        STATE.clipZeroToOne and 1.0 or 0.0
+    )
 
     gl.Uniform(
         U.useMapDepthMask,
-        depthOrderingAvailable and 1.0 or 0.0
+        STATE.mapDepthAvailable and 1.0 or 0.0
     )
-
-    if depthOrderingAvailable then
-        gl.Uniform(
-            U.nativeCameraPos,
-            cameraX,
-            cameraY,
-            cameraZ
-        )
-
-        gl.Uniform(
-            U.nativeCameraForward,
-            forwardX,
-            forwardY,
-            forwardZ
-        )
-
-        gl.Uniform(
-            U.nativeProjectionA,
-            projectionA
-        )
-
-        gl.Uniform(
-            U.nativeProjectionB,
-            projectionB
-        )
-    end
 
     gl.Uniform(
         U.mapSize,
@@ -1862,6 +1908,20 @@ function widget:Initialize()
 
         return
     end
+
+    if CFG.clipZeroToOne ~= nil then
+        STATE.clipZeroToOne = CFG.clipZeroToOne
+    elseif Platform and Platform.glSupportClipSpaceControl ~= nil then
+        STATE.clipZeroToOne = Platform.glSupportClipSpaceControl and true or false
+    else
+        STATE.clipZeroToOne = true
+    end
+
+    --Spring.Echo(
+        --"[Map Edge Extension] Native depth convention: "
+        --.. (STATE.clipZeroToOne and "clip-control 0..1" or "classic -1..1")
+        --.. " (exterior writes native-projection depth)"
+    --)
 
     STATE.mapDepthAvailable =
         TextureExists(
