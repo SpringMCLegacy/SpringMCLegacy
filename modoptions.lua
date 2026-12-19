@@ -282,8 +282,8 @@ local options = {
 	},
 	{
 		key		= "ai_difficulty",
-		name	= "SpamBot AI difficulty level",
-		desc	= "Sets the difficulty level of the SpamBot.",
+		name	= "SmartBot AI difficulty level",
+		desc	= "Sets the difficulty level of the SmartBot.",
 		type	= "list",
 		def		= "1",
 		items = {
@@ -306,8 +306,8 @@ local options = {
 	},
 	{
 		key		= "ai_sloppiness",
-		name	= "SpamBot AI sloppiness (%)",
-		desc	= "Scales the SpamBot's human-like mistakes: scatter on artillery strikes and the odd poor target or purchase. 100 is the default for the difficulty; Veteran makes none.",
+		name	= "SmartBot AI sloppiness (%)",
+		desc	= "Scales the SmartBot's human-like mistakes: scatter on artillery strikes and the odd poor target or purchase. 100 is the default for the difficulty; Veteran makes none.",
 		type	= "number",
 		def		= 100,
 		min		= 0,

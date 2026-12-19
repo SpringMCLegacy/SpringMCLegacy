@@ -421,7 +421,7 @@ local function ArtyStrike(unitID, teamID, x, y, z, cost, strikeType, radius)
 end
 
 -- params are {x, y, z, radius} from the area command (LuaUI/Widgets/mcl_gui_uplink_area.lua or
--- the engine's own drag), or {x, y, z} (SpamBot): the default radius is used then
+-- the engine's own drag), or {x, y, z} (SmartBot): the default radius is used then
 function gadget:AllowCommand(unitID, unitDefID, teamID, cmdID, cmdParams, cmdOptions)
 	if unitDefID == UPLINK_ID then
 		local x, y, z, radius = cmdParams[1], cmdParams[2], cmdParams[3], cmdParams[4]

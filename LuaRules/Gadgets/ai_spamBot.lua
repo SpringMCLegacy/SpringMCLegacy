@@ -1,6 +1,6 @@
 function gadget:GetInfo()
 	return {
-		name		= "SpamBot",
+		name		= "SmartBot",
 		desc		= "Spam",
 		author		= "FLOZi (C. Lawrence)",
 		date		= "19/07/14",
@@ -353,7 +353,7 @@ local function GetPersona(teamID)
 		local name = PERSONALITY_NAMES[math.random(1, #PERSONALITY_NAMES)]
 		persona = PERSONALITIES[name]
 		teamPersona[teamID] = persona
-		--Spring.Echo("SpamBot team " .. teamID .. " personality: " .. name)
+		--Spring.Echo("SmartBot team " .. teamID .. " personality: " .. name)
 	end
 	return persona
 end
@@ -1822,18 +1822,18 @@ TAC.NavStep = function()
 	end
 	local ok, res = coroutine.resume(job.co)
 	if not ok then
-		Spring.Echo("SpamBot: walkability map for " .. job.moveName .. " failed: " .. tostring(res))
+		Spring.Echo("SmartBot: walkability map for " .. job.moveName .. " failed: " .. tostring(res))
 		TAC.nav[job.moveName] = {frame = Spring.GetGameFrame(), failed = true, cells = {}, region = {}, circ = {}, links = {}, cell = 64, nx = 0, nz = 0}
 		TAC.navJob = nil
 	elseif coroutine.status(job.co) == "dead" then
 		if res.regions == 0 then -- nothing passable at all: terrain test not working here, don't trust it
 			res.failed = true
-			Spring.Echo("SpamBot: walkability map for " .. job.moveName .. " found no walkable ground; jump routes off, path checks still on")
+			Spring.Echo("SmartBot: walkability map for " .. job.moveName .. " found no walkable ground; jump routes off, path checks still on")
 		end
 		TAC.nav[job.moveName] = res
 		TAC.navJob = nil
 		--if TAC.DEBUG_JUMP then
-			--Spring.Echo("SpamBot: walkability map for " .. job.moveName .. ": " .. res.nx .. "x" .. res.nz .. " cells of " .. res.cell
+			--Spring.Echo("SmartBot: walkability map for " .. job.moveName .. ": " .. res.nx .. "x" .. res.nz .. " cells of " .. res.cell
 				--.. ", " .. res.regions .. " regions, built in " .. (Spring.GetGameFrame() - job.started) .. " frames")
 		--end
 	end
@@ -2224,7 +2224,7 @@ TAC.CheckPaths = function(teamID)
 						local lance = unitLance[unitID]
 						if lance then lance.waypoint = nil end -- re-plan on this tick
 						--if TAC.DEBUG_JUMP and not known then
-							--Spring.Echo("SpamBot: path check: " .. (UnitDefs[unitDefID] and UnitDefs[unitDefID].name or "?") .. " can't walk to beacon "
+							--Spring.Echo("SmartBot: path check: " .. (UnitDefs[unitDefID] and UnitDefs[unitDefID].name or "?") .. " can't walk to beacon "
 								--.. c[2] .. " (path ends " .. math.floor(Dist2D(last[1], last[3], c[3], c[4])) .. " short)")
 						--end
 					end
@@ -2296,7 +2296,7 @@ TAC.AssignJumpSquads = function(teamID, lances, targets, myAlly)
 				squads = squads + 1
 				covered[beacon.id] = true
 				--if TAC.DEBUG_JUMP then
-					--Spring.Echo("SpamBot: team " .. teamID .. " sends " .. squad.count .. " jumpjet mech(s) to beacon " .. beacon.id
+					--Spring.Echo("SmartBot: team " .. teamID .. " sends " .. squad.count .. " jumpjet mech(s) to beacon " .. beacon.id
 						--.. " (walkers can't reach it)" .. (defenders > 0 and (", " .. defenders .. " defenders") or ""))
 				--end
 			end
@@ -2885,7 +2885,7 @@ TAC.ChooseOutpost = function(teamID, beaconID)
 		end
 	end
 	--if TAC.DEBUG_OUTPOSTS and bestName then
-		--Spring.Echo(string.format("SpamBot team %d: beacon %d frontness %.2f (enemy %.0f away%s) -> %s",
+		--Spring.Echo(string.format("SmartBot team %d: beacon %d frontness %.2f (enemy %.0f away%s) -> %s",
 			--teamID, beaconID, info.f, info.dEnemy, info.threatened and ", under attack" or "", bestName))
 	--end
 	return bestName

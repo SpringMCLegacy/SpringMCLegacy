@@ -29,9 +29,9 @@ local SetTeamRulesParam = Spring.SetTeamRulesParam
 local GetPlayerInfo = Spring.GetPlayerInfo
 local GetTeamList = Spring.GetTeamList
 
--- AI paint schemes: each SpamBot team picks one of its faction's texmods at
+-- AI paint schemes: each SmartBot team picks one of its faction's texmods at
 -- game start, or plain Team colour with this chance.
-local AI_NAME = "SpamBot"
+local AI_NAME = "SmartBot"
 local AI_TEAM_COLOUR_CHANCE = 0.1
 local aiTexmodsPicked = false
 

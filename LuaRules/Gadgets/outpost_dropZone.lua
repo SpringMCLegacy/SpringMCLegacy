@@ -141,7 +141,7 @@ GG.dropZoneCoolDowns = dropZoneCoolDowns
 local teamDropZoneLevels = {} -- teamDropZoneLevels[teamID] = {tier = 1 or 2 or 3, def = unitDefID}
 local dropZoneLevels = {"leopard", "union", "overlord"}
 
-local function GetWeight(mass) -- still used by spamBot for 'DireBolical' difficulty
+local function GetWeight(mass) -- still used by SmartBot for 'DireBolical' difficulty
 	local light = mass < 40 * 100
 	local medium = not light and mass < 60 * 100
 	local heavy = not light and not medium and mass < 80 * 100

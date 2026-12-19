@@ -3,7 +3,7 @@
 -- Radii are in elmos. colour tints the hologram (bitmaps/ui/impact_zone_tile.png). Keyed by the command's action name.
 return {
 	uplink_nac = {
-		defaultRadius	= 350,	-- shown at the cursor before the first click; also used when an order has no radius (SpamBot)
+		defaultRadius	= 350,	-- shown at the cursor before the first click; also used when an order has no radius (SmartBot)
 		minRadius		= 300,
 		maxRadius		= 800,
 		colour			= {1.0, 0.8, 0.05, 1.0},

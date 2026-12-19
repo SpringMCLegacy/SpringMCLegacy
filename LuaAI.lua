@@ -1,6 +1,6 @@
 local bots = {
 	{
-		name = "SpamBot",
+		name = "SmartBot",
 		desc = "Spams Bots",
 	},
 }
