@@ -47,89 +47,130 @@ function Deploy()
 	Spring.UnitScript.SetUnitValue(COB.ACTIVATION, 1)
 end
 
-function Reload()
+-- Reload animation timing
+-- The loading sequence is timed against the weapon's real reload (LongTom: 12 s),
+-- so the breech is closed again just before the gun can fire. If the reload is
+-- longer than the sequence, the crew idles first; if shorter, the sequence speeds up.
+local RELOAD_SIGNAL = 64
+local TURN_SPEED = CRATE_SPEED * 4
+local MOVE_SPEED = CRATE_SPEED * 20
+local RELOAD_MARGIN_MS = 300 -- finish this long before the weapon is ready
+-- Length of the sequence below at base speed: 9 quarter turns, 2 tray moves (17),
+-- 4 rammer moves (10) and 3100 ms of pauses
+local NOMINAL_MS = 1000 * (9 * (math.pi / 2) / TURN_SPEED + 2 * 17 / MOVE_SPEED + 4 * 10 / MOVE_SPEED) + 3100
+
+local function GetReloadBudget(shotFrame)
+	local now = Spring.GetGameFrame()
+	local readyFrame = Spring.GetUnitWeaponState(unitID, 1, "reloadFrame")
+	if not readyFrame or readyFrame <= now then
+		local reloadTime = Spring.GetUnitWeaponState(unitID, 1, "reloadTime") or WeaponDefs[unitDef.weapons[1].weaponDef].reload
+		readyFrame = (shotFrame or now) + reloadTime * Game.gameSpeed
+	end
+	return (readyFrame - now) * 1000 / Game.gameSpeed - RELOAD_MARGIN_MS
+end
+
+function Reload(shotFrame)
+	Signal(RELOAD_SIGNAL)
+	SetSignalMask(RELOAD_SIGNAL)
 	local rad = math.rad
+	-- In case an earlier reload was cut short
+	Show(rammo)
+	Show(lammo)
+	Move(rram, z_axis, 0)
+	Move(lram, z_axis, 0)
+
+	local budget = GetReloadBudget(shotFrame)
+	local k = 1 -- animation speed multiplier
+	if budget > NOMINAL_MS then
+		Sleep(budget - NOMINAL_MS)
+	elseif budget > 0 then
+		k = NOMINAL_MS / budget
+	else
+		k = 10
+	end
+	local turnSpeed = TURN_SPEED * k
+	local moveSpeed = MOVE_SPEED * k
+	local function Pause(ms) Sleep(ms / k) end
+
 	--RELOAD anim
-	Sleep(1000)
 	--Open breech and eject used casing
-	Turn(breechblock, x_axis, rad(90), CRATE_SPEED * 4)
+	Turn(breechblock, x_axis, rad(90), turnSpeed)
 	PlaySound("Breech_Open")
 	WaitForTurn(breechblock, x_axis)
 	Explode(piece("casing"), SFX.SMOKE + SFX.FALL)
-	Sleep(500)
+	Pause(500)
 	--Pull out trays
-	Move(lammotray, z_axis, -17, CRATE_SPEED * 20)
-	Move(rammotray, z_axis, -17, CRATE_SPEED * 20)
+	Move(lammotray, z_axis, -17, moveSpeed)
+	Move(rammotray, z_axis, -17, moveSpeed)
 	PlaySound("Gear_Small")
 	WaitForMove(lammotray, z_axis)
 	WaitForMove(rammotray, z_axis)
-	Sleep(200)
+	Pause(200)
 	--Right Tray projectile
 	PlaySound("Whir_Small")
-	Turn(rammoarm, y_axis, rad(-90), CRATE_SPEED * 4)
-	Turn(rammorail, y_axis, rad(90), CRATE_SPEED * 4)
+	Turn(rammoarm, y_axis, rad(-90), turnSpeed)
+	Turn(rammorail, y_axis, rad(90), turnSpeed)
 	WaitForTurn(rammoarm, y_axis)
-	Turn(rammoarm, y_axis, rad(-180), CRATE_SPEED * 4)
-	Turn(rammorail, y_axis, rad(180), CRATE_SPEED * 4)
+	Turn(rammoarm, y_axis, rad(-180), turnSpeed)
+	Turn(rammorail, y_axis, rad(180), turnSpeed)
 	WaitForTurn(rammoarm, y_axis)
-	Move(rram, z_axis, 10, CRATE_SPEED * 20)
+	Move(rram, z_axis, 10, moveSpeed)
 	PlaySound("Hydraulic")
 	WaitForMove(rram, z_axis)
 	Hide(rammo)
 	PlaySound("Shell")
-	Sleep(500)
-	Move(rram, z_axis, 0, CRATE_SPEED * 20)
+	Pause(500)
+	Move(rram, z_axis, 0, moveSpeed)
 	PlaySound("Hydraulic")
 	WaitForMove(rram, z_axis)
-	Sleep(200)
+	Pause(200)
 	PlaySound("Whir_Small")
-	Turn(rammoarm, y_axis, rad(-90), CRATE_SPEED * 4)
-	Turn(rammorail, y_axis, rad(90), CRATE_SPEED * 4)
+	Turn(rammoarm, y_axis, rad(-90), turnSpeed)
+	Turn(rammorail, y_axis, rad(90), turnSpeed)
 	WaitForTurn(rammoarm, y_axis)
-	Turn(rammoarm, y_axis, rad(0), CRATE_SPEED * 4)
-	Turn(rammorail, y_axis, rad(0), CRATE_SPEED * 4)
+	Turn(rammoarm, y_axis, rad(0), turnSpeed)
+	Turn(rammorail, y_axis, rad(0), turnSpeed)
 	WaitForTurn(rammoarm, y_axis)
-	Sleep(200)
+	Pause(200)
 	
 	--Left Tray, Propellant
 	PlaySound("Whir_Small")
-	Turn(lammoarm, y_axis, rad(90), CRATE_SPEED * 4)
-	Turn(lammorail, y_axis, rad(-90), CRATE_SPEED * 4)
+	Turn(lammoarm, y_axis, rad(90), turnSpeed)
+	Turn(lammorail, y_axis, rad(-90), turnSpeed)
 	WaitForTurn(lammoarm, y_axis)
-	Turn(lammoarm, y_axis, rad(180), CRATE_SPEED * 4)
-	Turn(lammorail, y_axis, rad(-180), CRATE_SPEED * 4)
+	Turn(lammoarm, y_axis, rad(180), turnSpeed)
+	Turn(lammorail, y_axis, rad(-180), turnSpeed)
 	WaitForTurn(lammoarm, y_axis)
-	Move(lram, z_axis, 10, CRATE_SPEED * 20)
+	Move(lram, z_axis, 10, moveSpeed)
 	PlaySound("Hydraulic")
 	WaitForMove(lram, z_axis)
 	Hide(lammo)
 	PlaySound("Shell")
-	Sleep(500)
-	Move(lram, z_axis, 0, CRATE_SPEED * 20)
+	Pause(500)
+	Move(lram, z_axis, 0, moveSpeed)
 	PlaySound("Hydraulic")
 	WaitForMove(lram, z_axis)
-	Sleep(200)
+	Pause(200)
 	PlaySound("Whir_Small")
-	Turn(lammoarm, y_axis, rad(90), CRATE_SPEED * 4)
-	Turn(lammorail, y_axis, rad(-90), CRATE_SPEED * 4)
+	Turn(lammoarm, y_axis, rad(90), turnSpeed)
+	Turn(lammorail, y_axis, rad(-90), turnSpeed)
 	WaitForTurn(lammoarm, y_axis)
-	Turn(lammoarm, y_axis, rad(0), CRATE_SPEED * 4)
-	Turn(lammorail, y_axis, rad(0), CRATE_SPEED * 4)
+	Turn(lammoarm, y_axis, rad(0), turnSpeed)
+	Turn(lammorail, y_axis, rad(0), turnSpeed)
 	WaitForTurn(lammoarm, y_axis)
-	Sleep(200)
+	Pause(200)
 	--END RELOAD anim
 	
-	Turn(breechblock, x_axis, rad(0), CRATE_SPEED * 4)
+	Turn(breechblock, x_axis, rad(0), turnSpeed)
 	PlaySound("Breech_Close")
-	Sleep(100)
-	Move(lammotray, z_axis, 0, CRATE_SPEED * 20)
-	Move(rammotray, z_axis, 0, CRATE_SPEED * 20)
+	Pause(100)
+	Move(lammotray, z_axis, 0, moveSpeed)
+	Move(rammotray, z_axis, 0, moveSpeed)
 	PlaySound("Gear_Small")
 	WaitForMove(lammotray, z_axis)
 	WaitForMove(rammotray, z_axis)
 	Show(rammo)
 	Show(lammo)
 	WaitForTurn(breechblock, x_axis)
-	Sleep(500)
+	Pause(500)
 end
-	

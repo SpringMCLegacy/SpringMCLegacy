@@ -153,7 +153,15 @@ if unitDef.weapons[1] then
 		return true
 	end
 
+	local function BarrelSmoke()
+		for i = 1,25 do
+			GG.EmitSfxName(unitID, piece("flare_1"), "barrelsmoke")
+			Sleep(150)
+		end
+	end
+
 	function script.Shot(weaponID)
+		local shotFrame = Spring.GetGameFrame()
 		EmitSfx(flares[weaponID], SFX.CEG + weaponID)
 		if name == "outpost_artillery" then 
 			Move(barrels[weaponID], z_axis, -25, CRATE_SPEED * 175)
@@ -162,13 +170,12 @@ if unitDef.weapons[1] then
 			WaitForMove(barrels[weaponID], z_axis)
 			Move(barrels[weaponID], z_axis, 0, CRATE_SPEED * 25)
 			WaitForMove(barrels[weaponID], z_axis)
-			for i = 1,25 do
-				GG.EmitSfxName(unitID, piece("flare_1"), "barrelsmoke")
-				Sleep(150)
-			end
+			-- Smoke drifts from the muzzle while the crew reloads
+			StartThread(BarrelSmoke)
 		end
 		if Reload then
-			StartThread(Reload)
+			-- Reload times itself against the weapon's reload, counted from the shot
+			StartThread(Reload, shotFrame)
 		end
 	end
 
