@@ -623,7 +623,9 @@ local function RestPose()
 end
 
 local function Loop()
-	if looping or not alive then return end
+	-- a loop that hasn't ticked for a while is dead: the engine drops a sleeping thread when a gadget
+	-- error makes unit_script.lua miss the frame it was due to wake on, so don't wait for it forever
+	if (looping and spGetGameFrame() - lastFrame < 8) or not alive then return end
 	if not initialised then Init() end
 	if not enabled then return end
 	looping = true
