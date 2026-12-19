@@ -11,6 +11,11 @@ if Game then
 	end
 end
 
+-- TEST (2026-12-19): smaller, flimsier aerofighters. Set to false to undo; the normal-size models are untouched.
+-- When on, aerofighters use objects3d/aero/<model>_s66.s3o (66% size copies) and get half HP.
+local AERO_SIZE_TEST = true
+local AERO_TEST_HP_MULT = 0.5
+
 local function GetWeight(mass)
 	mass = tonumber(mass)
 	local light = mass < 40
@@ -524,6 +529,15 @@ for name, ud in pairs(UnitDefs) do
 		ud.levelground = false
 	elseif cp.baseclass == "aero" and not cp.dropship then
 		table.insert(AEROCON_BUILDOPTIONS, name)
+		if AERO_SIZE_TEST and not cp.spawnattarget and ud.objectname and ud.objectname:lower():find("^aero/") then
+			local small = ud.objectname:gsub("%.[sS]3[oO]$", "_s66.s3o")
+			if VFS.FileExists("objects3d/" .. small, VFS.ZIP) then
+				ud.objectname = small
+			else
+				Spring.Echo("[UnitDefs_post.lua]: AERO_SIZE_TEST: no small model " .. small .. " for " .. name .. ", keeping full size")
+			end
+			if ud.maxdamage then ud.maxdamage = ud.maxdamage * AERO_TEST_HP_MULT end
+		end
 	end
 	
 	if name:find("dropzone") then
