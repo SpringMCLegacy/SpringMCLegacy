@@ -29,6 +29,12 @@ local SetTeamRulesParam = Spring.SetTeamRulesParam
 local GetPlayerInfo = Spring.GetPlayerInfo
 local GetTeamList = Spring.GetTeamList
 
+-- AI paint schemes: each SpamBot team picks one of its faction's texmods at
+-- game start, or plain Team colour with this chance.
+local AI_NAME = "SpamBot"
+local AI_TEAM_COLOUR_CHANCE = 0.1
+local aiTexmodsPicked = false
+
 local function GetTeamSide(teamID)
 	return TEXMOD.GetEffectiveTeamSide(teamID, sideData)
 end
@@ -56,6 +62,35 @@ function gadget:Initialize()
 		SetTeamTexmod(teamID, TEXMOD.DEFAULT_TEXMOD)
 	end
 	Echo("[MCL TexMods] Initialized. Default paint scheme for every team is 'Team'.")
+end
+
+-- game_spawn (layer 1) publishes each team's "side" rules param in its own
+-- GameStart, after ours, so pick on the first game frame instead.
+local function PickAITexmods()
+	for _, teamID in ipairs(GetTeamList()) do
+		if Spring.GetTeamLuaAI(teamID) == AI_NAME then
+			local side, sideEntry, sideSource = GetTeamSide(teamID)
+			local allowed = TEXMOD.GetAllowedTexmods(side, texmodData, sideEntry)
+			local texmod = TEXMOD.DEFAULT_TEXMOD
+			-- allowed[1] is always Team; the rest are the faction's schemes
+			if #allowed > 1 and math.random() >= AI_TEAM_COLOUR_CHANCE then
+				texmod = allowed[math.random(2, #allowed)]
+			end
+			SetTeamTexmod(teamID, texmod)
+			--Echo(string.format(
+				--"[MCL TexMods] %s team %d (%s via %s) uses paint scheme '%s'.",
+				--AI_NAME, teamID, tostring(side), tostring(sideSource), texmod
+			--))
+		end
+	end
+end
+
+function gadget:GameFrame(n)
+	if not aiTexmodsPicked then
+		aiTexmodsPicked = true
+		PickAITexmods()
+	end
+	gadgetHandler:RemoveCallIn("GameFrame")
 end
 
 function gadget:RecvLuaMsg(msg, playerID)
