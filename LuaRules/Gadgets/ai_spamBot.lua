@@ -820,7 +820,7 @@ local function LanceStrengths(lance, active, cx, cz, myAlly)
 end
 
 -- units that stop a beacon being captured: anything of the holder's allyteam inside
--- the capture radius that the flag manager doesn't ignore (outposts, walls, mechs...)
+-- the capture radius that the flag manager doesn't ignore (outposts, mechs...)
 local function CapBlockers(beaconID, bx, bz, myAlly)
 	local list = {}
 	local beaconAlly = Spring.GetUnitAllyTeam(beaconID)
@@ -1047,7 +1047,7 @@ TAC.PickTarget = function(unitID, unitDefID, lance, myAlly, ux, uz, ideal, myMax
 		for _, c in ipairs(candidates) do if c == focus then found = true end end
 		if not found then candidates[#candidates + 1] = focus end -- e.g. an outpost blocking a capture
 	end
-	-- near the beacon we're taking: everything that stops the capture is a target, outposts and walls included
+	-- near the beacon we're taking: everything that stops the capture is a target, outposts included
 	local blockers = lance.blockers
 	if blockers then
 		local have = {}
@@ -1828,7 +1828,7 @@ local function UpdateTeamLances(teamID)
 							lance.blockers = {}
 							for _, b in ipairs(list) do
 								local bud = UnitDefs[Spring.GetUnitDefID(b) or -1]
-								lance.blockers[b] = (bud and bud.canMove) and 0.4 or 1 -- outposts and walls get the full pull
+								lance.blockers[b] = (bud and bud.canMove) and 0.4 or 1 -- outposts get the full pull
 							end
 							local f = lance.focus
 							local fud = f and Spring.ValidUnitID(f) and UnitDefs[Spring.GetUnitDefID(f) or -1]
