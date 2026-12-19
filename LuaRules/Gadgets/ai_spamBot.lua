@@ -353,7 +353,7 @@ local function GetPersona(teamID)
 		local name = PERSONALITY_NAMES[math.random(1, #PERSONALITY_NAMES)]
 		persona = PERSONALITIES[name]
 		teamPersona[teamID] = persona
-		Spring.Echo("SpamBot team " .. teamID .. " personality: " .. name)
+		--Spring.Echo("SpamBot team " .. teamID .. " personality: " .. name)
 	end
 	return persona
 end
@@ -2712,7 +2712,7 @@ TAC.FRONT_THREAT_BONUS = 0.35 -- added to frontness while enemies are at the bea
 TAC.ARTY_REACH = 7500 * 0.9 -- Long Tom range 7500: only worth it if an enemy beacon is in reach
 TAC.LAUNCHER_REACH = 13000 * 0.95 -- cruise missile range 13000
 TAC.SENSOR_USEFUL = 4500 -- sensor/EWAR radar 2500: further than this from the enemy they see/jam little
-TAC.DEBUG_OUTPOSTS = false -- true: echo each outpost choice with the beacon's frontness
+--TAC.DEBUG_OUTPOSTS = false -- true: echo each outpost choice with the beacon's frontness
 
 -- SPENDING: mechs come first. Outposts, outpost upgrades, turrets and (Regular) cruise missiles only spend
 -- C-Bills above what the next wave of mechs needs, outposts are capped by army size, and a destroyed
@@ -2884,10 +2884,10 @@ TAC.ChooseOutpost = function(teamID, beaconID)
 			if score > bestScore then bestName, bestScore = name, score end
 		end
 	end
-	if TAC.DEBUG_OUTPOSTS and bestName then
-		Spring.Echo(string.format("SpamBot team %d: beacon %d frontness %.2f (enemy %.0f away%s) -> %s",
-			teamID, beaconID, info.f, info.dEnemy, info.threatened and ", under attack" or "", bestName))
-	end
+	--if TAC.DEBUG_OUTPOSTS and bestName then
+		--Spring.Echo(string.format("SpamBot team %d: beacon %d frontness %.2f (enemy %.0f away%s) -> %s",
+			--teamID, beaconID, info.f, info.dEnemy, info.threatened and ", under attack" or "", bestName))
+	--end
 	return bestName
 end
 

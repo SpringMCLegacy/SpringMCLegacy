@@ -61,7 +61,7 @@ function gadget:Initialize()
 	for _, teamID in ipairs(GetTeamList()) do
 		SetTeamTexmod(teamID, TEXMOD.DEFAULT_TEXMOD)
 	end
-	Echo("[MCL TexMods] Initialized. Default paint scheme for every team is 'Team'.")
+	--Echo("[MCL TexMods] Initialized. Default paint scheme for every team is 'Team'.")
 end
 
 -- game_spawn (layer 1) publishes each team's "side" rules param in its own
@@ -123,10 +123,10 @@ function gadget:RecvLuaMsg(msg, playerID)
 		end
 
 		SetTeamTexmod(teamID, canonical)
-		Echo(string.format(
-			"[MCL TexMods] DEBUG: team %d selected paint scheme '%s' via %s (/texmodall).",
-			teamID, canonical, playerName
-		))
+		--Echo(string.format(
+			--"[MCL TexMods] DEBUG: team %d selected paint scheme '%s' via %s (/texmodall).",
+			--teamID, canonical, playerName
+		--))
 		return true
 	end
 
@@ -142,9 +142,9 @@ function gadget:RecvLuaMsg(msg, playerID)
 	end
 
 	SetTeamTexmod(teamID, canonical)
-	Echo(string.format(
-		"[MCL TexMods] Team %d (%s via %s) selected paint scheme '%s' via %s.",
-		teamID, tostring(side), tostring(sideSource), canonical, playerName
-	))
+	--Echo(string.format(
+		--"[MCL TexMods] Team %d (%s via %s) selected paint scheme '%s' via %s.",
+		--teamID, tostring(side), tostring(sideSource), canonical, playerName
+	--))
 	return true
 end

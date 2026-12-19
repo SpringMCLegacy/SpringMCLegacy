@@ -493,12 +493,12 @@ local function BuildSectorLists()
     STATE.layers.outer.maxInstances =
         #outer
 
-    Spring.Echo(
-        "[Map Edge Extension] Sectors: inner="
-        .. #inner
-        .. " outer="
-        .. #outer
-    )
+    --Spring.Echo(
+        --"[Map Edge Extension] Sectors: inner="
+        --.. #inner
+        --.. " outer="
+        --.. #outer
+    --)
 end
 
 --------------------------------------------------------------------------------
@@ -540,17 +540,17 @@ local function CalculateLayerGeometry(layerName)
         * layer.cellsZ
         * 6
 
-    Spring.Echo(
-        "[Map Edge Extension] "
-        .. layerName
-        .. " grid "
-        .. layer.cellsX
-        .. " x "
-        .. layer.cellsZ
-        .. ", "
-        .. layer.vertexCount
-        .. " vertices per instance"
-    )
+    --Spring.Echo(
+        --"[Map Edge Extension] "
+        --.. layerName
+        --.. " grid "
+        --.. layer.cellsX
+        --.. " x "
+        --.. layer.cellsZ
+        --.. ", "
+        --.. layer.vertexCount
+        --.. " vertices per instance"
+    --)
 end
 
 --------------------------------------------------------------------------------
@@ -1163,10 +1163,10 @@ local function InitShader()
             location
     end
 
-    Spring.Echo(
-        "[Map Edge Extension] Shader and uniforms validated | revision "
-        .. SOURCE_VERSION
-    )
+    --Spring.Echo(
+        --"[Map Edge Extension] Shader and uniforms validated | revision "
+        --.. SOURCE_VERSION
+    --)
 
     return true
 end
@@ -1403,14 +1403,14 @@ local function BuildExtendedProjection(engineProjection)
         STATE.projectionLogged =
             true
 
-        Spring.Echo(
-            string.format(
-                "[Map Edge Extension] Distant projection: near=%.3f engineFar=%s customFar=%.1f",
-                nearClip,
-                engineFarClip and string.format("%.1f", engineFarClip) or "unknown",
-                farClip
-            )
-        )
+        --Spring.Echo(
+            --string.format(
+                --"[Map Edge Extension] Distant projection: near=%.3f engineFar=%s customFar=%.1f",
+                --nearClip,
+                --engineFarClip and string.format("%.1f", engineFarClip) or "unknown",
+                --farClip
+            --)
+        --)
     end
 
     return result
@@ -1875,10 +1875,10 @@ end
 --------------------------------------------------------------------------------
 
 function widget:Initialize()
-    Spring.Echo(
-        "[Map Edge Extension] Initializing STABLE TWO-RING renderer | revision "
-        .. SOURCE_VERSION
-    )
+    --Spring.Echo(
+        --"[Map Edge Extension] Initializing STABLE TWO-RING renderer | revision "
+        --.. SOURCE_VERSION
+    --)
 
     if
         not gl.CreateShader
@@ -1929,9 +1929,9 @@ function widget:Initialize()
         )
 
     if STATE.mapDepthAvailable then
-        Spring.Echo(
-            "[Map Edge Extension] Native playable/exterior depth ordering source: AVAILABLE"
-        )
+        --Spring.Echo(
+            --"[Map Edge Extension] Native playable/exterior depth ordering source: AVAILABLE"
+        --)
     else
         Spring.Echo(
             "[Map Edge Extension] WARNING: $map_gbuffer_zvaltex unavailable; native/exterior depth ordering disabled"
@@ -1989,76 +1989,76 @@ function widget:Initialize()
         "mapborder on"
     )
 
-    Spring.Echo(
-        "[Map Edge Extension] Native map border/water: ENABLED"
-    )
+    --Spring.Echo(
+        --"[Map Edge Extension] Native map border/water: ENABLED"
+    --)
 
-    Spring.Echo(
-        "[Map Edge Extension] Both rings projection: custom far plane"
-    )
+    --Spring.Echo(
+        --"[Map Edge Extension] Both rings projection: custom far plane"
+    --)
 
-    Spring.Echo(
-        "[Map Edge Extension] Both rings haze: unified camera-focus radial"
-    )
+    --Spring.Echo(
+        --"[Map Edge Extension] Both rings haze: unified camera-focus radial"
+    --)
 
-    Spring.Echo(
-        "[Map Edge Extension] Exterior submerged terrain: discarded"
-    )
+    --Spring.Echo(
+        --"[Map Edge Extension] Exterior submerged terrain: discarded"
+    --)
 
-    Spring.Echo(
-        "[Map Edge Extension] Exterior terrain culling: DISABLED"
-    )
+    --Spring.Echo(
+        --"[Map Edge Extension] Exterior terrain culling: DISABLED"
+    --)
 
-    Spring.Echo(
-        "[Map Edge Extension] Forced exterior instances: 24"
-    )
+    --Spring.Echo(
+        --"[Map Edge Extension] Forced exterior instances: 24"
+    --)
 
-    Spring.Echo(
-        "[Map Edge Extension] Hex overlay: bitmaps/maphex.png"
-    )
+    --Spring.Echo(
+        --"[Map Edge Extension] Hex overlay: bitmaps/maphex.png"
+    --)
 
-    Spring.Echo(
-        string.format(
-            "[Map Edge Extension] Hex tile size: %.1f | opacity: %.3f",
-            CFG.hexTileWorldSize,
-            CFG.hexOverlayOpacity
-        )
-    )
+    --Spring.Echo(
+        --string.format(
+            --"[Map Edge Extension] Hex tile size: %.1f | opacity: %.3f",
+            --CFG.hexTileWorldSize,
+            --CFG.hexOverlayOpacity
+        --)
+    --)
 
-    Spring.Echo(
-        "[Map Edge Extension] Native/exterior depth ordering available: "
-        .. tostring(STATE.mapDepthAvailable)
-    )
+    --Spring.Echo(
+        --"[Map Edge Extension] Native/exterior depth ordering available: "
+        --.. tostring(STATE.mapDepthAvailable)
+    --)
 
-    Spring.Echo(
-        string.format(
-            "[Map Edge Extension] Exterior Unexplored FOW match: color %.3f %.3f %.3f | alpha %.2f",
-            CFG.unexploredFogColor[1],
-            CFG.unexploredFogColor[2],
-            CFG.unexploredFogColor[3],
-            CFG.unexploredFogAlpha
-        )
-    )
+    --Spring.Echo(
+        --string.format(
+            --"[Map Edge Extension] Exterior Unexplored FOW match: color %.3f %.3f %.3f | alpha %.2f",
+            --CFG.unexploredFogColor[1],
+            --CFG.unexploredFogColor[2],
+            --CFG.unexploredFogColor[3],
+            --CFG.unexploredFogAlpha
+        --)
+    --)
 
-    Spring.Echo(
-        string.format(
-            "[Map Edge Extension] Native/exterior camera-space depth bias: %.2f elmos",
-            CFG.depthOrderBias
-        )
-    )
+    --Spring.Echo(
+        --string.format(
+            --"[Map Edge Extension] Native/exterior camera-space depth bias: %.2f elmos",
+            --CFG.depthOrderBias
+        --)
+    --)
 
-    Spring.Echo(
-        "[Map Edge Extension] Native view/projection matrices captured using Recoil multi-return convention"
-    )
+    --Spring.Echo(
+        --"[Map Edge Extension] Native view/projection matrices captured using Recoil multi-return convention"
+    --)
 
-    Spring.Echo(
-        "[Map Edge Extension] Water treatment: dry terrain + submerged seabed + late-world exterior FOW tint"
-    )
+    --Spring.Echo(
+        --"[Map Edge Extension] Water treatment: dry terrain + submerged seabed + late-world exterior FOW tint"
+    --)
 
-    Spring.Echo(
-        "[Map Edge Extension] Ready | revision "
-        .. SOURCE_VERSION
-    )
+    --Spring.Echo(
+        --"[Map Edge Extension] Ready | revision "
+        --.. SOURCE_VERSION
+    --)
 end
 
 --------------------------------------------------------------------------------
