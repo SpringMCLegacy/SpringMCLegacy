@@ -306,10 +306,18 @@ if gadgetHandler:IsSyncedCode() then
 		local weapDef = attackerWeaponDefID and WeaponDefs[attackerWeaponDefID]
 		--Spring.Echo("AllowWeaponTarget", attackerDef and attackerDef.name, "target", targetDef and targetDef.name, 
 		--		"weapNum", attackerWeaponNum, weapDef and weapDef.name, "setTargetID", setTargetID)
+		if attackerWeaponDefID == ARROW_ID then
+			-- Only Air Defense Arrows (AD ammo module) may target aircraft, set-target or not
+			local ammos = GG.unitSpecialAmmos[attackerID]
+			if GG.airTargets[targetID] and not (ammos and ammos["arrowiv"] == "ad") then
+				return false, defPriority or 1
+			end
+		end
 		if setTargetID then
 			--return setTargetID == targetID, 0.001
 		elseif attackerWeaponDefID == ARROW_ID then
-			local ad = GG.unitSpecialAmmos[attackerID]["arrowiv"] == "ad"
+			local ammos = GG.unitSpecialAmmos[attackerID]
+			local ad = ammos and ammos["arrowiv"] == "ad"
 			local aircraft = GG.airTargets[targetID] ~= nil
 			
 			local allow = targetID and not Spring.GetUnitTransporter(targetID)

@@ -23,6 +23,7 @@ local GetUnitUnderJammer = GG.GetUnitUnderJammer
 local GetUnitUnderECCM = GG.GetUnitUnderECCM
 local IsUnitNARCed = GG.IsUnitNARCed
 local IsUnitTAGed = GG.IsUnitTAGed
+local ARROW_DEF_ID = WeaponDefNames["arrowiv"] and WeaponDefNames["arrowiv"].id
 
 -- includes
 include "smokeunit.lua"
@@ -813,6 +814,14 @@ end
 local weaponsToReset = {}
 function script.BlockShot(weaponID, targetID, userTarget)
 	if amsIDs[weaponID] then return false end
+	-- Only Air Defense Arrows (AD ammo module) may shoot aircraft, whoever picked the target
+	if targetID and unitDef.weapons[weaponID].weaponDef == ARROW_DEF_ID and GG.airTargets[targetID] then
+		local ammos = GG.unitSpecialAmmos[unitID]
+		if not (ammos and ammos["arrowiv"] == "ad") then
+			AimShareRelease(torso, weaponID)
+			return true
+		end
+	end
 	local minRange = minRanges[weaponID]
 	local weapDef = WeaponDefs[unitDef.weapons[weaponID].weaponDef]
 	local targetDef = targetID and UnitDefs[Spring.GetUnitDefID(targetID)]

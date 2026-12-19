@@ -461,6 +461,12 @@ for name, ud in pairs(UnitDefs) do
 					weapon.onlytargetcategory = (weapon.onlytargetcategory or "") .. " notbeacon"
 				end
 				weapon.badtargetcategory = (weapon.badtargetcategory or "") .. " dropship structure"
+				-- Only Air Defense Arrows may target aircraft. Non-mechs can't take the AD ammo module,
+				-- so lock their Arrows to ground targets here; mechs are checked at runtime
+				-- (unit_setTarget AllowWeaponTarget, Mech.lua BlockShot).
+				if weapNameL == "arrowiv" and cp.baseclass ~= "mech" then
+					weapon.onlytargetcategory = "ground"
+				end
 			end
 		end
 		cp.weaponCounts = weaponCounts -- stick this in here for weapondefs_post
