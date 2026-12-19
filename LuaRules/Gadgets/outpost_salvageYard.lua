@@ -692,8 +692,8 @@ function gadget:GameFrame(n)
 			local units = GetUnitsInCylinder(info.x, info.z, PICKUP_DIST)
 			if units[1] then
 				local unitDefID = GetUnitDefID(units[1])
-				if GG.mechCache[unitDefID] then
-					local teamID = GetUnitTeam(units[1])
+				local teamID = GetUnitTeam(units[1])
+				if GG.mechCache[unitDefID] and teamID ~= GAIA_TEAM_ID then -- gaia has no salvage pool (api_resources errors)
 					GG.ChangeTeamResource(teamID, "salvage", info.amount)
 					DestroyFeature(featureID)
 				end
