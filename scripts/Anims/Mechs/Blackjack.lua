@@ -9,7 +9,7 @@ GAIT = {
 
 	-- Step rate and stride
 	 cadence      = 0.60,  -- preferred step cycles per second (auto: 0.75 at 20t .. 0.55 at 100t)
-	-- cadenceScale = 1,     -- multiplies cadence: < 1 slower, heavier-looking steps
+	 cadenceScale = 0.8,     -- multiplies cadence: < 1 slower, heavier-looking steps
 	-- walkCadence  = 1.6,   -- fastest walking cadence (x cadence) before the mech starts to bound
 	-- duty         = 0.52,  -- share of a step cycle each foot is planted when walking
 	-- runDuty      = 0.16,  -- the same at a flat-out run; under 0.5 both feet leave the ground

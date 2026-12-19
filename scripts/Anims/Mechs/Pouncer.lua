@@ -9,7 +9,7 @@ GAIT = {
 
 	-- Step rate and stride
 	-- cadence      = 0.65,  -- preferred step cycles per second (auto: 0.75 at 20t .. 0.55 at 100t)
-	-- cadenceScale = 1,     -- multiplies cadence: < 1 slower, heavier-looking steps
+	 cadenceScale = 0.9,     -- multiplies cadence: < 1 slower, heavier-looking steps
 	-- walkCadence  = 1.6,   -- fastest walking cadence (x cadence) before the mech starts to bound
 	-- duty         = 0.52,  -- share of a step cycle each foot is planted when walking
 	-- runDuty      = 0.16,  -- the same at a flat-out run; under 0.5 both feet leave the ground
@@ -18,7 +18,7 @@ GAIT = {
 	-- stepScale    = 1,     -- multiplies the step length the speed asks for
 
 	-- Body
-	-- stand        = 0.7,   -- leg straightness while walking: 0 = model's rest pose, 1 = straight
+	stand        = 0.7,   -- leg straightness while walking: 0 = model's rest pose, 1 = straight
 	--                       -- (auto: 0.7 normal knees, 0 bird legs)
 	-- bob          = 0.12,  -- hip drop from mid-step to footfall, x H; bigger also allows longer steps
 	--                       -- (auto: 0.11 at 20t .. 0.14 at 100t)
@@ -36,7 +36,7 @@ GAIT = {
 	-- lean         = 1,     -- degrees of forward lean at full speed (auto: 1.5 .. 0.75)
 
 	-- Feet
-	-- lift         = 0.17,  -- swing foot height, x H (auto: 0.2 at 20t .. 0.15 at 100t)
+	 lift         = 0.37,  -- swing foot height, x H (auto: 0.2 at 20t .. 0.15 at 100t)
 	-- runLift      = 1.4,   -- lift multiplier at full run
 	-- turnLift     = 0.6,   -- lift multiplier when stepping round on the spot
 	-- footRoll     = 16,    -- degrees of heel-to-toe roll during a step

@@ -8,12 +8,12 @@ GAIT = {
 	-- R = leg reach (thigh + shin), H = hip height, both measured from the model.
 
 	-- Step rate and stride
-	-- cadence      = 0.65,  -- preferred step cycles per second (auto: 0.75 at 20t .. 0.55 at 100t)
+	 cadence      = 0.65,  -- preferred step cycles per second (auto: 0.75 at 20t .. 0.55 at 100t)
 	-- cadenceScale = 1,     -- multiplies cadence: < 1 slower, heavier-looking steps
 	-- walkCadence  = 1.6,   -- fastest walking cadence (x cadence) before the mech starts to bound
 	-- duty         = 0.52,  -- share of a step cycle each foot is planted when walking
 	-- runDuty      = 0.16,  -- the same at a flat-out run; under 0.5 both feet leave the ground
-	-- stepMin      = 0.3,   -- shortest step, x R (slow walking)
+	 stepMin      = 0.7,   -- shortest step, x R (slow walking)
 	-- stepMax      = 0.9,   -- longest walking step, x R (auto: from bob and the leg shape)
 	-- stepScale    = 1,     -- multiplies the step length the speed asks for
 
@@ -23,7 +23,7 @@ GAIT = {
 	-- bob          = 0.12,  -- hip drop from mid-step to footfall, x H; bigger also allows longer steps
 	--                       -- (auto: 0.11 at 20t .. 0.14 at 100t)
 	-- bobScale     = 1,     -- multiplies bob
-	-- runBob       = 2.4,   -- running step length, as a multiple of bob's drop
+	 runBob       = 2.9,   -- running step length, as a multiple of bob's drop
 	 sweep        = 35,    -- degrees a leg may swing forward/back of straight down (x1.25 running)
 	--                       -- (auto: 40 normal knees, 30 bird legs)
 	-- flat         = 0,     -- 0..1 how level the hip stays through a step; higher bends the knees more
