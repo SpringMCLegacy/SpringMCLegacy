@@ -8,12 +8,9 @@ local M = {
 	TEAM_RULE_PARAM = "mcl_texmod",
 	START_UNIT_RULE_PARAM = "startUnit",
 	SIDE_RULE_PARAM = "side",
-	BOT_BUDDY_RULE_PARAM = "bot_buddy",
-	BOT_BUDDY_MODOPTION = "texmod_botbuddy",
-	BOT_BUDDY_DEFAULT = false,
 	UNIT_PARAM = "texmod",
 	-- Mechs, aerofighters, vehicles and dropships take texmods unless
-	-- customParams.texmod is false/"none". Beacons, outposts, turrets, walls,
+	-- customParams.texmod is false/"none". Beacons, outposts, turrets,
 	-- dropzones and other structures only with an explicit customParams.texmod.
 	UNIT_PARAM_DISABLE = "false",
 	RECHECK_FRAMES = 15,
@@ -348,11 +345,6 @@ function M.GetTexmodDisplayName(texmod, texmodData)
 	return texmod
 end
 
-function M.BotBuddyTexmodsEnabled()
-	local options = Spring.GetModOptions and Spring.GetModOptions() or {}
-	return M.IsTruthy(options and options[M.BOT_BUDDY_MODOPTION], M.BOT_BUDDY_DEFAULT)
-end
-
 function M.UnitDefExplicitEligibility(unitDef)
 	return unitDef ~= nil and not M.UnitDefExplicitlyDisabled(unitDef)
 end
@@ -383,7 +375,7 @@ function M.UnitDefExplicitlyDisabled(unitDef)
 		return false
 	end
 	-- Only mechs, aerofighters, vehicles/VTOLs and dropships take texmods by
-	-- default; beacons, outposts, turrets, walls and dropzones are never looked up.
+	-- default; beacons, outposts, turrets and dropzones are never looked up.
 	if customParams.dropship then
 		return false
 	end

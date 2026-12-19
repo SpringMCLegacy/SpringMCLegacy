@@ -339,7 +339,6 @@ local texmodState = {
 	texmodData = texmodConfig.LoadTexmodData(),
 	sideData = texmodConfig.LoadSideData(),
 	texmodFactionByScheme = {},
-	botBuddyEnabled = texmodConfig.BotBuddyTexmodsEnabled(),
 	lastRecheckFrame = -999999,
 }
 
