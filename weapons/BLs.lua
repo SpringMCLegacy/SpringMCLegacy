@@ -202,7 +202,7 @@ local HLBL = BeamLaser_Class:New{
 }
 
 local NL45 = HLBL:New{
-	explosionGenerator		= "custom:HE_XLARGE",
+	explosionGenerator		= "custom:Orbital_Laser_Hit", -- HE_XLarge minus the dust (effects/Hit/Orbital_Laser_Hit.tdf)
 	sweepFire				= false,
 	--beamBurst				= true,
 	reloadTime				= 0.3,
@@ -211,8 +211,15 @@ local NL45 = HLBL:New{
 	coreThickness			= 8.5,
 	beamTime				= 4,
 	beamTTL					= 6,
-	range					= 5250, -- Decal.lua LASER_HEIGHT + some fudge
-	areaOfEffect			= 900,
+	range					= 6000, -- platform flies 5000 up (outpost_uplink.lua LASER_HEIGHT); no auto-targeting, so a long reach is safe
+	areaOfEffect			= 450, -- was 900
+	-- the beam explodes every frame at 1/120th damage; without these the engine sizes and fades
+	-- each scar from that small damage (a thin, faint line)
+	scarDiameter			= 125,
+	scarAlpha				= 1,
+	scarGlow				= 1,
+	scarTtl					= 45, -- seconds
+	scarGlowTtl				= 5, -- seconds
 	edgeEffectiveness=0.999,
 	impactOnly = false,
 	noExplode = true,

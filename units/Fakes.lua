@@ -25,8 +25,7 @@ local Naval_Laser = Nuke_Meltdown:New{ -- for invincible and minimal sight
 	weapons = {	
 		[1] = {
 			name	= "NL45",
-			OnlyTargetCategory = "ground",
-			BadTargetCategory = "mech tank",
+			OnlyTargetCategory = "notarget", -- never picks its own targets: outpost_uplink.lua aims every beam
 		},
 	}
 }

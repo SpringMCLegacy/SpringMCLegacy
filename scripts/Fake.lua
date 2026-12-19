@@ -22,15 +22,11 @@ function script.Create()
 		Sleep(3000)
 		Spring.DestroyUnit(unitID)
 	elseif unitDef.name == "naval_laser" then
-		local TIME_TO_LIVE = 10
+		-- aiming, drift and lifetime are driven by LuaRules/Gadgets/outpost_uplink.lua
 		local LASER_HEIGHT = 5000
-		local MAX_SPEED = 15
 		local x,y,z = Spring.GetUnitBasePosition(unitID)
 		Spring.MoveCtrl.Enable(unitID)
 		Spring.MoveCtrl.SetPosition(unitID, x, y + LASER_HEIGHT, z)
-		--local sign = (-1)^math.random(1,2)
-		--Spring.MoveCtrl.SetVelocity(unitID, sign * MAX_SPEED * math.random(), 0, sign * MAX_SPEED * math.random())
-		GG.Delay.DelayCall(Spring.DestroyUnit, {unitID}, 30 * TIME_TO_LIVE)
 	elseif unitDef.name == "noise" then
 		StartThread(Noise)
 	end
