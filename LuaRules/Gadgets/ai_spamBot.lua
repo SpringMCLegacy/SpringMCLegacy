@@ -438,7 +438,7 @@ end
 
 -- Pick a mech for the role furthest below its target share. pending holds the
 -- roles already added to the current order so one batch is balanced too.
-local function PickMechByRole(teamID, side, cBills, tonnage, pending)
+local function PickMechByRole(teamID, side, cBills, tonnage, pending, noJump)
 	local mechs = sideMechs[side]
 	if not mechs or #mechs == 0 then return false end
 	local counts = teamRoleCounts[teamID] or {0, 0, 0}
@@ -470,6 +470,7 @@ local function PickMechByRole(teamID, side, cBills, tonnage, pending)
 		if (tonumber(ud.customParams.speed) or 999) >= SLOW_SPEED then cheapest = math.min(cheapest, ud.metalCost) end
 	end
 	local budget = math.max(cheapest, cBills * math.random(5, 95) / 100)
+	local wantJump = not noJump and TAC.WantJumpers(teamID) -- cliff beacons about: jumpjet mechs only, if we can
 	for pass = 1, 2 do
 		for _, role in ipairs(roleOrder) do
 			local affordable = {}
@@ -477,7 +478,7 @@ local function PickMechByRole(teamID, side, cBills, tonnage, pending)
 				local unitDefID = mechs[i]
 				local ud = UnitDefs[unitDefID]
 				if GetMechRole(unitDefID) == role and ud.metalCost <= budget and ud.energyCost <= tonnage
-					and (tonumber(ud.customParams.speed) or 999) >= SLOW_SPEED then
+					and (tonumber(ud.customParams.speed) or 999) >= SLOW_SPEED and (not wantJump or ud.customParams.jumpjets) then
 					table.insert(affordable, unitDefID)
 					if #affordable == 3 then break end -- GUESS: choose among the 3 dearest affordable
 				end
@@ -491,6 +492,7 @@ local function PickMechByRole(teamID, side, cBills, tonnage, pending)
 		if budget >= cBills then break end
 		budget = cBills -- the random roll was too low for anything: try again with everything we have
 	end
+	if wantJump then return PickMechByRole(teamID, side, cBills, tonnage, pending, true) end -- no jumper affordable
 	return false
 end
 
@@ -689,7 +691,8 @@ end
 local function PickAttackTarget(lance, cx, cz, targets, lances, myAlly)
 	local reachable = {}
 	for _, beacon in ipairs(targets) do
-		if not IsUnreachable(lance.teamID, beacon.id) then reachable[#reachable + 1] = beacon end
+		-- skip beacons some member can neither walk into nor jump onto (cliff beacons get jump squads)
+		if not IsUnreachable(lance.teamID, beacon.id) and TAC.LanceCanTake(lance, beacon) then reachable[#reachable + 1] = beacon end
 	end
 	targets = reachable
 	if #targets == 0 then return nil end
@@ -724,6 +727,9 @@ local function PickAttackTarget(lance, cx, cz, targets, lances, myAlly)
 		if beacon.neutral then
 			score = score - persona.neutralBonus
 		end
+		if lance.jumpSquad and TAC.IsCliff(teamID, beacon) then
+			score = score - 1500 -- GUESS: jump squads go for what the others can't reach
+		end
 		if pile then
 			score = score - 2000 * others -- GUESS: converge on one target
 		elseif beacon.neutral then
@@ -745,7 +751,7 @@ end
 -- One long Fight order per mech straight to the destination. A flanking lance gets
 -- a Fight to its flank point with the objective queued behind it. Mechs travel at
 -- their own speed; nobody waits for the slowest.
-local function OrderLanceTo(lance, active, cx, cz, tx, tz)
+local function OrderLanceTo(lance, active, cx, cz, tx, tz, beaconID)
 	local dist = Dist2D(cx, cz, tx, tz)
 	local dx, dz = 0, 0
 	if dist > 0 then
@@ -758,7 +764,9 @@ local function OrderLanceTo(lance, active, cx, cz, tx, tz)
 	lance.waypoint = {x = tx, z = tz}
 	lance.waypointFrame = Spring.GetGameFrame()
 	for unitID, unitDefID in pairs(active) do
-	  if not TAC.InCombat(unitID) then -- mechs mid-fight are run by the combat loop
+	  -- jumpers whose destination needs (or is quicker by) a jump get a jump route instead
+	  if not TAC.InCombat(unitID) and not TAC.MoveVia(unitID, unitDefID, lance.teamID, tx, tz, CMD.FIGHT,
+			beaconID and BeaconCapRadius(beaconID) * TAC.WALK_REACH_MULT or 200) then
 		Spring.GiveOrderToUnit(unitID, CMD_UNIT_CANCEL_TARGET, EMPTY_TABLE, EMPTY_TABLE) -- drop any old priority target
 		local back = GetMechRole(unitDefID) == ROLE_SUPPORT and LANCE_SUPPORT_OFFSET or 0
 		-- small per-unit spread so the lance doesn't stack on one point
@@ -770,6 +778,10 @@ local function OrderLanceTo(lance, active, cx, cz, tx, tz)
 			Spring.GiveOrderToUnit(unitID, CMD.FIGHT, {px, Spring.GetGroundHeight(px, pz), pz}, {"shift"})
 		else
 			Spring.GiveOrderToUnit(unitID, CMD.FIGHT, {px, Spring.GetGroundHeight(px, pz), pz}, EMPTY_TABLE)
+			local short = TAC.pathShort[unitID]
+			if beaconID and not (short and short[1] == beaconID and Spring.GetGameFrame() - short[6] < TAC.CLIFF_STUCK_TIME) then
+				TAC.pathCheck[unitID] = {lance.teamID, beaconID, tx, tz, Spring.GetGameFrame()} -- read its real path in a moment
+			end
 		end
 	  end
 	end
@@ -1189,6 +1201,7 @@ TAC.MicroMech = function(lance, unitID, unitDefID, myAlly, frame)
 		mustMove = true
 	end
 
+	if st.jumpUntil and frame < st.jumpUntil then return true end -- mid jump: let it land
 	-- the one time it stands still: at optimal range, cool, and nobody is hitting it
 	local atRange = math.abs(d - desired) < TAC.RANGE_SLACK
 	if atRange and not mustMove and heat < TAC.COOL_AT[style] - 20 then
@@ -1217,7 +1230,21 @@ TAC.MicroMech = function(lance, unitID, unitDefID, myAlly, frame)
 		end
 		st.leg = {x = px, z = pz, tx = tx, tz = tz, target = target, desired = desired, must = mustMove,
 			untilFrame = frame + math.random(TAC.LEG_TIME[1], TAC.LEG_TIME[2])}
-		Spring.GiveOrderToUnit(unitID, CMD.MOVE, {px, Spring.GetGroundHeight(px, pz), pz}, EMPTY_TABLE)
+		-- jumpjet mechs jump long legs: closing in, breaking away, changing angle
+		local jx, jz
+		if UnitDefs[unitDefID].customParams.jumpjets then
+			jx, jz = TAC.MicroJump(unitID, unitDefID, st, ux, uz, px, pz, frame, (underFire and hp < 0.45) or lance.plan == "break")
+		end
+		if jx then
+			st.leg.x, st.leg.z, st.leg.untilFrame = jx, jz, frame + TAC.JUMP_HOLD
+		elseif UnitDefs[unitDefID].customParams.jumpjets and TAC.NavOrder(unitID, unitDefID, px, pz, 150, CMD.MOVE) then
+			-- can't walk there (up on a plateau, say): walk to a take-off point and jump across
+			st.jumpUntil = frame + 2 * TAC.JUMP_HOLD
+			st.leg.untilFrame = st.jumpUntil
+			Spring.GiveOrderToUnit(unitID, CMD_UNIT_SET_TARGET, {target}, EMPTY_TABLE) -- NavOrder dropped it
+		else
+			Spring.GiveOrderToUnit(unitID, CMD.MOVE, {px, Spring.GetGroundHeight(px, pz), pz}, EMPTY_TABLE)
+		end
 	end
 	return true
 end
@@ -1409,7 +1436,8 @@ local function MergeLoneMech(teamID, lance, lances)
 	local ux, _, uz = Spring.GetUnitPosition(unitID)
 	local best, bestDist
 	for _, other in ipairs(lances) do
-		if other ~= lance and other.state ~= "forming" and other.count < LANCE_SIZE then
+		if other ~= lance and other.state ~= "forming" and other.count < LANCE_SIZE
+			and (not other.jumpSquad or UnitDefs[unitDefID].customParams.jumpjets) then -- walkers would stall a jump squad
 			local ox, oz = LanceCentre(LanceActiveMembers(other))
 			if ox and ux then
 				local d = Dist2D(ux, uz, ox, oz)
@@ -1465,16 +1493,23 @@ TAC.SendHome = function(unitID, teamID, ours)
 	end
 	if freeBay then
 		teamMechsNeedingBays[unitID] = true -- flag cleared on unload
-		Spring.GiveOrderToUnit(unitID, CMD.LOAD_ONTO, {freeBay}, EMPTY_TABLE)
+		local bx, _, bz = Spring.GetUnitPosition(freeBay)
+		if bx and TAC.NavOrder(unitID, Spring.GetUnitDefID(unitID), bx, bz, 250, CMD.MOVE) then -- jump down/over to it first
+			Spring.GiveOrderToUnit(unitID, CMD.LOAD_ONTO, {freeBay}, TAC.SHIFT)
+		else
+			Spring.GiveOrderToUnit(unitID, CMD.LOAD_ONTO, {freeBay}, EMPTY_TABLE)
+		end
 	elseif anyBay then
 		teamMechsNeedingBays[unitID] = true
 		local bx, _, bz = Spring.GetUnitPosition(anyBay)
 		local f = math.min(1, TAC.BAY_WAIT / math.max(anyD, 1))
 		local wx, wz = ClampMap(bx + (x - bx) * f, bz + (z - bz) * f)
-		Spring.GiveOrderToUnit(unitID, CMD.MOVE, {wx, Spring.GetGroundHeight(wx, wz), wz}, EMPTY_TABLE)
+		if not TAC.MoveVia(unitID, nil, teamID, wx, wz, CMD.MOVE, 250) then
+			Spring.GiveOrderToUnit(unitID, CMD.MOVE, {wx, Spring.GetGroundHeight(wx, wz), wz}, EMPTY_TABLE)
+		end
 	else
 		local rx, rz = NearestOwnSpot(teamID, ours, x, z)
-		if rx then
+		if rx and not TAC.MoveVia(unitID, nil, teamID, rx, rz, CMD.MOVE, 300) then
 			Spring.GiveOrderToUnit(unitID, CMD.MOVE, {rx, Spring.GetGroundHeight(rx, rz), rz}, EMPTY_TABLE)
 		end
 	end
@@ -1558,7 +1593,9 @@ local function UpdateScout(teamID, targets, ours)
 	end
 	tx = math.max(16, math.min(Game.mapSizeX - 16, tx))
 	tz = math.max(16, math.min(Game.mapSizeZ - 16, tz))
-	Spring.GiveOrderToUnit(scoutID, CMD.MOVE, {tx, Spring.GetGroundHeight(tx, tz), tz}, EMPTY_TABLE)
+	if not TAC.MoveVia(scoutID, nil, teamID, tx, tz, CMD.MOVE, 250) then
+		Spring.GiveOrderToUnit(scoutID, CMD.MOVE, {tx, Spring.GetGroundHeight(tx, tz), tz}, EMPTY_TABLE)
+	end
 end
 
 -- where a lance in trouble should fall back to: the nearest other lance that isn't
@@ -1591,7 +1628,7 @@ local function LanceRespondUnseen(lance, active, cx, cz, myAlly, ours)
 	if n > 0 and hp / n > 0.45 then
 		-- healthy enough: run at it so it's inside our guns
 		for unitID in pairs(active) do
-			if not TAC.InCombat(unitID) then
+			if not TAC.InCombat(unitID) and not TAC.MoveVia(unitID, active[unitID], lance.teamID, ax, az, CMD.FIGHT, 250) then
 				Spring.GiveOrderToUnit(unitID, CMD.FIGHT, {ax, Spring.GetGroundHeight(ax, az), az}, EMPTY_TABLE)
 			end
 		end
@@ -1600,7 +1637,7 @@ local function LanceRespondUnseen(lance, active, cx, cz, myAlly, ours)
 		local fx, fz = NearestOwnSpot(lance.teamID, ours, cx, cz)
 		if fx then
 			for unitID in pairs(active) do
-				if not TAC.InCombat(unitID) then
+				if not TAC.InCombat(unitID) and not TAC.MoveVia(unitID, active[unitID], lance.teamID, fx, fz, CMD.MOVE, 250) then
 					Spring.GiveOrderToUnit(unitID, CMD.MOVE, {fx, Spring.GetGroundHeight(fx, fz), fz}, EMPTY_TABLE)
 				end
 			end
@@ -1608,6 +1645,675 @@ local function LanceRespondUnseen(lance, active, cx, cz, myAlly, ours)
 	end
 	lance.waypoint, lance.waypointFrame = {x = ax, z = az}, frame
 	return true
+end
+
+--------------------------------------------------------------------------------
+-- JUMP-AWARE NAVIGATION
+-- One reachability system for everything the lances do. At game start (and every
+-- 10 min) a coarse walkability map is built in the background for each mech move
+-- class: every grid cell is tested with Spring.TestMoveOrder, neighbouring cells are
+-- joined where a walker can cross between them, and each connected group becomes a
+-- numbered region. Two places are walkable for that class only if they share a region.
+-- (Spring.RequestPath is NOT used: calling it from this gadget crashed the engine, Dec 2026.)
+-- Built on that:
+--  * a lance only picks a beacon every member can reach, on foot or by jumping
+--  * every order to a jumpjet mech goes through TAC.NavOrder: if the destination is in
+--    another region it walks to the best take-off point, jumps across (the arc is
+--    checked against the terrain the same way unit_jumpjets checks it) and carries
+--    on, chaining hops if one isn't enough. This is also how jumpers get back down.
+--  * jump squads: beacons our walkers can't reach get a few jumpers pulled from lances
+--  * tactical jumps in combat (TAC.MicroJump) and forward hops on long transits
+-- A lance that stalls 45s short of a beacon still marks it unwalkable for its move
+-- classes, in case the map is wrong somewhere.
+--------------------------------------------------------------------------------
+TAC.CMD_JUMP = GG.CustomCommands.GetCmdID("CMD_JUMP")
+TAC.SHIFT = {"shift"}
+--TAC.DEBUG_JUMP = true -- echo map builds and jump squads (set false once happy)
+TAC.NAV_MAX_CELLS = 160 -- the walkability grid is at most this many cells a side
+TAC.NAV_MIN_CELL = 48 -- ...and cells are at least this many elmos
+TAC.NAV_TESTS_PER_FRAME = 1500 -- GUESS: terrain tests per game frame while a map builds
+TAC.NAV_REFRESH = 10 * 60 * 30 -- rebuild the maps every 10 min (craters, deformation)
+TAC.WALK_REACH_MULT = 0.85 -- standing this close (x cap radius) to a beacon counts as being at it
+TAC.JUMP_RANGE_MARGIN = 0.85 -- plan jumps at this fraction of the jump range
+TAC.CLIFF_STUCK_TIME = 10 * 60 * 30 -- a walking lance stalled on a beacon marks it unwalkable for 10 min
+TAC.JUMP_SQUAD_MIN = 2 -- GUESS: jumpers sent to an undefended beacon walkers can't reach
+TAC.JUMP_SQUAD_MAX = 3 -- GUESS: ...and to a defended one
+TAC.JUMP_SQUADS_MAX = 2 -- GUESS: jump squads a team runs at once
+TAC.JUMP_WANT = 3 -- GUESS: while such beacons exist, prefer buying jumpers until we have this many
+TAC.JUMP_HEAT_OK = 35 -- jump in combat only below this heat % (unit_jumpjets refuses at 50)
+TAC.JUMP_HEAT_URGENT = 45 -- ...or below this when escaping
+TAC.JUMP_MICRO_MIN = 220 -- GUESS: only jump combat legs longer than this
+TAC.JUMP_MICRO_CHANCE = 0.6 -- GUESS: chance a long combat leg is jumped instead of walked
+TAC.JUMP_MICRO_GAP = 3 * 30 -- GUESS: extra wait after the jump reload before the next combat jump
+TAC.JUMP_HOLD = 3 * 30 -- the combat loop leaves a mech alone this long after ordering a jump
+TAC.TRANSIT_HOPS = true -- jumpers hop forward on long moves when cool and nobody is near
+TAC.TRANSIT_HEAT_OK = 20
+TAC.TRANSIT_CLEAR = 900 -- no visible enemy within this of the mech for a transit hop
+TAC.NAV_FAIL_TIME = 20 * 30 -- after finding no jump route to a place, don't look again for 20s
+-- Path check: a couple of seconds after a lance mech is sent to a beacon we read the path the
+-- engine is actually walking it along (Spring.GetUnitEstimatedPath: reads the unit's own path,
+-- requests nothing). The pathfinder ends a path at the closest reachable point when the goal
+-- can't be reached, so a path ending outside the capture circle means "not on foot" right away,
+-- even where the coarse map was wrong (walls, outposts, narrow ledges). Until the search is done
+-- the path is just start->goal, which reads as reachable, so the check can only ever say "no".
+TAC.PATH_CHECK_DELAY = 2 * 30 -- read the path this long after the order
+TAC.PATH_CHECK_MAX = 20 * 30 -- give up on a check after this long
+TAC.pathCheck = {} -- pathCheck[unitID] = {teamID, beaconID, bx, bz, frame}
+TAC.pathShort = {} -- pathShort[unitID] = {beaconID, x, z (where its path ends), bx, bz, frame}
+TAC.nav = {} -- nav[moveName] = {cell, nx, nz, region = {idx = r}, cells = {r = {idx, ...}}, frame}
+TAC.navJob = nil -- {moveName, co} map being built
+TAC.navFail = {} -- navFail[unitID] = {x, z, frame}
+TAC.cliffStuck = {} -- cliffStuck[teamID][moveName][beaconID] = frame until which it counts as unwalkable
+TAC.teamCliffs = {} -- teamCliffs[teamID] = non-allied beacons our walkers can't reach, last lance tick
+
+TAC.MoveName = function(unitDefID)
+	local ud = UnitDefs[unitDefID]
+	local md = ud and ud.moveDef
+	return md and md.name
+end
+
+-- movement classes our mechs use (SMALLMECH / LARGEMECH today) and one mech of each
+TAC.MechMoves = function()
+	if TAC.mechMoves then return TAC.mechMoves end
+	local set = {}
+	for unitDefID, ud in pairs(UnitDefs) do
+		if ud.customParams.baseclass == "mech" then
+			local name = TAC.MoveName(unitDefID)
+			if name and not set[name] then set[name] = unitDefID end
+		end
+	end
+	TAC.mechMoves = set
+	return set
+end
+
+-- where our mechs arrive: the dropzone, else the start position
+TAC.HomePos = function(teamID)
+	local dz = dropZoneIDs[teamID]
+	if dz and Spring.ValidUnitID(dz) then
+		local x, _, z = Spring.GetUnitPosition(dz)
+		if x then return x, z end
+	end
+	local x, _, z = Spring.GetTeamStartPosition(teamID)
+	if x and x > 0 then return x, z end
+end
+
+TAC.Passable = function(unitDefID, x, z)
+	if x < 16 or z < 16 or x > Game.mapSizeX - 16 or z > Game.mapSizeZ - 16 then return false end
+	local ok, res = pcall(Spring.TestMoveOrder, unitDefID, x, Spring.GetGroundHeight(x, z), z, 0, 0, 0, true, false, true)
+	return ok and res == true
+end
+
+-- builds one move class's map; runs as a coroutine, a slice per frame
+TAC.NavBuild = function(moveName, unitDefID)
+	local cell = math.max(TAC.NAV_MIN_CELL, math.ceil(math.max(Game.mapSizeX, Game.mapSizeZ) / TAC.NAV_MAX_CELLS))
+	local nx, nz = math.floor(Game.mapSizeX / cell), math.floor(Game.mapSizeZ / cell)
+	local tests = 0
+	local function P(x, z)
+		tests = tests + 1
+		if tests >= TAC.NAV_TESTS_PER_FRAME then
+			tests = 0
+			coroutine.yield()
+		end
+		return TAC.Passable(unitDefID, x, z)
+	end
+	local pass = {}
+	for j = 0, nz - 1 do
+		for i = 0, nx - 1 do
+			pass[j * nx + i] = P((i + 0.5) * cell, (j + 0.5) * cell)
+		end
+	end
+	-- can a walker cross from one cell centre to the next? test every ~16 elmos (2 map squares)
+	local samples = math.max(2, math.ceil(cell / 16))
+	local function Cross(x1, z1, x2, z2)
+		for s = 1, samples - 1 do
+			local f = s / samples
+			if not P(x1 + (x2 - x1) * f, z1 + (z2 - z1) * f) then return false end
+		end
+		return true
+	end
+	local right, down = {}, {}
+	for j = 0, nz - 1 do
+		for i = 0, nx - 1 do
+			local idx = j * nx + i
+			if pass[idx] then
+				local x, z = (i + 0.5) * cell, (j + 0.5) * cell
+				if i < nx - 1 and pass[idx + 1] then right[idx] = Cross(x, z, x + cell, z) end
+				if j < nz - 1 and pass[idx + nx] then down[idx] = Cross(x, z, x, z + cell) end
+			end
+		end
+	end
+	local region, cells, nreg = {}, {}, 0
+	for idx = 0, nx * nz - 1 do
+		if pass[idx] and not region[idx] then
+			nreg = nreg + 1
+			region[idx] = nreg
+			local list, head = {idx}, 1
+			while head <= #list do
+				local c = list[head]
+				head = head + 1
+				local i, j = c % nx, math.floor(c / nx)
+				if right[c] and not region[c + 1] then region[c + 1] = nreg list[#list + 1] = c + 1 end
+				if i > 0 and right[c - 1] and not region[c - 1] then region[c - 1] = nreg list[#list + 1] = c - 1 end
+				if down[c] and not region[c + nx] then region[c + nx] = nreg list[#list + 1] = c + nx end
+				if j > 0 and down[c - nx] and not region[c - nx] then region[c - nx] = nreg list[#list + 1] = c - nx end
+			end
+			cells[nreg] = list
+		end
+		if idx % 5000 == 0 then coroutine.yield() end
+	end
+	return {cell = cell, nx = nx, nz = nz, region = region, cells = cells, regions = nreg, frame = Spring.GetGameFrame(), circ = {}, links = {}}
+end
+
+-- called every frame: builds the maps one move class at a time, refreshes them every NAV_REFRESH
+TAC.NavStep = function()
+	local job = TAC.navJob
+	if not job then
+		if not Spring.TestMoveOrder then return end
+		local frame = Spring.GetGameFrame()
+		for moveName, unitDefID in pairs(TAC.MechMoves()) do
+			local nav = TAC.nav[moveName]
+			if not nav or frame - nav.frame > TAC.NAV_REFRESH then
+				job = {moveName = moveName, started = frame, co = coroutine.create(function() return TAC.NavBuild(moveName, unitDefID) end)}
+				TAC.navJob = job
+				break
+			end
+		end
+		if not job then return end
+	end
+	local ok, res = coroutine.resume(job.co)
+	if not ok then
+		Spring.Echo("SpamBot: walkability map for " .. job.moveName .. " failed: " .. tostring(res))
+		TAC.nav[job.moveName] = {frame = Spring.GetGameFrame(), failed = true, cells = {}, region = {}, circ = {}, links = {}, cell = 64, nx = 0, nz = 0}
+		TAC.navJob = nil
+	elseif coroutine.status(job.co) == "dead" then
+		if res.regions == 0 then -- nothing passable at all: terrain test not working here, don't trust it
+			res.failed = true
+			Spring.Echo("SpamBot: walkability map for " .. job.moveName .. " found no walkable ground; jump routes off, path checks still on")
+		end
+		TAC.nav[job.moveName] = res
+		TAC.navJob = nil
+		--if TAC.DEBUG_JUMP then
+			--Spring.Echo("SpamBot: walkability map for " .. job.moveName .. ": " .. res.nx .. "x" .. res.nz .. " cells of " .. res.cell
+				--.. ", " .. res.regions .. " regions, built in " .. (Spring.GetGameFrame() - job.started) .. " frames")
+		--end
+	end
+end
+
+-- region (number) at a point for this move class; nil if no map yet, false if nowhere walkable nearby
+TAC.RegionAt = function(moveName, x, z)
+	local nav = moveName and TAC.nav[moveName]
+	if not nav or nav.failed or not x then return nil end
+	local c, nx, nz = nav.cell, nav.nx, nav.nz
+	local i = math.max(0, math.min(nx - 1, math.floor(x / c)))
+	local j = math.max(0, math.min(nz - 1, math.floor(z / c)))
+	local r = nav.region[j * nx + i]
+	if r then return r, nav end
+	-- on a slope or an edge: the nearest walkable cell within two cells
+	for ring = 1, 2 do
+		local best, bd
+		for di = -ring, ring do
+			for dj = -ring, ring do
+				if math.max(math.abs(di), math.abs(dj)) == ring then
+					local ii, jj = i + di, j + dj
+					if ii >= 0 and jj >= 0 and ii < nx and jj < nz then
+						local rr = nav.region[jj * nx + ii]
+						local d = di * di + dj * dj
+						if rr and (not bd or d < bd) then best, bd = rr, d end
+					end
+				end
+			end
+		end
+		if best then return best, nav end
+	end
+	return false, nav
+end
+
+-- set of regions with a walkable cell within radius of (x, z); nil if no map yet
+TAC.CircleRegions = function(moveName, x, z, radius)
+	local nav = moveName and TAC.nav[moveName]
+	if not nav or nav.failed then return nil end
+	local key = math.floor(x / 16) .. ":" .. math.floor(z / 16) .. ":" .. math.floor(radius)
+	local set = nav.circ[key]
+	if set then return set end
+	set = {}
+	local c = nav.cell
+	local n = math.ceil(radius / c)
+	local ci, cj = math.floor(x / c), math.floor(z / c)
+	for di = -n, n do
+		for dj = -n, n do
+			local ii, jj = ci + di, cj + dj
+			if ii >= 0 and jj >= 0 and ii < nav.nx and jj < nav.nz
+				and Dist2D((ii + 0.5) * c, (jj + 0.5) * c, x, z) <= radius then
+				local r = nav.region[jj * nav.nx + ii]
+				if r then set[r] = true end
+			end
+		end
+	end
+	if not next(set) then
+		local r = TAC.RegionAt(moveName, x, z)
+		if r then set[r] = true end
+	end
+	nav.circ[key] = set
+	return set
+end
+
+-- does the jump arc from s to g clear the terrain? (same test as unit_jumpjets' Jump())
+TAC.JumpClear = function(unitDefID, sx, sz, gx, gz)
+	local jd = GG.jumpDefs and GG.jumpDefs[unitDefID]
+	if not jd then return false end
+	local sy, gy = Spring.GetGroundHeight(sx, sz), Spring.GetGroundHeight(gx, gz)
+	local n = math.max(2, math.ceil(Dist2D(sx, sz, gx, gz) / 16))
+	for k = 1, n - 1 do
+		local t = k / n
+		local x, z = sx + (gx - sx) * t, sz + (gz - sz) * t
+		if Spring.GetGroundHeight(x, z) - 30 > sy + (gy - sy) * t + (1 - (2 * t - 1) ^ 2) * jd.height then return false end
+	end
+	return true
+end
+
+TAC.CanLand = function(unitDefID, x, z)
+	if x < 32 or z < 32 or x > Game.mapSizeX - 32 or z > Game.mapSizeZ - 32 then return false end
+	return TAC.Passable(unitDefID, x, z) and Spring.TestBuildOrder(unitDefID, x, Spring.GetGroundHeight(x, z), z, 1) > 0
+end
+
+TAC.JumpRange = function(unitID, unitDefID)
+	local jd = GG.jumpDefs and GG.jumpDefs[unitDefID]
+	if not jd then return nil end
+	return ((unitID and Spring.GetUnitRulesParam(unitID, "jumpRange")) or jd.range) * TAC.JUMP_RANGE_MARGIN
+end
+
+TAC.JumpReady = function(unitID, heatMax)
+	if (Spring.GetUnitRulesParam(unitID, "jump_reload_bar") or 100) < 100 then return false end
+	return (Spring.GetUnitRulesParam(unitID, "heat") or 0) < heatMax
+end
+
+-- all take-off/landing pairs from region fromR into region toR within range (cached per map build)
+TAC.JumpLinks = function(moveName, unitDefID, range, fromR, toR)
+	local nav = TAC.nav[moveName]
+	local jd = GG.jumpDefs and GG.jumpDefs[unitDefID]
+	if not nav or nav.failed or not jd or not fromR or not toR then return EMPTY_TABLE end
+	local key = fromR .. ">" .. toR .. ":" .. math.floor(range / 25) .. ":" .. math.floor(jd.height)
+	local list = nav.links[key]
+	if list then return list end
+	list = {}
+	local A, B = nav.cells[fromR] or EMPTY_TABLE, nav.cells[toR] or EMPTY_TABLE
+	-- walk the smaller region's cells and look across from each
+	local small, otherR, flip = A, toR, false
+	if #B < #A then small, otherR, flip = B, fromR, true end
+	local c, nx, nz = nav.cell, nav.nx, nav.nz
+	local stride = math.max(1, math.ceil(#small / 1500))
+	for s = 1, #small, stride do
+		local idx = small[s]
+		local x, z = (idx % nx + 0.5) * c, (math.floor(idx / nx) + 0.5) * c
+		local found = 0
+		for _, rf in ipairs({0.45, 0.7, 0.95}) do
+			for k = 0, 15 do
+				local ang = (k / 16 + rf) * 2 * math.pi
+				local qx, qz = x + range * rf * math.cos(ang), z + range * rf * math.sin(ang)
+				local qi, qj = math.floor(qx / c), math.floor(qz / c)
+				if qi >= 0 and qj >= 0 and qi < nx and qj < nz and nav.region[qj * nx + qi] == otherR then
+					local ax, az, bx, bz = x, z, qx, qz
+					if flip then ax, az, bx, bz = qx, qz, x, z end
+					if TAC.CanLand(unitDefID, bx, bz) and TAC.JumpClear(unitDefID, ax, az, bx, bz) then
+						list[#list + 1] = {ax, az, bx, bz}
+						found = found + 1
+						if found >= 3 then break end
+					end
+				end
+			end
+				if found >= 3 then break end
+		end
+		if #list >= 600 then break end -- plenty to choose from
+	end
+	nav.links[key] = list
+	return list
+end
+
+-- no single jump will do: walk to the edge of our region nearest the target, then hop
+-- greedily toward it (up to 4 hops), until we land somewhere the target is walkable from
+TAC.HopChain = function(moveName, unitDefID, range, ur, set, ux, uz, tx, tz, sx, sz, radius)
+	local cx, cz = sx, sz -- start point given (where its real path ends): hop from there into the circle
+	if not cx then
+		local nav = TAC.nav[moveName]
+		local cells = nav and nav.cells[ur]
+		if not cells then return nil end
+		local c, nx = nav.cell, nav.nx
+		local bd
+		cx, cz = ux, uz
+		local stride = math.max(1, math.ceil(#cells / 3000))
+		for s = 1, #cells, stride do
+			local idx = cells[s]
+			local x, z = (idx % nx + 0.5) * c, (math.floor(idx / nx) + 0.5) * c
+			local d = Dist2D(x, z, tx, tz)
+			if not bd or d < bd then cx, cz, bd = x, z, d end
+		end
+	end
+	local hops = {}
+	for _ = 1, 4 do
+		local best, bx, bz
+		for _, rf in ipairs({0.5, 0.75, 1.0}) do
+			for k = 0, 15 do
+				local ang = k / 16 * 2 * math.pi
+				local qx, qz = cx + range * rf * math.cos(ang), cz + range * rf * math.sin(ang)
+				local d = Dist2D(qx, qz, tx, tz)
+				if (not best or d < best) and TAC.CanLand(unitDefID, qx, qz) and TAC.JumpClear(unitDefID, cx, cz, qx, qz) then
+					best, bx, bz = d, qx, qz
+				end
+			end
+		end
+		if not best or best >= Dist2D(cx, cz, tx, tz) - 50 then return nil end -- no progress
+		hops[#hops + 1] = {cx, cz, bx, bz}
+		if sx then
+			if Dist2D(bx, bz, tx, tz) <= radius then return hops end
+		else
+			local r = TAC.RegionAt(moveName, bx, bz)
+			if r and set[r] then return hops end
+		end
+		cx, cz = bx, bz
+	end
+	return nil
+end
+
+-- Order a jumpjet mech to (tx, tz). Returns false (caller gives the normal order) when it
+-- can walk there, we can't tell, or there's no jump route. cmd is the order at the end.
+TAC.NavOrder = function(unitID, unitDefID, tx, tz, radius, cmd)
+	local range = TAC.JumpRange(unitID, unitDefID)
+	if not range then return false end
+	local moveName = TAC.MoveName(unitDefID)
+	local ux, _, uz = Spring.GetUnitPosition(unitID)
+	if not ux then return false end
+	local frame = Spring.GetGameFrame()
+	radius = radius or 150
+	-- its real path to this place stopped short (path check): jump from where the path ends
+	local short = TAC.pathShort[unitID]
+	if short and frame - short[6] < TAC.CLIFF_STUCK_TIME and Dist2D(short[4], short[5], tx, tz) < radius + 100 then
+		local hops = TAC.HopChain(moveName, unitDefID, range, nil, nil, ux, uz, tx, tz, short[2], short[3], radius)
+		if hops then
+			Spring.GiveOrderToUnit(unitID, CMD_UNIT_CANCEL_TARGET, EMPTY_TABLE, EMPTY_TABLE)
+			if Dist2D(ux, uz, short[2], short[3]) > 60 then
+				Spring.GiveOrderToUnit(unitID, CMD.MOVE, {short[2], Spring.GetGroundHeight(short[2], short[3]), short[3]}, EMPTY_TABLE)
+			end
+			for i, h in ipairs(hops) do
+				Spring.GiveOrderToUnit(unitID, TAC.CMD_JUMP, {h[3], Spring.GetGroundHeight(h[3], h[4]), h[4]},
+					(i == 1 and Dist2D(ux, uz, short[2], short[3]) <= 60) and EMPTY_TABLE or TAC.SHIFT)
+			end
+			Spring.GiveOrderToUnit(unitID, cmd or CMD.FIGHT, {tx, Spring.GetGroundHeight(tx, tz), tz}, TAC.SHIFT)
+			return true
+		end
+	end
+	local ur = TAC.RegionAt(moveName, ux, uz)
+	if not ur then return false end
+	local set = TAC.CircleRegions(moveName, tx, tz, radius)
+	if not set or set[ur] or not next(set) then return false end -- walkable, or nowhere to stand there
+	local fail = TAC.navFail[unitID]
+	if fail and frame - fail[3] < TAC.NAV_FAIL_TIME and Dist2D(fail[1], fail[2], tx, tz) < 200 then return false end
+	local best, bestScore
+	for r in pairs(set) do
+		for _, l in ipairs(TAC.JumpLinks(moveName, unitDefID, range, ur, r)) do
+			local s = Dist2D(ux, uz, l[1], l[2]) + Dist2D(l[3], l[4], tx, tz)
+			if not bestScore or s < bestScore then best, bestScore = l, s end
+		end
+	end
+	local hops = best and {best} or TAC.HopChain(moveName, unitDefID, range, ur, set, ux, uz, tx, tz)
+	if not hops then
+		TAC.navFail[unitID] = {tx, tz, frame}
+		return false
+	end
+	Spring.GiveOrderToUnit(unitID, CMD_UNIT_CANCEL_TARGET, EMPTY_TABLE, EMPTY_TABLE)
+	local opts, cx, cz = EMPTY_TABLE, ux, uz
+	for _, h in ipairs(hops) do
+		if Dist2D(cx, cz, h[1], h[2]) > 60 then
+			Spring.GiveOrderToUnit(unitID, CMD.MOVE, {h[1], Spring.GetGroundHeight(h[1], h[2]), h[2]}, opts)
+			opts = TAC.SHIFT
+		end
+		Spring.GiveOrderToUnit(unitID, TAC.CMD_JUMP, {h[3], Spring.GetGroundHeight(h[3], h[4]), h[4]}, opts)
+		opts, cx, cz = TAC.SHIFT, h[3], h[4]
+	end
+	Spring.GiveOrderToUnit(unitID, cmd or CMD.FIGHT, {tx, Spring.GetGroundHeight(tx, tz), tz}, TAC.SHIFT)
+	return true
+end
+
+-- a jumper on a long walk, cool and alone: hop forward toward (tx, tz), landing somewhere
+-- the destination is still walkable from. Returns true if it jumped.
+TAC.TransitHop = function(unitID, unitDefID, teamID, tx, tz, radius, cmd)
+	if not TAC.TRANSIT_HOPS then return false end
+	local range = TAC.JumpRange(unitID, unitDefID)
+	if not range or not TAC.JumpReady(unitID, TAC.TRANSIT_HEAT_OK) then return false end
+	local ux, _, uz = Spring.GetUnitPosition(unitID)
+	if not ux then return false end
+	local d = Dist2D(ux, uz, tx, tz)
+	if d < range * 1.6 then return false end
+	local myAlly = select(6, Spring.GetTeamInfo(teamID))
+	if #VisibleEnemiesNear(teamID, myAlly, ux, uz, TAC.TRANSIT_CLEAR) > 0 then return false end
+	local moveName = TAC.MoveName(unitDefID)
+	local set = TAC.CircleRegions(moveName, tx, tz, radius or 150)
+	local base = math.atan2(tz - uz, tx - ux)
+	for _, off in ipairs({0, 0.25, -0.25, 0.5, -0.5}) do
+		local qx, qz = ux + math.cos(base + off) * range * 0.9, uz + math.sin(base + off) * range * 0.9
+		local r = TAC.RegionAt(moveName, qx, qz)
+		if (not set or (r and set[r])) and TAC.CanLand(unitDefID, qx, qz) and TAC.JumpClear(unitDefID, ux, uz, qx, qz) then
+			Spring.GiveOrderToUnit(unitID, CMD_UNIT_CANCEL_TARGET, EMPTY_TABLE, EMPTY_TABLE)
+			Spring.GiveOrderToUnit(unitID, TAC.CMD_JUMP, {qx, Spring.GetGroundHeight(qx, qz), qz}, EMPTY_TABLE)
+			Spring.GiveOrderToUnit(unitID, cmd or CMD.FIGHT, {tx, Spring.GetGroundHeight(tx, tz), tz}, TAC.SHIFT)
+			return true
+		end
+	end
+	return false
+end
+
+-- any move order for a lance mech: jumpers get a jump route (or a transit hop) when it helps
+TAC.MoveVia = function(unitID, unitDefID, teamID, x, z, cmd, radius)
+	unitDefID = unitDefID or Spring.GetUnitDefID(unitID)
+	if not unitDefID or not UnitDefs[unitDefID].customParams.jumpjets then return false end
+	return TAC.NavOrder(unitID, unitDefID, x, z, radius, cmd) or TAC.TransitHop(unitID, unitDefID, teamID, x, z, radius, cmd)
+end
+
+-- Combat jump: called when the combat loop picks a new leg to (px, pz). Jumps it instead of
+-- walking when the leg is long, the jets are ready and the mech is cool enough; always when
+-- escaping. Returns the landing point if it jumped.
+TAC.MicroJump = function(unitID, unitDefID, st, ux, uz, px, pz, frame, urgent)
+	if frame < (st.nextJump or 0) then return nil end
+	local range = TAC.JumpRange(unitID, unitDefID)
+	if not range or not TAC.JumpReady(unitID, urgent and TAC.JUMP_HEAT_URGENT or TAC.JUMP_HEAT_OK) then return nil end
+	local len = Dist2D(ux, uz, px, pz)
+	if len < TAC.JUMP_MICRO_MIN then return nil end
+	if not urgent and math.random() > TAC.JUMP_MICRO_CHANCE then return nil end
+	local f = math.min(1, range / len)
+	for _, nudge in ipairs({0, 0.15, -0.15, 0.3, -0.3}) do
+		local ang = math.atan2(pz - uz, px - ux) + nudge
+		local qx, qz = ClampMap(ux + math.cos(ang) * len * f, uz + math.sin(ang) * len * f)
+		if TAC.CanLand(unitDefID, qx, qz) and TAC.JumpClear(unitDefID, ux, uz, qx, qz) then
+			Spring.GiveOrderToUnit(unitID, TAC.CMD_JUMP, {qx, Spring.GetGroundHeight(qx, qz), qz}, EMPTY_TABLE)
+			st.jumpUntil = frame + TAC.JUMP_HOLD
+			st.nextJump = frame + ((Spring.GetUnitRulesParam(unitID, "jumpReload") or 10) * 30) + TAC.JUMP_MICRO_GAP
+			return qx, qz
+		end
+	end
+	return nil
+end
+
+-- can this mech get into the beacon's capture circle: "walk", "jump" or nil
+TAC.UnitReach = function(teamID, unitID, unitDefID, beacon)
+	local moveName = TAC.MoveName(unitDefID)
+	if not moveName then return "walk" end
+	local x, z
+	if unitID then
+		local _
+		x, _, z = Spring.GetUnitPosition(unitID)
+	end
+	if not x then x, z = TAC.HomePos(teamID) end
+	local s = TAC.cliffStuck[teamID] and TAC.cliffStuck[teamID][moveName]
+	local stuck = s and s[beacon.id] and s[beacon.id] > Spring.GetGameFrame()
+	local ur = TAC.RegionAt(moveName, x, z)
+	local set = TAC.CircleRegions(moveName, beacon.x, beacon.z, BeaconCapRadius(beacon.id) * TAC.WALK_REACH_MULT)
+	local jumper = UnitDefs[unitDefID].customParams.jumpjets
+	if not ur or not set then -- no map yet: old behaviour, unless a lance already stalled there
+		if stuck then return jumper and "jump" or nil end
+		return "walk"
+	end
+	if not next(set) then return nil end -- nowhere in the circle a mech of this class can stand
+	if set[ur] and not stuck then return "walk" end
+	if jumper then
+		if stuck and set[ur] then return "jump" end -- the map says walkable but the lance couldn't: try the jets
+		local range = TAC.JumpRange(unitID, unitDefID)
+		for r in pairs(set) do
+			if #TAC.JumpLinks(moveName, unitDefID, range, ur, r) > 0 then return "jump" end
+		end
+	end
+	return nil
+end
+
+TAC.LanceCanTake = function(lance, beacon)
+	for unitID, unitDefID in pairs(lance.members) do
+		if not TAC.UnitReach(lance.teamID, unitID, unitDefID, beacon) then return false end
+	end
+	return true
+end
+
+-- a beacon some kind of walking mech can't reach from our dropzone
+TAC.IsCliff = function(teamID, beacon)
+	for _, unitDefID in pairs(TAC.MechMoves()) do
+		if TAC.UnitReach(teamID, nil, unitDefID, beacon) ~= "walk" then return true end
+	end
+	return false
+end
+
+-- a walking lance stalled short of a beacon: treat it as unwalkable for the classes in that lance
+TAC.MarkCliff = function(teamID, lance, beaconID)
+	local byTeam = TAC.cliffStuck[teamID] or {}
+	TAC.cliffStuck[teamID] = byTeam
+	for _, unitDefID in pairs(lance.members) do
+		local name = TAC.MoveName(unitDefID)
+		if name then
+			byTeam[name] = byTeam[name] or {}
+			byTeam[name][beaconID] = Spring.GetGameFrame() + TAC.CLIFF_STUCK_TIME
+		end
+	end
+end
+
+TAC.MarkCliffMove = function(teamID, moveName, beaconID)
+	if not moveName then return end
+	local byTeam = TAC.cliffStuck[teamID] or {}
+	TAC.cliffStuck[teamID] = byTeam
+	byTeam[moveName] = byTeam[moveName] or {}
+	byTeam[moveName][beaconID] = Spring.GetGameFrame() + TAC.CLIFF_STUCK_TIME
+end
+
+-- read the paths of mechs recently sent to beacons (see PATH_CHECK_DELAY above)
+TAC.CheckPaths = function(teamID)
+	if not Spring.GetUnitEstimatedPath then return end
+	local frame = Spring.GetGameFrame()
+	for unitID, c in pairs(TAC.pathCheck) do
+		if c[1] == teamID then
+			local age = frame - c[5]
+			if age > TAC.PATH_CHECK_MAX or not Spring.ValidUnitID(unitID) or Spring.GetUnitIsDead(unitID) then
+				TAC.pathCheck[unitID] = nil
+			elseif age >= TAC.PATH_CHECK_DELAY then
+				local ok, pts = pcall(Spring.GetUnitEstimatedPath, unitID)
+				if ok and type(pts) == "table" and #pts >= 2 then
+					local last = pts[#pts]
+					local capR = Spring.ValidUnitID(c[2]) and BeaconCapRadius(c[2]) or DEFAULT_CAP_RADIUS
+					if Dist2D(last[1], last[3], c[3], c[4]) > capR * TAC.WALK_REACH_MULT + 32 then
+						-- its path stops short: this mech can't walk into that beacon's circle
+						local unitDefID = Spring.GetUnitDefID(unitID)
+						local moveName = TAC.MoveName(unitDefID)
+						local known = moveName and TAC.cliffStuck[teamID] and TAC.cliffStuck[teamID][moveName]
+						known = known and known[c[2]] and known[c[2]] > frame
+						TAC.MarkCliffMove(teamID, moveName, c[2])
+						TAC.pathShort[unitID] = {c[2], last[1], last[3], c[3], c[4], frame}
+						local lance = unitLance[unitID]
+						if lance then lance.waypoint = nil end -- re-plan on this tick
+						--if TAC.DEBUG_JUMP and not known then
+							--Spring.Echo("SpamBot: path check: " .. (UnitDefs[unitDefID] and UnitDefs[unitDefID].name or "?") .. " can't walk to beacon "
+								--.. c[2] .. " (path ends " .. math.floor(Dist2D(last[1], last[3], c[3], c[4])) .. " short)")
+						--end
+					end
+					if #pts > 2 then TAC.pathCheck[unitID] = nil end -- a real path was read: done
+				end
+			end
+		end
+	end
+end
+
+TAC.HasJumper = function(lance)
+	for _, unitDefID in pairs(lance.members) do
+		if UnitDefs[unitDefID].customParams.jumpjets then return true end
+	end
+	return false
+end
+
+-- Pull jumpjet mechs out of lances into a squad for each beacon our walkers can't reach.
+TAC.AssignJumpSquads = function(teamID, lances, targets, myAlly)
+	local cliffs = {}
+	for _, beacon in ipairs(targets) do
+		if not IsUnreachable(teamID, beacon.id) and TAC.IsCliff(teamID, beacon) then cliffs[#cliffs + 1] = beacon end
+	end
+	TAC.teamCliffs[teamID] = #cliffs
+	local squads, covered = 0, {}
+	for _, lance in ipairs(lances) do
+		if lance.jumpSquad and #cliffs == 0 and not lance.target then
+			lance.jumpSquad = nil -- nothing left only jumpers can reach: an ordinary lance again
+		end
+		if lance.jumpSquad and lance.count > 0 then squads = squads + 1 end
+		if lance.target and (lance.state == "attack" or lance.state == "hold") then covered[lance.target] = true end
+	end
+	if #cliffs == 0 then return end
+	local hx, hz = TAC.HomePos(teamID)
+	if hx then
+		table.sort(cliffs, function(a, b) return Dist2D(hx, hz, a.x, a.z) < Dist2D(hx, hz, b.x, b.z) end)
+	end
+	for _, beacon in ipairs(cliffs) do
+		if squads >= TAC.JUMP_SQUADS_MAX then return end
+		if not covered[beacon.id] then
+			local defenders = #VisibleEnemiesNear(teamID, myAlly, beacon.x, beacon.z, BeaconCapRadius(beacon.id) * THREAT_RADIUS_MULT)
+			local want = defenders > 0 and TAC.JUMP_SQUAD_MAX or TAC.JUMP_SQUAD_MIN
+			local cands = {}
+			if defenders <= TAC.JUMP_SQUAD_MAX then -- don't feed a squad into a fortress
+				for _, lance in ipairs(lances) do
+					if not lance.jumpSquad and (lance.state == "attack" or lance.state == "hold" or lance.state == "forming") then
+						for unitID, unitDefID in pairs(LanceActiveMembers(lance)) do
+							if UnitDefs[unitDefID].customParams.jumpjets and not TAC.InCombat(unitID) and HealthFrac(unitID) > 0.5
+								and not TAC.Crippled(unitID, unitDefID) and TAC.UnitReach(teamID, unitID, unitDefID, beacon) then
+								local x, _, z = Spring.GetUnitPosition(unitID)
+								if x then cands[#cands + 1] = {id = unitID, defID = unitDefID, d = Dist2D(x, z, beacon.x, beacon.z)} end
+							end
+						end
+					end
+				end
+			end
+			if #cands > 0 and (defenders == 0 or #cands >= 2) then
+				table.sort(cands, function(a, b) return a.d < b.d end)
+				local squad = NewLance(teamID)
+				squad.state, squad.target, squad.flank, squad.jumpSquad = "attack", beacon.id, 0, true
+				for i = 1, math.min(want, #cands) do
+					local c = cands[i]
+					LanceRemoveUnit(c.id)
+					squad.members[c.id] = c.defID
+					squad.count = squad.count + 1
+					unitLance[c.id] = squad
+				end
+				table.insert(lances, squad)
+				squads = squads + 1
+				covered[beacon.id] = true
+				--if TAC.DEBUG_JUMP then
+					--Spring.Echo("SpamBot: team " .. teamID .. " sends " .. squad.count .. " jumpjet mech(s) to beacon " .. beacon.id
+						--.. " (walkers can't reach it)" .. (defenders > 0 and (", " .. defenders .. " defenders") or ""))
+				--end
+			end
+		end
+	end
+end
+
+-- while beacons only jumpers can reach are about and we have few jumpers, lean purchases toward them
+TAC.WantJumpers = function(teamID)
+	if (TAC.teamCliffs[teamID] or 0) == 0 then return false end
+	local n = 0
+	for _, lance in ipairs(teamLances[teamID] or EMPTY_TABLE) do
+		for _, unitDefID in pairs(lance.members) do
+			if UnitDefs[unitDefID].customParams.jumpjets then n = n + 1 end
+		end
+	end
+	return n < TAC.JUMP_WANT
 end
 
 local function UpdateTeamLances(teamID)
@@ -1638,7 +2344,7 @@ local function UpdateTeamLances(teamID)
 		if lance.count <= 0 then
 			if teamFormingLance[teamID] == lance then teamFormingLance[teamID] = nil end
 			table.remove(lances, i)
-		elseif lance.count == 1 and lance.state ~= "forming" and #lances > 1 then
+		elseif lance.count == 1 and lance.state ~= "forming" and #lances > 1 and not (lance.jumpSquad and lance.target) then
 			MergeLoneMech(teamID, lance, lances)
 			if lance.count <= 0 then table.remove(lances, i) end
 		end
@@ -1708,6 +2414,10 @@ local function UpdateTeamLances(teamID)
 		end
 	end
 
+	-- beacons our walkers can't reach: read fresh paths, then send jumpjet mechs
+	TAC.CheckPaths(teamID)
+	TAC.AssignJumpSquads(teamID, lances, targets, myAlly)
+
 	-- which lances are in a fight right now (from what they reported last tick)
 	local fights = {}
 	for _, lance in ipairs(lances) do
@@ -1736,8 +2446,17 @@ local function UpdateTeamLances(teamID)
 					lance.state, lance.fallbackUntil, lance.target, lance.focus, lance.assist = "fallback", frame + TAC.FALLBACK_TIME, nil, nil, nil
 					local fx, fz = NearestFriendlySpot(teamID, lance, lances, ours, cx, cz)
 					if fx then
-						for unitID in pairs(active) do
-							Spring.GiveOrderToUnit(unitID, CMD.MOVE, {fx, Spring.GetGroundHeight(fx, fz), fz}, EMPTY_TABLE)
+						for unitID, unitDefID in pairs(active) do
+							local jx
+							if UnitDefs[unitDefID].customParams.jumpjets then -- jump clear first if the jets are ready
+								local ux, _, uz = Spring.GetUnitPosition(unitID)
+								if ux then jx = TAC.MicroJump(unitID, unitDefID, TAC.MicroState(unitID), ux, uz, fx, fz, frame, true) end
+							end
+							if jx then
+								Spring.GiveOrderToUnit(unitID, CMD.MOVE, {fx, Spring.GetGroundHeight(fx, fz), fz}, TAC.SHIFT)
+							elseif not TAC.MoveVia(unitID, unitDefID, teamID, fx, fz, CMD.MOVE, 250) then
+								Spring.GiveOrderToUnit(unitID, CMD.MOVE, {fx, Spring.GetGroundHeight(fx, fz), fz}, EMPTY_TABLE)
+							end
 						end
 					end
 					lance.waypoint, lance.waypointFrame = {x = fx or cx, z = fz or cz}, frame
@@ -1800,6 +2519,9 @@ local function UpdateTeamLances(teamID)
 			if lance.state == "hold" and frame >= (lance.holdUntil or 0) then
 				lance.state, lance.target, target = "attack", nil, nil
 			end
+			if lance.state == "attack" and target and not TAC.LanceCanTake(lance, target) then
+				lance.target, lance.waypoint, lance.progressDist, target = nil, nil, nil, nil -- a member can't get there after all
+			end
 			if lance.state == "attack" and not target then
 				local beacon = PickAttackTarget(lance, cx, cz, targets, lances, myAlly)
 				if beacon then
@@ -1839,7 +2561,7 @@ local function UpdateTeamLances(teamID)
 						end
 					end
 					if not engaged and LanceWaypointReached(lance, active) then
-						OrderLanceTo(lance, active, cx, cz, target.x, target.z)
+						OrderLanceTo(lance, active, cx, cz, target.x, target.z, target.id)
 					end
 					-- can't get there? give up on this beacon for a while and pick another
 					if lance.state == "attack" then
@@ -1847,8 +2569,16 @@ local function UpdateTeamLances(teamID)
 							lance.progressFrame = frame
 						elseif not lance.progressDist or d < lance.progressDist - TAC.STUCK_MIN_PROGRESS then
 							lance.progressDist, lance.progressFrame = d, frame
-						elseif frame - (lance.progressFrame or frame) > TAC.STUCK_CHECK_TIME and d > capR * 1.5 then
-							MarkUnreachable(teamID, target.id)
+						elseif frame - (lance.progressFrame or frame) > TAC.STUCK_CHECK_TIME and d > capR * 1.05 then -- was 1.5: lances clumped at a cliff foot just outside the circle never counted as stuck
+							local allJump = true
+							for _, udid in pairs(lance.members) do
+								if not UnitDefs[udid].customParams.jumpjets then allJump = false end
+							end
+							if lance.jumpSquad or allJump then
+								MarkUnreachable(teamID, target.id) -- even jumping didn't get us there
+							else
+								TAC.MarkCliff(teamID, lance, target.id) -- walkers can't: leave it to a jump squad
+							end
 							lance.target, lance.waypoint, lance.progressDist = nil, nil, nil
 						end
 					end
@@ -1933,6 +2663,7 @@ end
 
 -- momentum and intel bookkeeping, called from UnitDestroyed / UnitGiven
 local function LanceOnUnitDestroyed(unitID, unitDefID, teamID, attackerTeam)
+	TAC.pathCheck[unitID], TAC.pathShort[unitID], TAC.navFail[unitID] = nil, nil, nil
 	retreating[unitID] = nil
 	micro[unitID] = nil
 	beaconGuards[unitID] = nil
@@ -2897,6 +3628,7 @@ function gadget:UnitEnteredLos(unitID, unitTeam, allyTeam, unitDefID)
 end
 
 function gadget:GameFrame(n)
+	TAC.NavStep() -- walkability maps for jump-aware movement, built a slice per frame
 	if n % TAC.MICRO_TICK == 7 then -- per-mech range, heat and ammo control
 		for teamID in pairs(AI_TEAMS) do
 			if not select(3, Spring.GetTeamInfo(teamID)) then
