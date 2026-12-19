@@ -125,10 +125,26 @@ local function DisEmbark(apcID, group, targetID, count)
 end
 GG.DisEmbark = DisEmbark
 
--- TODO: this would be a custom param of the apc
-local basicSquad = {}
-for i = 1, 5 do
-	basicSquad[i] = "cl_elemental_prime"
+-- Battle Armor squads: Clan APCs carry Elementals, Inner Sphere APCs carry IS Standard battle armor
+-- (both run the same script and hop movement: scripts/Infantry.lua, LuaRules/Gadgets/unit_baHop.lua)
+local CLAN_BA, IS_BA = "cl_elemental_prime", "is_standard_ba"
+local techBases = {jf = "CL"} -- faction prefix -> "IS" or "CL"
+for _, side in pairs(VFS.Include("gamedata/sidedata.lua") or {}) do
+	if side.shortName and side.techBase then techBases[side.shortName:lower()] = side.techBase end
+end
+local baDefIDs = {} -- unitDefID = true for every Battle Armor unit
+for unitDefID, unitDef in pairs(UnitDefs) do
+	if unitDef.customParams.baseclass == "infantry" then baDefIDs[unitDefID] = true end
+end
+
+local function SquadFor(apcDef)
+	local baName = (techBases[apcDef.name:sub(1, 2)] == "CL") and CLAN_BA or IS_BA
+	if not UnitDefNames[baName] then baName = CLAN_BA end
+	local squad = {}
+	for i = 1, math.max(1, math.min(apcDef.transportCapacity, 5)) do
+		squad[i] = baName
+	end
+	return squad
 end
 
 function gadget:Initialize()
@@ -137,7 +153,7 @@ function gadget:Initialize()
 	for unitDefID, unitDef in pairs(UnitDefs) do
 		if unitDef.transportCapacity > 0 and unitDef.customParams.baseclass == "vehicle" and not unitDef.customParams.support then -- TODO: replace this with cp.squad
 			--Spring.Echo("APC found:", unitDef.name)
-			apcDefIDs[unitDefID] = basicSquad -- table.unserialize(unitDef.customparams.squad)
+			apcDefIDs[unitDefID] = SquadFor(unitDef) -- table.unserialize(unitDef.customparams.squad)
 		end
 	end
 end
@@ -259,7 +275,7 @@ function gadget:CommandFallback(unitID, unitDefID, unitTeam, cmdID, cmdParams, c
 			-- TODO: handle the command ending on embark
 			-- TODO: check if there are any drones left to support here?
 		end
-	elseif unitDefID == UnitDefNames["cl_elemental_prime"].id then -- TODO: dehack this, cache BA defs
+	elseif baDefIDs[unitDefID] then
 		if cmdID == CMD_EMBARK then
 			local apcID = baAPCs[unitID]
 			if apcID and not Spring.GetUnitIsDead(apcID) then
@@ -292,4 +308,4 @@ end
 
 else
 -- UNSYNCED
-return false end
+return false end

@@ -149,6 +149,52 @@ local function GetMechLegs(unitID, pieceMap, pieceInfos)
 	return {pelvis = pieceMap.pelvis, torso = pieceMap.torso, pelvisY = py, pelvisZ = pz, legs = {left, right}}
 end
 
+-- Battle Armor leg analysis for the hop animation (scripts/Anims/BattleArmor.lua reads info.ba)
+-- BA legs end at the shin (no foot piece): the shin reaches from the knee to the ground (model y = 0)
+local function GetBALegs(unitID, pieceMap, pieceInfos)
+	local function RestPos(name)
+		local x, y, z, guard = 0, 0, 0, 0
+		local inf = pieceInfos[name]
+		while inf and guard < 32 do
+			local o = inf.offset or {0, 0, 0}
+			x, y, z = x + (o[1] or 0), y + (o[2] or 0), z + (o[3] or 0)
+			local parent = inf.parent
+			if not parent or parent == "" or parent == inf.name then break end
+			inf = pieceInfos[parent]
+			guard = guard + 1
+		end
+		return x, y, z
+	end
+	local function Child(name, pattern)
+		local inf = pieceInfos[name]
+		for _, c in ipairs((inf and inf.children) or {}) do
+			if c:lower():find(pattern) then return c end
+		end
+	end
+	if not (pieceMap.pelvis and pieceMap.lupperleg and pieceMap.rupperleg) then return nil end
+	local ba = {pelvis = "pelvis", torso = pieceMap.torso and "torso", jets = {}}
+	for _, side in ipairs({"l", "r"}) do
+		local upper = side .. "upperleg"
+		local lower = Child(upper, "lowerleg")
+		if not lower then return nil end
+		local _, hy, hz = RestPos(upper)
+		local _, ky, kz = RestPos(lower)
+		ba[side .. "upper"], ba[side .. "lower"] = upper, lower
+		ba.thigh = math.max(ba.thigh or 0, math.sqrt((ky - hy) ^ 2 + (kz - hz) ^ 2))
+		ba.shin = math.max(ba.shin or 0, ky)
+		ba.hipY = math.max(ba.hipY or 0, hy)
+	end
+	for name in pairs(pieceMap) do
+		if name:find("^jet%d") then ba.jets[#ba.jets + 1] = name end
+	end
+	table.sort(ba.jets)
+	for _, arm in ipairs({"lupperarm", "rupperarm"}) do
+		if pieceMap[arm] then ba[arm] = arm end
+	end
+	if ba.thigh < 0.3 or ba.shin < 0.3 then return nil end
+	return ba
+end
+
 function gadget:UnitCreated(unitID, unitDefID, teamID, builderID)
 	local info = GG.lusHelper[unitDefID]
 	local ud = UnitDefs[unitDefID]
@@ -347,6 +393,13 @@ function gadget:UnitCreated(unitID, unitDefID, teamID, builderID)
 					info.wreckPose = {corpse = src.corpse, fall = src.fall, alias = src.alias or {}, pieces = pcs}
 				end
 			end
+		elseif cp.baseclass == "infantry" then -- Battle Armor: scripts/Infantry.lua + scripts/Anims/BattleArmor.lua
+			info.arms = (pieceMap.lupperarm and pieceMap.rupperarm) and true or nil
+			info.rightArmMasterID = GetArmMasterWeapon(rightArmIDs)
+			info.leftArmMasterID = GetArmMasterWeapon(leftArmIDs)
+			info.rightArmIDs = rightArmIDs
+			info.leftArmIDs = leftArmIDs
+			info.ba = GetBALegs(unitID, pieceMap, pieceInfos)
 		end
 			info.cockpit = pieceMap["cockpit"]
 		--elseif cp.dropship then
@@ -515,4 +568,4 @@ end
 
 else
 -- UNSYNCED
-return false end
+return false end

@@ -1,0 +1,54 @@
+[ba_jumpjet]
+{
+	[flame]
+	{
+		class = CBitmapMuzzleFlame;
+		[properties]
+		{
+			dir = dir;
+			colorMap = 0.75 0.85 1 0.01   0.25 0.5 1 0.01   0 0 0 0.01;
+			size = 1.1;
+			length = 2.6;
+			sizeGrowth = 0.5;
+			ttl = 2;
+			frontOffset = 0.05;
+			sideTexture = shot;
+			frontTexture = empty;
+		}
+		air = 1;
+		ground = 1;
+		water = 1;
+		underwater = 1;
+		count = 1;
+	}
+	[smoke]
+	{
+		class = CSimpleParticleSystem;
+		[properties]
+		{
+			pos = 0, -0.6, 0;
+			emitVector = dir;
+			emitRot = 0;
+			emitRotSpread = 0;
+			gravity = 0, 0.015, 0;
+			airdrag = 0.9;
+			Texture = smokesmall;
+			colorMap = 0.55 0.7 1 0.35   0.35 0.35 0.4 0.3   0.22 0.22 0.22 0.22   0.14 0.14 0.14 0.12   0 0 0 0;
+			particleLife = 14;
+			particleLifeSpread = 12;
+			numParticles = 1;
+			particleSpeed = 0;
+			particleSpeedSpread = 0.15;
+			particleSize = 0.7;
+			particleSizeSpread = 0.3;
+			sizeGrowth = 0.12;
+			sizeMod = 1;
+			directional = 0;
+			alwaysVisible = 0;
+		}
+		air = 1;
+		ground = 1;
+		water = 1;
+		count = 1;
+	}
+}

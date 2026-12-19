@@ -24,7 +24,9 @@ local IsUnitTAGed = GG.IsUnitTAGed
 
 -- includes
 --include "smokeunit.lua"
-include ("anims/" .. unitDef.name:sub(4, (unitDef.name:find("_", 4) or 0) - 1) .. ".lua")
+-- every Battle Armor model (Clan Elemental, Inner Sphere Standard) shares one animation set; movement hops
+-- are run by LuaRules/Gadgets/unit_baHop.lua, which calls BA_Crouch/BA_Launch/BA_Land in this file
+include "anims/battlearmor.lua"
 
 -- Info from lusHelper gadget
 -- non-local so perks can change them (flagrant lack of encapsulation!)
@@ -186,13 +188,13 @@ end
 
 function script.StartMoving(reversing)
 	--Spring.Echo("Reversing?", reversing)
-	StartThread(anim_Walk)
 	moving = true
+	StartThread(anim_Walk) -- does nothing mid-hop
 end
 
 function script.StopMoving()
-	StartThread(anim_Reset)
 	moving = false
+	StartThread(anim_Reset) -- does nothing mid-hop
 end
 
 --apc = nil
@@ -212,6 +214,8 @@ end]]
 
 function script.Create()
 	apc = Spring.GetUnitTransporter(unitID)
+	BA_Init()
+	StartThread(anim_Reset)
 	for i = 1,2 do
 		--Spring.SetUnitWeaponState(unitID, i, "range", 500)
 	end
