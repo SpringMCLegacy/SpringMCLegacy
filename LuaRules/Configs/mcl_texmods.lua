@@ -17,7 +17,7 @@ local M = {
 	TEXMOD_DATA_PATH = "Gamedata/texmods.lua",
 
 	FORCE_ENABLE_UNIT_NAMES = {
-		-- ["example_support_vehicle"] = true,
+		 ["cl_elemental"] = true,
 	},
 
 	FORCE_DISABLE_UNIT_NAMES = {
