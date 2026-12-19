@@ -300,7 +300,333 @@ function RangeToTarget(proID, proOwnerID, clusterWD, tx, tz, range2)
 end
 
 
+-----------------------------------------
+-- Arrow IV high arc (non-ADA Arrows)
+-----------------------------------------
+-- Every non-ADA Arrow (ArrowIV, and the ArrowIV_Guided that ChangeMissile spawns for
+-- homing / ARAD ammo) is put under Lua move control when it is created and flown on a
+-- vertical parabola from the launcher to the aim point. The parabola's slope at the aim
+-- point is at least DIVE_ANGLE whatever the height difference, and it is lifted over
+-- terrain on the way. Past the aim point the missile keeps its last velocity until it
+-- hits something. Homing Arrows re-read their projectile target every frame
+-- (SetMissileTarget keeps it on the TAGed / NARCed unit) and the arc bends towards it
+-- without changing the dive at the end. ADArrow / A2AArrow and cluster bomblets are
+-- left to the engine. Aidan, 2026-12-18: only ADA may target aircraft; all other Arrows
+-- come down at 45 degrees or steeper.
+local ArrowArcWatch, ArrowArcCreated, ArrowArcDestroyed, ArrowArcFrame
+do
+	-- Tuning
+	local DIVE_ANGLE      = math.rad(50)  -- minimum impact angle below horizontal (Aidan: 45 or steeper)
+	local MIN_LAUNCH_TAN  = 0.3           -- never launch flatter than ~17 degrees, even at a target far below
+	local MIN_ARC_FRAC    = 0.15          -- arc bulge at least this fraction of the horizontal distance
+	local TERRAIN_CLEAR   = 40            -- elmos the arc keeps above the ground between launcher and target
+	local TERRAIN_SAMPLES = 16
+	local TAIL_FRAMES     = 120           -- frames a missile may fly on past its aim point before it is detonated
+	local LEAD_TARGETS    = true          -- unguided Arrows lead moving unit targets (the engine's own aim did too)
+
+	local DIVE_TAN = math.tan(DIVE_ANGLE)
+
+	-- Localised API (the rest are localised at the top of the file)
+	local GetGroundHeight          = Spring.GetGroundHeight
+	local GetUnitWeaponTarget      = Spring.GetUnitWeaponTarget
+	local GetFeaturePosition       = Spring.GetFeaturePosition
+	local SetProjectileMoveControl = Spring.SetProjectileMoveControl
+	local SetProjectilePosition    = Spring.SetProjectilePosition
+	local SetProjectileVelocity    = Spring.SetProjectileVelocity
+	local SetProjectileTimeToLive  = Spring.SetProjectileTimeToLive
+
+	local sqrt, max, min, random, pi, cos, sin = math.sqrt, math.max, math.min, math.random, math.pi, math.cos, math.sin
+
+	local BYTE_UNIT    = string.byte('u')
+	local BYTE_GROUND  = string.byte('g')
+	local BYTE_FEATURE = string.byte('f')
+
+	-- weaponDefID -> {guided = bool, v0, vmax, acc}
+	local arcDefs = {}
+	for _, name in ipairs({"arrowiv", "arrowiv_guided"}) do
+		local wd = WeaponDefNames[name]
+		if wd then
+			arcDefs[wd.id] = {
+				guided = wd.tracks and true or false,
+				v0     = max(wd.startvelocity or 0, 0.3),
+				vmax   = max(wd.projectilespeed or 0, 1),
+				acc    = max(wd.weaponAcceleration or 0, 0),
+			}
+		end
+	end
+
+	local arcPending = {} -- proID -> {ownerID, weaponDefID}, set up on the next GameFrame once other gadgets are done with it
+	local arcArrows = {} -- proID -> flight state
+
+	--------------------------------------------------------------------------------
+	-- Helpers
+	--------------------------------------------------------------------------------
+
+	local function UnitAimPos(unitID)
+		local _, _, _, _, _, _, ax, ay, az = GetUnitPosition(unitID, true, true)
+		return ax, ay, az
+	end
+
+	-- Current aim point of a projectile, from its engine target
+	local function ProjectileAimPoint(proID)
+		local targetType, target = GetProjectileTarget(proID)
+		if targetType == BYTE_UNIT then
+			if ValidUnitID(target) then
+				local x, y, z = UnitAimPos(target)
+				return x, y, z, target
+			end
+		elseif targetType == BYTE_GROUND then
+			if type(target) == "table" and (target[1] ~= 0 or target[3] ~= 0) then
+				return target[1], target[2], target[3]
+			end
+		elseif targetType == BYTE_FEATURE then
+			local x, y, z = GetFeaturePosition(target)
+			if x then return x, y, z end
+		end
+		return nil
+	end
+
+	-- weapon number on the owner that fires this weaponDef (first match)
+	local weapNumCache = {} -- unitDefID -> {weaponDefID -> num}
+	local function OwnerWeaponNum(ownerID, weaponDefID)
+		local unitDefID = ownerID and GetUnitDefID(ownerID)
+		if not unitDefID then return nil end
+		local cache = weapNumCache[unitDefID]
+		if not cache then
+			cache = {}
+			for num, w in ipairs(UnitDefs[unitDefID].weapons) do
+				if not cache[w.weaponDef] then cache[w.weaponDef] = num end
+			end
+			weapNumCache[unitDefID] = cache
+		end
+		return cache[weaponDefID]
+	end
+
+	-- y(u) = y0 + h*u + 4*A*u*(1-u), u = horizontal fraction of the way to the aim point
+	-- slope at the aim point = (h - 4A)/D, which DIVE_TAN bounds from below.
+	local function ArcBulge(x0, y0, z0, dx, dz, D, h)
+		local A = max((h + D * DIVE_TAN) / 4, (D * MIN_LAUNCH_TAN - h) / 4, D * MIN_ARC_FRAC)
+		-- lift the arc over any hill between launcher and target
+		for i = 1, TERRAIN_SAMPLES - 1 do
+			local u = i / TERRAIN_SAMPLES
+			local gy = GetGroundHeight(x0 + dx * u, z0 + dz * u)
+			local need = (gy + TERRAIN_CLEAR - (y0 + h * u)) / (4 * u * (1 - u))
+			if need > A then A = need end
+		end
+		return A
+	end
+
+	local function ArcLengthEstimate(D, h, A)
+		local len, steps = 0, 8
+		local px, py = 0, 0
+		for i = 1, steps do
+			local u = i / steps
+			local x, y = D * u, h * u + 4 * A * u * (1 - u)
+			len = len + sqrt((x - px)^2 + (y - py)^2)
+			px, py = x, y
+		end
+		return len
+	end
+
+	local function FlightFrames(info, len)
+		-- time to cover len while accelerating v0 -> vmax at acc
+		local v0, vmax, acc = info.v0, info.vmax, info.acc
+		if acc <= 0 then return len / v0 end
+		local tAcc = (vmax - v0) / acc
+		local dAcc = (v0 + vmax) * 0.5 * tAcc
+		if len <= dAcc then
+			return (-v0 + sqrt(v0 * v0 + 2 * acc * len)) / acc
+		end
+		return tAcc + (len - dAcc) / vmax
+	end
+
+	--------------------------------------------------------------------------------
+	-- Setup
+	--------------------------------------------------------------------------------
+
+	local function SetupArrow(proID, ownerID, weaponDefID)
+		local def = arcDefs[weaponDefID]
+		local x0, y0, z0 = GetProjectilePosition(proID)
+		if not x0 then return end
+		local tx, ty, tz, targetUnitID = ProjectileAimPoint(proID)
+		if not tx then
+			-- engine gave no usable target: fall back to the launcher's own target
+			local weapNum = OwnerWeaponNum(ownerID, weaponDefID)
+			if weapNum and ValidUnitID(ownerID) then
+				local tType, _, target = GetUnitWeaponTarget(ownerID, weapNum)
+				if tType == 1 and ValidUnitID(target) then
+					tx, ty, tz = UnitAimPos(target)
+					targetUnitID = target
+				elseif tType == 2 and type(target) == "table" then
+					tx, ty, tz = target[1], target[2], target[3]
+				end
+			end
+		end
+		if not tx then
+			SetProjectileMoveControl(proID, false) -- leave it to the engine
+			return
+		end
+
+		if not def.guided then
+			local dist = sqrt((tx - x0)^2 + (ty - y0)^2 + (tz - z0)^2)
+			-- lead a moving unit target by the expected flight time
+			if LEAD_TARGETS and targetUnitID then
+				local vx, vy, vz = GetUnitVelocity(targetUnitID)
+				if vx then
+					local Dg = sqrt((tx - x0)^2 + (tz - z0)^2)
+					local A = ArcBulge(x0, y0, z0, tx - x0, tz - z0, Dg, ty - y0)
+					local t = FlightFrames(def, ArcLengthEstimate(Dg, ty - y0, A))
+					tx, tz = tx + vx * t, tz + vz * t
+					ty = max(ty + vy * t, GetGroundHeight(tx, tz))
+				end
+			end
+			-- launcher inaccuracy (keeps PPC / stealth accuracy penalties that game_weapons and Mech.lua set)
+			local accuracy = WeaponDefs[weaponDefID].accuracy or 0
+			local weapNum = OwnerWeaponNum(ownerID, weaponDefID)
+			if weapNum and ValidUnitID(ownerID) then
+				accuracy = GetUnitWeaponState(ownerID, weapNum, "accuracy") or accuracy
+			end
+			if accuracy > 0 then
+				local r = accuracy * dist * sqrt(random())
+				local a = random() * 2 * pi
+				tx, tz = tx + r * cos(a), tz + r * sin(a)
+				ty = max(ty, GetGroundHeight(tx, tz))
+			end
+		end
+
+		local dx, dz = tx - x0, tz - z0
+		local D = sqrt(dx * dx + dz * dz)
+		if D < 1 then
+			SetProjectileMoveControl(proID, false)
+			return
+		end
+		local h = ty - y0
+		local A = ArcBulge(x0, y0, z0, dx, dz, D, h)
+		local frames = FlightFrames(def, ArcLengthEstimate(D, h, A))
+		-- keep the engine from timing it out mid-arc (ttl also drives the trail CEG)
+		SetProjectileTimeToLive(proID, math.ceil(frames) + TAIL_FRAMES)
+
+		arcArrows[proID] = {
+			guided = def.guided, def = def,
+			x0 = x0, y0 = y0, z0 = z0,
+			dx = dx, dz = dz, D = D, h = h, A = A,
+			tx = tx, ty = ty, tz = tz, -- aim point the arc was built for
+			ox = 0, oy = 0, oz = 0,    -- homing offset of the current aim point from it
+			u = 0, v = def.v0,
+			px = x0, py = y0, pz = z0,
+			vx = 0, vy = 0, vz = 0,
+			tail = 0,
+		}
+	end
+
+	--------------------------------------------------------------------------------
+	-- Flight
+	--------------------------------------------------------------------------------
+
+	local function ArcPos(a, u)
+		-- homing offset fades in with smoothstep so the dive angle at u = 1 is unchanged
+		local s = u * u * (3 - 2 * u)
+		return a.x0 + a.dx * u + a.ox * s,
+		       a.y0 + a.h * u + 4 * a.A * u * (1 - u) + a.oy * s,
+		       a.z0 + a.dz * u + a.oz * s
+	end
+
+	local function StepArrow(proID, a)
+		if a.u >= 1 then
+			-- past the aim point: carry on in a straight line until something is hit
+			a.tail = a.tail + 1
+			if a.tail > TAIL_FRAMES then
+				SetProjectileCollision(proID)
+				arcArrows[proID] = nil
+				return
+			end
+			local nx, ny, nz = a.px + a.vx, a.py + a.vy, a.pz + a.vz
+			SetProjectilePosition(proID, nx, ny, nz)
+			SetProjectileVelocity(proID, a.vx, a.vy, a.vz)
+			a.px, a.py, a.pz = nx, ny, nz
+			return
+		end
+
+		if a.guided then
+			local cx, cy, cz = ProjectileAimPoint(proID)
+			if cx then
+				a.ox, a.oy, a.oz = cx - a.tx, cy - a.ty, cz - a.tz
+			end
+		end
+
+		local def = a.def
+		a.v = min(def.vmax, a.v + def.acc)
+
+		-- advance u so the missile covers v elmos along the arc this frame
+		local slope = a.h + 4 * a.A * (1 - 2 * a.u)
+		local dLen = sqrt(a.D * a.D + slope * slope)
+		local uMid = min(1, a.u + 0.5 * a.v / dLen)
+		slope = a.h + 4 * a.A * (1 - 2 * uMid)
+		dLen = sqrt(a.D * a.D + slope * slope)
+		local u = a.u + a.v / dLen
+
+		local nx, ny, nz
+		if u >= 1 then
+			nx, ny, nz = ArcPos(a, 1)
+			u = 1
+		else
+			nx, ny, nz = ArcPos(a, u)
+		end
+		local vx, vy, vz = nx - a.px, ny - a.py, nz - a.pz
+		if u >= 1 then
+			-- keep full speed along the final dive direction for the tail
+			local len = sqrt(vx * vx + vy * vy + vz * vz)
+			if len > 0.01 then
+				local k = a.v / len
+				vx, vy, vz = vx * k, vy * k, vz * k
+			end
+		end
+		SetProjectilePosition(proID, nx, ny, nz)
+		-- velocity points along the arc: it orients the model and the engine sweeps
+		-- pos -> pos + velocity for unit / feature hits this frame
+		SetProjectileVelocity(proID, vx, vy, vz)
+		a.u = u
+		a.px, a.py, a.pz = nx, ny, nz
+		a.vx, a.vy, a.vz = vx, vy, vz
+	end
+
+
+	function ArrowArcWatch()
+		for weaponDefID in pairs(arcDefs) do
+			Script.SetWatchProjectile(weaponDefID, true)
+		end
+	end
+
+	-- take it off the engine's flight model now; the arc is built on the next GameFrame,
+	-- once ChangeMissile / Shooter Control have finished retargeting or replacing it
+	function ArrowArcCreated(proID, ownerID, weaponDefID)
+		if not arcDefs[weaponDefID] then return end
+		SetProjectileMoveControl(proID, true)
+		arcPending[proID] = {ownerID, weaponDefID}
+	end
+
+	function ArrowArcDestroyed(proID)
+		arcPending[proID] = nil
+		arcArrows[proID] = nil
+	end
+
+	function ArrowArcFrame()
+		for proID, p in pairs(arcPending) do
+			arcPending[proID] = nil
+			SetupArrow(proID, p[1], p[2])
+		end
+		for proID, a in pairs(arcArrows) do
+			if GetProjectilePosition(proID) then
+				StepArrow(proID, a)
+			else
+				arcArrows[proID] = nil
+			end
+		end
+	end
+end
+
 function gadget:ProjectileCreated(proID, proOwnerID, weaponID)
+	ArrowArcCreated(proID, proOwnerID, weaponID)
 	local wd = WeaponDefs[weaponID]
 	local unitDefID = proOwnerID and GetUnitDefID(proOwnerID)
 	--Spring.Echo("PC", proID, proOwnerID, weaponID, unitDefID, GG.mechCache[unitDefID], GG.turretDefIDs[unitDefID], unitSpecialAmmos[proOwnerID])
@@ -376,6 +702,7 @@ end
 
 
 function gadget:ProjectileDestroyed(proID)
+	ArrowArcDestroyed(proID)
 	tracking[proID] = nil
 	arrows[proID] = nil
 	contTAG[proID] = nil
@@ -551,6 +878,7 @@ function gadget:UnitDestroyed(unitID, unitDefID, teamID)
 end
 
 function gadget:Initialize()
+	ArrowArcWatch()
 	for id, wd in pairs(WeaponDefs) do
 		if wd.name ~= "sight" then Script.SetWatchAllowTarget(id, true) end -- TODO:move to set_target, can it be filtered down?
 		
@@ -582,6 +910,7 @@ function gadget:GameFrame()
 	for proID, info in pairs(arrows) do
 		SetMissileTarget(proID, info)
 	end
+	ArrowArcFrame() -- after SetMissileTarget so homing Arrows steer to this frame's aim point
 end
 
 else

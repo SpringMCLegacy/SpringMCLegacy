@@ -16,7 +16,7 @@ local ArrowIV = Weapon:New{
 	tolerance				= 1000,
 	--wobble					= 6000,
 	dance					= 10,
-	trajectoryHeight		= 0.75,
+	trajectoryHeight		= 1.2, -- launcher pitch ~50 deg to match the Lua arc (game_weapons.lua flies it)
 	tracks					= false,
 	turnRate				= 0,
 	weaponTimer				= 10,
@@ -78,6 +78,7 @@ local A2AArrow = ADArrow:New{
 
 local ArrowIV_Cluster = ArrowIV:New{
 	model					= "Weapons/ArrowIV_Cluster.s3o",
+	trajectoryHeight		= 0.75, -- bomblets keep the old value
 	explosionGenerator    	= "custom:HE_SMALL",
 	damage = {
 		default = 100, -- all the bewm bewm is gone
