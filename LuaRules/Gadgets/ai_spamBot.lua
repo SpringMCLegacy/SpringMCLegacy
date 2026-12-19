@@ -237,9 +237,10 @@ end
 
 local LANCE_SIZE = 4
 local LANCE_TICK = 2 * 30 -- re-evaluate every lance every 2s
-local LANCE_FORM_WAIT = 30 * 30 -- GUESS: launch a partial lance (2+) after 30s at the dropzone
-if VETERAN then LANCE_FORM_WAIT = 40 * 30 end -- GUESS: Veteran waits a bit longer for a full lance (was 90s, far too slow)
-local LANCE_FORM_WAIT_SOLO = 60 * 30 -- GUESS: launch a lone mech after 60s
+-- Aidan 2026-12-19: no standing about at the dropship. Mechs dropped together leave together
+-- after a few seconds; a lone mech joins the nearest short lance (MergeLoneMech).
+local LANCE_FORM_WAIT = 4 * 30 -- was 30s (40s Veteran)
+local LANCE_FORM_WAIT_SOLO = 4 * 30 -- was 60s
 -- Lances get one long Fight order straight to the objective (no stop-and-wait steps).
 local LANCE_REORDER = 30 * 30 -- GUESS: refresh a lance's order every 30s in case someone got stuck
 local LANCE_GATHER_RADIUS = 250 -- GUESS: "close enough" to a regroup point
