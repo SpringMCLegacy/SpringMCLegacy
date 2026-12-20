@@ -36,6 +36,7 @@ local spGetUnitHeading      = Spring.GetUnitHeading
 local spGetUnitBasePosition = Spring.GetUnitBasePosition
 local spGetUnitPiecePosDir  = Spring.GetUnitPiecePosDir
 local spGetGroundHeight     = Spring.GetGroundHeight
+local spGetUnitTransporter  = Spring.GetUnitTransporter
 
 local function clamp(v, lo, hi) if v < lo then return lo elseif v > hi then return hi end return v end
 local function lerp(a, b, t) return a + (b - a) * t end
@@ -372,6 +373,24 @@ local phase = 0
 local crouch, bob, lean, roll, activity = 0, 0, 0, 0, 0
 local lastFrame, lastHeading
 local jump = nil -- {stage, t}
+-- Riding a dropship's ramp/pad: the engine moves an attached unit with the transporter piece and
+-- reports zero velocity, so the walk measures motion relative to the carrier instead.
+local carried = {id = nil, x = 0, y = 0, z = 0, idle = 0}
+
+local function CarriedVelocity(carrier, frames)
+	local x, y, z = spGetUnitBasePosition(unitID)
+	local tx, ty, tz = spGetUnitBasePosition(carrier)
+	if not (x and tx) then return 0, 0, 0 end
+	x, y, z = x - tx, y - ty, z - tz
+	local vx, vy, vz = 0, 0, 0
+	if carried.id == carrier then
+		vx, vy, vz = (x - carried.x) / frames, (y - carried.y) / frames, (z - carried.z) / frames
+		-- an instant piece reset (Move without speed) is a teleport, not a step
+		if vx * vx + vy * vy + vz * vz > (3 * baseSpeed / 30) ^ 2 then vx, vy, vz = 0, 0, 0 end
+	end
+	carried.id, carried.x, carried.y, carried.z = carrier, x, y, z
+	return vx, vy, vz
+end
 
 local function Stomp(leg)
 	if PlaySound and cfg.stompSound then PlaySound(cfg.stompSound) end
@@ -379,7 +398,7 @@ local function Stomp(leg)
 end
 
 local function UpdateTerrain(leg, by)
-	if not cfg.terrain or jump then leg.g = leg.g * 0.7 return end
+	if not cfg.terrain or jump or carried.id then leg.g = leg.g * 0.7 return end -- the ramp is not the ground
 	local x, _, z = spGetUnitPiecePosDir(unitID, leg.foot)
 	if not x then return end
 	local lim = cfg.terrainMax * H
@@ -389,9 +408,18 @@ end
 
 -- returns true while there is still something to animate
 local function StepGait(frames, dt)
-	local vx, _, vz = spGetUnitVelocity(unitID)
-	local fx, _, fz = spGetUnitDirection(unitID)
-	local vf = (vx or 0) * (fx or 0) + (vz or 0) * (fz or 1)  -- forward speed, elmos per frame
+	local carrier = spGetUnitTransporter(unitID)
+	local vx, vy, vz
+	if carrier then
+		vx, vy, vz = CarriedVelocity(carrier, frames)
+	else
+		carried.id = nil
+		vx, vy, vz = spGetUnitVelocity(unitID)
+		vy = 0
+	end
+	local fx, fy, fz = spGetUnitDirection(unitID)
+	-- forward speed, elmos per frame (on a tilted ramp the slope counts too)
+	local vf = (vx or 0) * (fx or 0) + (vy or 0) * (fy or 0) + (vz or 0) * (fz or 1)
 	local ds = vf * frames
 	local speed = abs(vf) * 30
 	local heading = spGetUnitHeading(unitID) or 0
@@ -553,7 +581,12 @@ local function StepGait(frames, dt)
 	pose.roll = roll
 	ApplyPose(frames)
 
+	-- carried with a walk ordered (cargo about to go down the ramp): wait up to 1.5 s for the pad to move
+	if carrier and walkReq then
+		carried.idle = moving and 0 or carried.idle + frames
+	end
 	local busy = moving or turning or turnReq or not settled
+		or (carrier and walkReq and carried.idle < 45)
 		or abs(crouch) > 0.01 * H or abs(lean) > 0.002 or activity > 0.02 or abs(l1.x) + abs(l2.x) > 0.02
 		or abs(l1.g - (l1.gPrev or 0)) + abs(l2.g - (l2.gPrev or 0)) > 0.02 * frames
 	l1.gPrev, l2.gPrev = l1.g, l2.g
@@ -659,6 +692,7 @@ end
 -- Entry points called by Mech.lua (always through StartThread)
 function anim_Walk()
 	walkReq = true
+	carried.idle = 0
 	Loop()
 end
 
