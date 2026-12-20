@@ -126,6 +126,7 @@ local locked = {} -- teamID[unitDefID] = true
 local orderCosts = {} -- orderCosts[unitID] = cost
 local orderTons = {} -- orderTons[unitID] = totalTonnage
 local orderSizes = {} -- orderSizes[unitID] = size
+GG.orderSizes = orderSizes -- for the AI, so it never submits an empty order
 local orderStatus = {} -- orderStatus[unitID] = number, where 0 = Ready for a new order, 1 = order submitted, 2 = dropship in play?
 GG.orderStatus = orderStatus
 -- Dropzones
