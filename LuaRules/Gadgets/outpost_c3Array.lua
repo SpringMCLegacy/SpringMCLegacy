@@ -67,30 +67,61 @@ function TonnageSort(a, b)
 	return a.tonnage > b.tonnage
 end
 
-local function AddToLance(unitID, teamID, lance, tonnage)
+-- 2026-12: each lance keeps its mechs in slot order (lanceSlots.order, no gaps),
+-- so the Unit Deck shows them left to right, top to bottom, and the player can
+-- reorder them or move them to another lance (RecvLuaMsg below).
+-- LANCE_SLOT unit rules param = position in the lance (1-4).
+local function SyncOrder(teamID, lance)
+	local order = teamSlots[teamID][lance].order
+	for pos, unitID in ipairs(order) do
+		Spring.SetUnitRulesParam(unitID, "LANCE_SLOT", pos)
+	end
+	SendToUnsynced("LANCE_ORDER", teamID, lance, order[1], order[2], order[3], order[4])
+end
+
+local function AddToLance(unitID, teamID, lance, tonnage, pos)
 	unitLances[unitID] = lance
 	local lanceSlots = teamSlots[teamID][lance]
 	lanceSlots.units[unitID] = tonnage
+	local order = lanceSlots.order
+	if pos and pos >= 1 and pos <= #order then
+		table.insert(order, pos, unitID)
+	else
+		order[#order + 1] = unitID
+	end
 	lanceSlots.used = lanceSlots.used + 1
 	lanceSlots.available = lanceSlots.available - 1
 	--Spring.Echo("AddToLance. Team:", teamID, "lance:", lance, "available:", lanceSlots.available, "used:", lanceSlots.used , UnitDefs[Spring.GetUnitDefID(unitID)].name, unitID)
 	-- Send info through to Unsynced
 	SendToUnsynced("LANCE", teamID, unitID, lance, false)
 	Spring.SetUnitRulesParam(unitID, "LANCE", lance)
+	SyncOrder(teamID, lance)
 end
 
 local function RemoveFromLance(unitID, teamID, lance)
 	unitLances[unitID] = nil
 	local lanceSlots = teamSlots[teamID][lance]
 	lanceSlots.units[unitID] = nil
+	local order = lanceSlots.order
+	local oldPos
+	for pos = #order, 1, -1 do
+		if order[pos] == unitID then
+			table.remove(order, pos)
+			oldPos = pos
+		end
+	end
 	lanceSlots.used = lanceSlots.used - 1 
 	lanceSlots.available = lanceSlots.available + 1
 	--Spring.Echo("RemoveToLance. Team:", teamID, "lance:", lance, "available:", lanceSlots.available, "used:", lanceSlots.used , UnitDefs[Spring.GetUnitDefID(unitID)].name, unitID)
 	-- Send info through to Unsynced
 	SendToUnsynced("LANCE", teamID, unitID, lance, true)
 	Spring.SetUnitRulesParam(unitID, "LANCE", "")
+	Spring.SetUnitRulesParam(unitID, "LANCE_SLOT", "")
+	SyncOrder(teamID, lance)
+	return oldPos
 end
 
+--[[ 2026-12: old ShuffleDown, replaced below
 -- when a mech dies SD(teamID, thatMech'sLance), when C3 dies call SD(teamID, lanceBelowC3)
 local function ShuffleDown(teamID, lanceNumWithSlot)
 	-- iterate through existing link lost mechs to see if they will fit into this lance
@@ -124,6 +155,81 @@ local function ShuffleDown(teamID, lanceNumWithSlot)
 		end
 	end
 end
+--]]
+
+-- 2026-12 (Aidan): when a lance is disabled, or a slot frees up in an active
+-- lance, link-lost mechs move into active lances that have room. Each disabled
+-- lance hands its mechs over first come first served (slot 1 first), trying the
+-- nearest lower lance first (Charlie -> Bravo, then Alpha). Mechs that don't
+-- fit stay in the disabled lance with their link lost.
+-- (Replaces the old version, which sorted a keyed table (no effect) and could
+-- move the same mech twice when more than one lance was checked.)
+local function ShuffleDown(teamID)
+	local slots = teamSlots[teamID]
+	for source = 1, 3 do
+		local sourceSlots = slots[source]
+		if not sourceSlots.active then
+			local targets = {}
+			for lance = source - 1, 1, -1 do targets[#targets + 1] = lance end
+			for lance = source + 1, 3 do targets[#targets + 1] = lance end
+			for _, target in ipairs(targets) do
+				local targetSlots = slots[target]
+				while targetSlots.active and targetSlots.available >= 1 and sourceSlots.order[1] do
+					local unitID = sourceSlots.order[1]
+					local tonnage = sourceSlots.units[unitID]
+					--Spring.Echo("ShuffleDown team:", teamID, "from lance", source, "to lance", target, unitID)
+					ToggleLink(unitID, teamID, false) -- moving into an active lance, activate the link
+					RemoveFromLance(unitID, teamID, source)
+					AddToLance(unitID, teamID, target, tonnage)
+				end
+			end
+		end
+	end
+end
+
+-- 2026-12: the player dragged a mech in the Unit Deck. Message from LuaUI:
+-- "mcl_lance_move:<unitID>:<lance>:<pos>". Same lance = reorder. Another lance
+-- = move it there (into slot pos, or swap with the mech in slot pos if that
+-- lance is full). Both lances must be active (disabled lances can't be touched).
+local LANCE_MSG = "mcl_lance_move:"
+local function MoveInLance(teamID, unitID, lance, pos)
+	local from = unitLances[unitID]
+	local slots = teamSlots[teamID]
+	if not from or not slots or not slots[lance] or not slots[from] then return end
+	if not (slots[from].active and slots[lance].active) then return end
+	local tonnage = slots[from].units[unitID]
+	if from == lance then
+		local order = slots[lance].order
+		for i = #order, 1, -1 do
+			if order[i] == unitID then table.remove(order, i) end
+		end
+		pos = math.max(1, math.min(pos, #order + 1))
+		table.insert(order, pos, unitID)
+		SyncOrder(teamID, lance)
+	elseif slots[lance].available >= 1 then
+		RemoveFromLance(unitID, teamID, from)
+		AddToLance(unitID, teamID, lance, tonnage, pos)
+	else -- full: swap places with the mech in that slot
+		local otherID = slots[lance].order[pos]
+		if not otherID then return end
+		local otherTonnage = slots[lance].units[otherID]
+		local oldPos = RemoveFromLance(unitID, teamID, from)
+		RemoveFromLance(otherID, teamID, lance)
+		AddToLance(unitID, teamID, lance, tonnage, pos)
+		AddToLance(otherID, teamID, from, otherTonnage, oldPos)
+	end
+	TeamSlotsRemaining(teamID)
+end
+
+function gadget:RecvLuaMsg(msg, playerID)
+	if msg:sub(1, #LANCE_MSG) ~= LANCE_MSG then return end
+	local unitID, lance, pos = msg:match("^mcl_lance_move:(%d+):(%d+):(%d+)$")
+	unitID, lance, pos = tonumber(unitID), tonumber(lance), tonumber(pos)
+	local _, _, spectator, teamID = Spring.GetPlayerInfo(playerID, false)
+	if not unitID or spectator or Spring.GetUnitTeam(unitID) ~= teamID then return true end
+	MoveInLance(teamID, unitID, lance, pos)
+	return true
+end
 
 local function AssignLance(unitID, unitDefID, teamID, slotChange, lance)
 	if slotChange > 0 then -- adding a unit to lance
@@ -132,7 +238,7 @@ local function AssignLance(unitID, unitDefID, teamID, slotChange, lance)
 		RemoveFromLance(unitID, teamID, lance)
 		-- Check if this has made a gap to shuffle into
 		--Spring.Echo("AssignLance (mech died) Shuffle team:", teamID, "lanceNumWithSlot", lance)
-		ShuffleDown(teamID, lance)
+		ShuffleDown(teamID)
 	end
 end
 
@@ -169,10 +275,10 @@ function LanceControl(teamID, unitID, add)
 			local lanceSlots = teamSlots[teamID][lostLance]
 			lanceSlots.active = false
 			-- first check if we can shuffle any down
-			for i = (lostLance - 1), 1, -1 do
+			--for i = (lostLance - 1), 1, -1 do
 				--Spring.Echo("LanceControl (C3 died) Shuffle team:", teamID, "lanceToCheck", i)
-				ShuffleDown(teamID, i)
-			end
+				ShuffleDown(teamID)
+			--end
 			-- stop any mechs remaining in this lance and make them unselectable
 			--Spring.GiveOrderToUnitMap(lanceSlots.units, CMD.STOP, EMPTY_TABLE, EMPTY_TABLE)
 			for unitID, tonnage in pairs(lanceSlots.units) do
@@ -262,6 +368,7 @@ function gadget:Initialize()
 			teamSlots[teamID][i].used = 0
 			teamSlots[teamID][i].available = 4
 			teamSlots[teamID][i].units = {}
+			teamSlots[teamID][i].order = {} -- unitIDs in slot order, no gaps
 		end
 		Spring.SetTeamRulesParam(teamID, "LANCES", 1) 
 	end
@@ -294,6 +401,12 @@ function AddUnitToLance(eventID, teamID, unitID, lance, clean)
 	end
 end
 
+function SetLanceOrder(eventID, teamID, lance, ...)
+	if teamID == Spring.GetMyTeamID() and Script.LuaUI("SetLanceOrder") then
+		Script.LuaUI.SetLanceOrder(lance, ...)
+	end
+end
+
 function SetMaxLance(eventID, teamID, maxLance)
 	if teamID == Spring.GetMyTeamID() then
 		Script.LuaUI.SetMaxLance(maxLance)
@@ -311,6 +424,7 @@ end
 function gadget:Initialize()
 	gadgetHandler:AddSyncAction("LANCE", AddUnitToLance)
 	gadgetHandler:AddSyncAction("MAX_LANCE", SetMaxLance)
+	gadgetHandler:AddSyncAction("LANCE_ORDER", SetLanceOrder)
 	gadgetHandler:AddSyncAction("SUPPORT_LANCE", SetSupportLance)
 	gadgetHandler:AddSyncAction("TOGGLE_SELECT", ToggleSelectionByTeam)
 end

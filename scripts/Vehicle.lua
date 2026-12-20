@@ -59,10 +59,22 @@ local turretOnTurretSides = info.turretOnTurretSides
 
 local weaponProgenitors = info.weaponProgenitors
 local limbHPs = {}
-local wheelsRemaining = {}
 local steerWheels = {[1] = true, [info.numWheels/2+1] = true}
-wheelsRemaining["l"] = info.numWheels / 2
-wheelsRemaining["r"] = info.numWheels / 2
+-- Mobility damage: every destroyed wheel (wheeled units) or track (tracked units) lowers top speed
+-- and adds a hull wobble. Speed never reaches 0: half the parts lost = 60%, all lost = 25%,
+-- linear in between, so any wheel count scales the same way.
+local MOBILITY_HALF_MULT = 0.6
+local MOBILITY_MIN_MULT = 0.25
+local mobilityPerSide = 0 -- wheels or tracks per side
+if not (hover or vtol or aero) then
+	mobilityPerSide = wheeled and (info.numWheels / 2) or 1
+end
+local mobilityLost = {l = 0, r = 0}
+local mobilityMult = 1 -- from wheel/track damage
+local taskSpeedMult = 1 -- from scripted tasks (salvage load etc.)
+local speedHeld = false -- true while a script holds the unit with MoveCtrl (deploy, transport)
+local bodyLean = 0 -- resting roll of the hull towards the more damaged side
+local mobilityWobbling = false
 for limb,limbHP in pairs(info.limbHPs) do -- copy table from defaults
 	limbHPs[limb] = limbHP
 	SetUnitRulesParam(unitID, "limb_hp_" .. limb, 100)
@@ -334,32 +346,100 @@ function FallOver(dir, angle)
 	Turn(body, z_axis, dir * math.rad(angle))
 end
 
-local function CheckWheels(side)
-	wheelsRemaining[side] = wheelsRemaining[side] - 1
-	if wheelsRemaining[side] == 0 then
-		StartThread(FallOver, side, 30)
+-- applies the combined damage and task speed multipliers
+function ApplySpeed()
+	if speedHeld then return end
+	GG.SpeedChange(unitID, unitDefID, taskSpeedMult * mobilityMult)
+end
+
+local WOBBLE_YAW_MAX = math.rad(5) -- hull swing either side, all parts lost
+local WOBBLE_ROLL_MAX = math.rad(3)
+local WOBBLE_PITCH_MAX = math.rad(1.5)
+local LEAN_MAX = math.rad(4) -- resting lean with one whole side gone
+local function MobilityFraction()
+	if mobilityPerSide <= 0 then return 0 end
+	return (mobilityLost.l + mobilityLost.r) / (mobilityPerSide * 2)
+end
+
+local function MobilityWobble()
+	local sign = 1
+	while true do
+		local frac = MobilityFraction()
+		if frac > 0 and moving then
+			-- swings get wider and quicker the more wheels/tracks are gone
+			local halfPeriod = 0.9 - 0.45 * frac -- seconds per swing
+			local yaw = WOBBLE_YAW_MAX * frac * sign * (0.6 + 0.4 * math.random())
+			local roll = bodyLean + WOBBLE_ROLL_MAX * frac * sign * (0.5 + 0.5 * math.random())
+			local pitch = WOBBLE_PITCH_MAX * frac * (math.random() * 2 - 1)
+			Turn(body, y_axis, yaw, 2 * WOBBLE_YAW_MAX * frac / halfPeriod)
+			Turn(body, z_axis, roll, (2 * WOBBLE_ROLL_MAX * frac + LEAN_MAX) / halfPeriod)
+			Turn(body, x_axis, pitch, 2 * WOBBLE_PITCH_MAX * frac / halfPeriod)
+			Sleep(math.floor(halfPeriod * 1000))
+			sign = -sign
+		else
+			-- parked (or fully repaired): settle onto the resting lean
+			Turn(body, y_axis, 0, WOBBLE_YAW_MAX)
+			Turn(body, z_axis, bodyLean, LEAN_MAX)
+			Turn(body, x_axis, 0, WOBBLE_PITCH_MAX)
+			Sleep(250)
+			if frac <= 0 and bodyLean == 0 then
+				mobilityWobbling = false
+				return
+			end
+		end
 	end
 end
 
+-- delta: +1 part destroyed, -1 part repaired
+local function MobilityChanged(side, delta)
+	if mobilityPerSide <= 0 then return end
+	mobilityLost[side] = math.max(0, math.min(mobilityPerSide, mobilityLost[side] + delta))
+	local frac = MobilityFraction()
+	if frac <= 0.5 then
+		mobilityMult = 1 - (1 - MOBILITY_HALF_MULT) * frac / 0.5
+	else
+		mobilityMult = MOBILITY_HALF_MULT - (MOBILITY_HALF_MULT - MOBILITY_MIN_MULT) * (frac - 0.5) / 0.5
+	end
+	bodyLean = LEAN_MAX * (mobilityLost.r - mobilityLost.l) / mobilityPerSide
+	SetUnitRulesParam(unitID, "mobility_mult", mobilityMult)
+	--Spring.Echo(unitDef.name, "mobility lost", mobilityLost.l, mobilityLost.r, "speed mult", mobilityMult)
+	ApplySpeed()
+	if not mobilityWobbling and (frac > 0 or bodyLean ~= 0) then
+		mobilityWobbling = true
+		StartThread(MobilityWobble)
+	end
+end
+
+local trackWheelLost = {} -- side => wheel number hidden along with that track
 function hideLimbPieces(limb, hide)
 	local limbWeapons = EMPTY -- can safely use EMPTY here as will be replaced, not modified
 	local rootPiece = piece(limb)
 	if limb == "turret" then
 		limbWeapons = mainTurretIDs
 		Spring.SetUnitMidAndAimPos(unitID, 0, 0, 0, 0, -1, 0, true)
-	elseif limb:find("wheel") then -- slow?
+	elseif limb:find("wheel") then
 		local wheelNum = limb:sub(6,-1)
 		local side = "r"
 		if tonumber(wheelNum) > (info.numWheels/2) then -- left
 			side = "l"
 		end
-		CheckWheels(side)
+		if wheeled then
+			MobilityChanged(side, hide and 1 or -1)
+		end
 	elseif limb:find("track") then
 		local side = limb:sub(6,-1)
-		StartThread(FallOver, side, 2.5)
+		if not wheeled then
+			MobilityChanged(side, hide and 1 or -1)
+		end
 		RecursiveHide(rootPiece, hide) -- hide track first
-		local wheelNum = math.random(info.numWheels/2 + ((side == "l" and info.numWheels/2) or 0))
-		rootPiece = wheels[wheelNum]
+		-- also blow off one road wheel on that side, and bring the same one back on repair
+		if hide or not trackWheelLost[side] then
+			local half = info.numWheels / 2
+			trackWheelLost[side] = half >= 1 and math.random(1, half) + ((side == "l" and half) or 0) or nil
+		end
+		rootPiece = trackWheelLost[side] and wheels[trackWheelLost[side]]
+		if not hide then trackWheelLost[side] = nil end
+		if not rootPiece then return end
 	else  -- assume limb is a wing or rotor
 		if hide then
 			SetUnitValue(COB.CRASHING, 1)
@@ -617,7 +697,8 @@ if unitDef.name == "brv" then
 		WaitForTurn(rFinger[4], x_axis)]]
 		GG.FeatureAttach(unitID, piece("bed"), featureID)
 		-- allow to drive off with speed based on weight
-		GG.SpeedChange(unitID, unitDefID, (12000 - fMass)/10000)
+		taskSpeedMult = (12000 - fMass)/10000
+		ApplySpeed()
 		for i = 3, 4 do
 			Move(lArm[i], z_axis, 0, STRETCH_SPEED * slowDown)
 			Move(rArm[i], z_axis, 0, STRETCH_SPEED * slowDown)
@@ -625,12 +706,14 @@ if unitDef.name == "brv" then
 	end
 	
 	function UnloadFeature(featureID)
-		GG.SpeedChange(unitID, unitDefID, 1)
+		taskSpeedMult = 1
+		ApplySpeed()
 		StartThread(SetupArms, true)
 	end
 	
 	function RecoverFeature(featureID)
-		GG.SpeedChange(unitID, unitDefID, 0.0001)
+		taskSpeedMult = 0.0001
+		ApplySpeed()
 		StartThread(GrabIt, featureID)
 	end
 end
@@ -876,7 +959,7 @@ function script.RockUnit(x,z)
 		WaitForTurn(base, z_axis)
 		WaitForTurn(base, x_axis)
 
-		Turn(base, z_axis, 0, RESTORE_SPEED)
+		Turn(base, z_axis, bodyLean, RESTORE_SPEED)
 		Turn(base, x_axis, 0, RESTORE_SPEED)
 	end
 end
@@ -1045,6 +1128,7 @@ if unitDef.customParams.support then -- TODO: mech/outpost style includes?
 	function Deploy()
 		GG.SpeedChange(unitID, unitDefID, 0)
 		Spring.MoveCtrl.Enable(unitID)
+		speedHeld = true
 		StartThread(DeployAnim)
 	end
 	
@@ -1082,7 +1166,8 @@ if unitDef.customParams.support then -- TODO: mech/outpost style includes?
 			end
 		end
 		Spring.MoveCtrl.Disable(unitID)
-		GG.SpeedChange(unitID, unitDefID, 1)
+		speedHeld = false
+		ApplySpeed()
 	end
 	
 	local REPAIR_RATE = 0.05
@@ -1158,6 +1243,7 @@ if unitDef.customParams.support then -- TODO: mech/outpost style includes?
 		-- stop movement again here in case of CMD_LOAD_ONTO being used
 		GG.SpeedChange(unitID, unitDefID, 0)
 		Spring.MoveCtrl.Enable(unitID)
+		speedHeld = true
 		passengerDefID = Spring.GetUnitDefID(passengerID)
 		passengerInfo = GG.lusHelper[passengerDefID]
 		passengerEnv = Spring.UnitScript.GetScriptEnv(passengerID)

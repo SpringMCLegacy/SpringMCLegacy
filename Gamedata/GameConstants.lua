@@ -42,7 +42,7 @@ return {
 	partsList = {
 		mech	= {"torso", "arm_left", "arm_right", "leg_left", "leg_right"},
 		apc		= {"turret", "base"},
-		vehicle	= {"turret", "base"},
+		vehicle	= {"turret", "base", "track_left", "track_right"},
 		aero	= {"body", "left_wing", "right_wing"},
 		vtol	= {"body", "rotor"},
 	},
