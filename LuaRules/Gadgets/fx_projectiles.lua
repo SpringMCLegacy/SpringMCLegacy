@@ -2,8 +2,8 @@
 --------------------------------------------------------------------------------
 function gadget:GetInfo()
 	return {
-		name = "Projectile Lups",
-		desc = "Attaches Lups FX to projectiles",
+		name = "Projectile FX",
+		desc = "Attaches GL4 FX (trails, heat haze) to projectiles with customparams.projectilelups",
 		author = "KingRaptor (L.J. Lim)",
 		date = "2013-06-28",
 		license = "GNU GPL, v2 or later",
@@ -13,7 +13,7 @@ function gadget:GetInfo()
 end
 --------------------------------------------------------------------------------
 --------------------------------------------------------------------------------
-local fxs = include("LuaRules/Configs/lups_projectile_fxs.lua")
+local fxs = include("LuaRules/Configs/fx_projectile_fxs.lua")
 local weaponsWithFX = {}
 
 for id, wd in pairs(WeaponDefs) do
@@ -23,7 +23,7 @@ for id, wd in pairs(WeaponDefs) do
 		if func then
 			effects = func()
 		elseif err then
-			Spring.Log(gadget:GetInfo().name, LOG.WARNING, "malformed projectile Lups definition for weapon " .. wd.name .. "\n" .. err  )
+			Spring.Log(gadget:GetInfo().name, LOG.WARNING, "malformed projectile FX definition for weapon " .. wd.name .. "\n" .. err  )
 		end
 		if effects then
 			local fxList = {}
@@ -48,13 +48,13 @@ function gadget:ProjectileCreated(proID, proOwnerID, weaponID)
 	--Spring.Echo("PC", proID, proOwnerID, weaponID)
 	if weaponsWithFX[weaponID] then
 		projectiles[proID] = true
-		SendToUnsynced("lupsProjectiles_AddProjectile", proID, proOwnerID, weaponID)
+		SendToUnsynced("fxProjectiles_AddProjectile", proID, proOwnerID, weaponID)
 	end
 end	
 
 function gadget:ProjectileDestroyed(proID)
 	if projectiles[proID] then
-		SendToUnsynced("lupsProjectiles_RemoveProjectile", proID)
+		SendToUnsynced("fxProjectiles_RemoveProjectile", proID)
 		projectiles[proID] = nil
 	end
 end
@@ -78,14 +78,11 @@ else
 -- unsynced
 --------------------------------------------------------------------------------
 
-local Lups
-local LupsAddParticles 
 local SYNCED = SYNCED
 
 local projectiles = {}
 
 local function AddProjectile(_, proID, proOwnerID, weaponID)
-  if (not Lups) then Lups = GG['Lups']; LupsAddParticles = Lups.AddParticles end
   projectiles[proID] = {}
   local def = weaponsWithFX[weaponID]
   for i=1,#def do
@@ -93,13 +90,20 @@ local function AddProjectile(_, proID, proOwnerID, weaponID)
     local fx = def[i]
     local options = {}
 	table.copy(fx.options, options)
-    --options.unit = proOwnerID
-    options.projectile = proID
-    options.weapon = weaponID
-    --options.worldspace = true
-    local fxID = LupsAddParticles(fx.class, options)
-    if fxID ~= -1 then
-      fxTable[#fxTable+1] = fxID
+    -- heat haze (flamers) draws through the GL4 distortion renderer when it runs
+    local Distortion = GG.FXDistortion
+    -- trails (missiles, PPCs, AMS) draw through the GL4 ribbon renderer when it runs
+    local Ribbons = GG.FXRibbons
+    if Distortion and fx.class == "JitterParticles2" then
+      local handle = Distortion.AddProjectileParticles(proID, options)
+      if handle then
+        fxTable[#fxTable+1] = {gl4 = handle}
+      end
+    elseif Ribbons and (fx.class == "ribbon" or fx.class == "Ribbon") then
+      local key = Ribbons.AddProjectile(proID, options)
+      if key then
+        fxTable[#fxTable+1] = {ribbon = key}
+      end
     end
   end
 end
@@ -108,12 +112,8 @@ local function RemoveProjectile(_, proID)
   if projectiles[proID] then
     for i=1,#projectiles[proID] do
       local fxID = projectiles[proID][i]
-      local fx = Lups.GetParticles(fxID)
-      if fx and fx.persistAfterDeath then
-        fx.isvalid = nil
-      else
-        Lups.RemoveParticles(fxID)
-      end
+      if fxID.gl4 and GG.FXDistortion then GG.FXDistortion.Remove(fxID.gl4) end
+      if fxID.ribbon and GG.FXRibbons then GG.FXRibbons.Remove(fxID.ribbon) end
     end
     projectiles[proID] = nil
   end
@@ -122,14 +122,14 @@ end
 
 
 function gadget:Initialize()
-  gadgetHandler:AddSyncAction("lupsProjectiles_AddProjectile", AddProjectile)
-  gadgetHandler:AddSyncAction("lupsProjectiles_RemoveProjectile", RemoveProjectile)
+  gadgetHandler:AddSyncAction("fxProjectiles_AddProjectile", AddProjectile)
+  gadgetHandler:AddSyncAction("fxProjectiles_RemoveProjectile", RemoveProjectile)
 end
 
 
 function gadget:Shutdown()
-  gadgetHandler:RemoveSyncAction("lupsProjectiles_AddProjectile")
-  gadgetHandler:RemoveSyncAction("lupsProjectiles_RemoveProjectile")
+  gadgetHandler:RemoveSyncAction("fxProjectiles_AddProjectile")
+  gadgetHandler:RemoveSyncAction("fxProjectiles_RemoveProjectile")
 end
 --------------------------------------------------------------------------------
 --------------------------------------------------------------------------------

@@ -84,6 +84,49 @@ local effects = {
 			--repeatEffect   = true, --can be a number,too
 		},
 	},
+	-- aerofighter engines (unit FX from LuaRules/Configs/fx_unit_fxs.lua); onActive: only while the unit is active
+	aero_exhaust_big = {
+		class = "AirJet",
+		options = {
+			color = {1, 0.5, 0.0, 0.75},
+			width = 2,
+			length = 35,
+			distortion = 0.002, -- heat shimmer (LUPS AirJet default 0.02, too strong)
+			onActive = true,
+		},
+	},
+	aero_exhaust_small = {
+		class = "AirJet",
+		options = {
+			color = {1, 0.5, 0.0, 0.75},
+			width = 1,
+			length = 15,
+			distortion = 0.002, -- heat shimmer (LUPS AirJet default 0.02, too strong)
+			onActive = true,
+		},
+	},
+	-- ECM bubble around units with customParams.ecm (fx_unit_fxs.lua sets the size).
+	-- Drawn by fx_shields_gl4.lua: red rim (colormap1) fading to clear in the middle,
+	-- plus a faint warp (jitter = LUPS ShieldJitter strength). Only while the unit is active.
+	ecm_bubble = {
+		class = "ShieldSphere",
+		options = {
+			size = 500,
+			margin = 1,
+			colormap1 = {{0.9, 0.2, 0.2, 0.15}},
+			jitter = 0.002,
+			onActive = true,
+		},
+	},
+	-- trail behind a unit piece (aero wingtips, dropship fins); fx_unit_fxs.lua sets
+	-- width and size per piece. Drawn by the GL4 ribbon renderer (fx_ribbons_gl4.lua).
+	unit_ribbon = {
+		class = "Ribbon",
+		options = {
+			width = 1,
+			size = 8,
+		},
+	},
 	dropship_vertical_exhaust = {
 		class = "AirJet",
 		options = {
@@ -117,8 +160,8 @@ local effects = {
 			force          = {0,-0.1,0}, --// global effect force
 			forceExp       = 1,
 
-			speed          = 15,
-			speedSpread    = 10,
+			speed          = 5, -- LUPS: 15
+			speedSpread    = 5, -- LUPS: 10
 			speedExp       = 3.2, --// >1 : first decrease slow, then fast;  <1 : decrease fast, then slow
 
 			size           = 20,
@@ -126,10 +169,10 @@ local effects = {
 			sizeGrowth     = 10,
 			sizeExp        = 1, --// >1 : first decrease slow, then fast;  <1 : decrease fast, then slow;  <0 : invert x-axis (start large become smaller)
 
-			strength       = 0.4, --// distortion strength
+			strength       = 0.25, --// distortion strength -- LUPS: 0.4
 			scale          = 2, --// scales the distortion texture
 			animSpeed      = 0.1, --// speed of the distortion
-			heat           = -5, --// brighten distorted regions by "length(distortionVec)*heat"
+			heat           = 0, --// brighten distorted regions by "length(distortionVec)*heat" -- LUPS: -5
 		},
 	},
 	dropship_horizontal_jitter_strong = {
@@ -152,8 +195,8 @@ local effects = {
 			force          = {0,0,0}, --// global effect force
 			forceExp       = 1,
 
-			speed          = 5,
-			speedSpread    = 15,
+			speed          = 2, -- LUPS: 5
+			speedSpread    = 4, -- LUPS: 15
 			speedExp       = 1.4, --// >1 : first decrease slow, then fast;  <1 : decrease fast, then slow
 
 			size           = 60,
@@ -161,10 +204,10 @@ local effects = {
 			sizeGrowth     = -1,
 			sizeExp        = 1, --// >1 : first decrease slow, then fast;  <1 : decrease fast, then slow;  <0 : invert x-axis (start large become smaller)
 
-			strength       = 0.50, --// distortion strength
+			strength       = 0.35, --// distortion strength -- LUPS: 0.50
 			scale          = 2.8, --// scales the distortion texture
-			animSpeed      = 0.03, --// speed of the distortion
-			heat           = 10, --// brighten distorted regions by "length(distortionVec)*heat"
+			animSpeed      = 0.1, --// speed of the distortion -- LUPS: 0.03
+			heat           = 0.1, --// brighten distorted regions by "length(distortionVec)*heat" -- LUPS: 10
 
 			repeatEffect   = 5,
 		},
@@ -198,10 +241,10 @@ local effects = {
 			sizeGrowth     = -1,
 			sizeExp        = 1, --// >1 : first decrease slow, then fast;  <1 : decrease fast, then slow;  <0 : invert x-axis (start large become smaller)
 
-			strength       = 0.20, --// distortion strength
+			strength       = 0.15, --// distortion strength -- LUPS: 0.20
 			scale          = 2.8, --// scales the distortion texture
-			animSpeed      = 0.03, --// speed of the distortion
-			heat           = 10, --// brighten distorted regions by "length(distortionVec)*heat"
+			animSpeed      = 0.1, --// speed of the distortion -- LUPS: 0.03
+			heat           = 0.05, --// brighten distorted regions by "length(distortionVec)*heat" -- LUPS: 10
 
 			repeatEffect   = true, --can be a number,too
 		},

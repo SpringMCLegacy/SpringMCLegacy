@@ -369,7 +369,7 @@ local function resizeInstanceVBOTable(iT)
 			if iT.featureIDs then isValidID = Spring.ValidFeatureID(objectID)
 			else isValidID = Spring.ValidUnitID(objectID) end
 			if isValidID then
-				local offset = new_usedElements * iTStep
+				local offset = (i - 1) * iTStep -- MCL fix: read the old slot (was new_usedElements, wrong once an invalid ID is skipped)
 				for j = 1, iTStep do
 					new_instanceData_count = new_instanceData_count + 1
 					new_instanceData[new_instanceData_count] = iT.instanceData[j + offset]

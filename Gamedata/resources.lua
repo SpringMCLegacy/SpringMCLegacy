@@ -21,6 +21,7 @@ local	resources = {
 				muzzleside			= 'muzzleside.tga',
 				muzzlefront			= 'muzzlefront.tga',
 				largebeam			= 'largelaserfalloff.tga',
+				lupsflames			= 'cgtextures/Flames0028_2_S.jpg', -- effects/LupsParticles.lua (dropship hull heat)
 			},
 		}
 	}

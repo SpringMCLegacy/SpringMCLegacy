@@ -33,7 +33,7 @@
 		<div id="hover"></div>
 		<img class="badge" data-for="f : factions" data-attr-src="f.src"
 			data-style-left="f.left + '%'" data-style-top="f.top + '%'"
-			data-style-width="f.size + '%'" data-style-height="f.size + '%'"/>
+			data-style-width="f.size + '%'" data-style-height="f.size + '%'"></img>
 		<img class="ring" src="skin/faction/selected.png" data-if="sel_show"
 			data-style-left="sel_left + '%'" data-style-top="sel_top + '%'"
 			data-style-width="sel_size + '%'" data-style-height="sel_size + '%'"/>

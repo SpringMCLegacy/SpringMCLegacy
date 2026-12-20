@@ -249,12 +249,12 @@
 					<div class="marker-slot"></div><div class="marker-slot"></div><div class="marker-slot"></div><div class="marker-slot"></div><div class="marker-slot"></div><div class="marker-slot"></div><div class="marker-slot"></div><div class="marker-slot"></div><div class="marker-slot"></div><div class="marker-slot"></div>
 				</div>
 				<div id="marker-icons">
-					<img class="marker" data-for="m : markers" data-if="m.show" data-attr-src="m.src"/>
+					<img class="marker" data-for="m : markers" data-if="m.show" data-attr-src="m.src"></img>
 				</div>
 			</div>
 
 			<div id="doll" class="sub mcl-window">
-				<img class="part" data-for="p : parts" data-if="p.show" data-attr-src="p.src" data-style-image-color="p.color"/>
+				<img class="part" data-for="p : parts" data-if="p.show" data-attr-src="p.src" data-style-image-color="p.color"></img>
 				<div id="heat-screen" data-style-image-color="screen_color">
 					<img id="warning" src="skin/infocard/warning_bar.png" data-style-image-color="warning_color"/>
 					<div id="danger" data-style-color="danger_color">{{danger_text}}</div>

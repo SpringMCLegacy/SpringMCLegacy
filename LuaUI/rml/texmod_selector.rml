@@ -72,7 +72,7 @@
 			<img class="preview" data-for="e : entries" data-if="e.show_img"
 				data-attr-src="e.src" data-class-hovered="e.hovered"
 				data-style-left="e.img_x + 'px'" data-style-top="e.img_y + 'px'"
-				data-style-width="e.img_size + 'px'" data-style-height="e.img_size + 'px'"/>
+				data-style-width="e.img_size + 'px'" data-style-height="e.img_size + 'px'"></img>
 			<div class="label" data-for="e : entries" data-if="e.show"
 				data-style-left="e.text_x + 'px'" data-style-top="e.text_y + 'px'"
 				data-style-font-size="e.font + 'px'">{{e.label}}</div>

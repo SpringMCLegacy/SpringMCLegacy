@@ -355,7 +355,8 @@ function widget:Initialize()
 			select_unit = function(event, index)
 				local unitID = unitIdCache[(tonumber(index) or 0) + 1]
 				if not unitID or MCLUI.IsMoveMode() or DragRecent() or not LanceAvailable(currentLance) then return end
-				local transport = Spring.GetUnitTransporter(WG.currentUnitId)
+				-- a mech riding in a dropship is selected through its transport
+				local transport = Spring.GetUnitTransporter(unitID)
 				WG.currentUnitId = unitID
 				spSendCommands("selectunits clear +" .. (transport or WG.currentUnitId))
 			end,
