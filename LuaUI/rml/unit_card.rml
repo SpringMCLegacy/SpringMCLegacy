@@ -1,0 +1,318 @@
+<rml>
+<head>
+	<title>MC:L Unit Card</title>
+	<link type="text/rcss" href="mcl.rcss"/>
+	<style>
+		@spritesheet mcl-infocard-screen {
+			src: skin/infocard_screen.png;
+			mcl-screen-outer: 0px 0px 128px 128px;
+			mcl-screen-inner: 62px 62px 4px 4px;
+		}
+
+		/* Same place and proportions as the Chili card: right edge, 40% down,
+		   15% x 35% of the screen. Ctrl+drag moves it; the spot is saved. */
+		#card {
+			position: absolute;
+			right: 0;
+			top: 40%;
+			width: 15%;
+			height: 35%;
+			image-color: #666666ff;
+			font-family: "Battletech Oldstyle"; /* same face as the ticket/timer/resource HUD */
+			font-weight: normal;
+			pointer-events: auto;
+			/* every inner size is in em of this, so the widget scales the whole
+			   card by setting width, height and font-size (Ctrl + corner grips) */
+			font-size: 10dp;
+			/* 24dp taller than before (padding adds to the 35% height and the frame
+			   covers it): room for the status marker strip under the name */
+			padding-bottom: 2.4em;
+		}
+		/* everything below the name, shifted down 24dp; inside it the old
+		   percentages still apply to the old card height */
+		#card-body {
+			position: absolute;
+			left: 0; right: 0; top: 2.4em; bottom: 0;
+		}
+		/* status markers, same icons and order as the ones floating over mechs */
+		#markers {
+			position: absolute;
+			left: 0.5em; right: 0;
+			top: 10%; margin-top: -3.0em; /* 6px higher (Aidan 2026-12-20) */
+			height: 2.2em;
+			white-space: nowrap;
+		}
+		.marker {
+			display: inline-block;
+			width: 2.2em; height: 2.2em;
+			margin-right: 0.2em;
+		}
+		/* empty slots under the markers: grey outlined squares at the same spots */
+		.marker-slot {
+			display: inline-block;
+			width: 2em; height: 2em; /* + 0.1em border = 2.2em, like .marker */
+			margin-right: 0.2em;
+			border: 0.1em #808080b0;
+		}
+		#marker-slots, #marker-icons {
+			position: absolute;
+			left: 0; top: 0;
+			white-space: nowrap;
+		}
+		/* perk available: XP icon over the top left corner of the damage display */
+		#perk-box {
+			position: absolute;
+			left: 0.4em; top: 0.4em;
+			width: 2em; height: 2em; /* + 0.1em border = 2.2em, like the markers */
+			border: 0.1em #808080b0;
+		}
+		#perk {
+			position: absolute;
+			left: -0.1em; top: -0.1em;
+			width: 2.2em; height: 2.2em;
+		}
+		.sub {
+			position: absolute;
+			image-color: #666666ff;
+		}
+
+		#name {
+			position: absolute;
+			left: 5%;
+			margin-left: -0.7em; /* 7px further left (Aidan 2026-12-20) */
+			top: 0;
+			font-size: 2.2em;
+			white-space: nowrap;
+		}
+
+		/* paper doll */
+		#doll { left: 0; top: 10%; width: 50%; height: 50%; }
+		.part {
+			position: absolute;
+			left: 5%; top: 5%;
+			width: 90%; height: 90%;
+		}
+		#heat-screen {
+			position: absolute;
+			left: 0; top: 0; right: 0; bottom: 0;
+			decorator: ninepatch(mcl-screen-outer, mcl-screen-inner, 62dp);
+			image-color: #00000000;
+		}
+		#warning {
+			position: absolute;
+			left: 0; top: 30%;
+			width: 100%; height: 30%;
+			image-color: #00000000;
+		}
+		#danger {
+			position: absolute;
+			left: 0; right: 0;
+			top: 40%;
+			text-align: center;
+			font-size: 2.2em;
+			white-space: nowrap;
+		}
+
+		/* weapons */
+		/* weapon list starts 24dp lower: the weapon-group buttons
+		   (mcl_gui_shooter_weapon_groups.lua) sit in #wg-slot above it */
+		#weapons { right: 0; top: 10%; margin-top: 2.4em; width: 49%; bottom: 0; }
+		#wg-slot {
+			position: absolute;
+			right: 0; width: 49%;
+			top: 10%; height: 2.2em;
+		}
+		/* The list scrolls when the weapons don't fit (10 rows visible, as before).
+		   Each row is a 10%-high slot in normal flow; the button inside is 120% of
+		   it, so neighbours overlap 2% exactly like the old fixed layout. */
+		#weapon-list {
+			overflow-y: auto;
+		}
+		.weapon-slot {
+			position: relative;
+			display: block;
+			height: 10%;
+		}
+		#weapon-list scrollbarvertical {
+			width: 0.6em;
+			margin-left: 0.2em;
+		}
+		#weapon-list scrollbarvertical slidertrack {
+			background-color: #00000099;
+		}
+		#weapon-list scrollbarvertical sliderbar {
+			background-color: #ffb31acc;
+			min-height: 1.6em;
+		}
+		#weapon-list scrollbarvertical sliderbar:hover,
+		#weapon-list scrollbarvertical sliderbar:active {
+			background-color: #ffd27aff;
+		}
+		#weapon-list scrollbarvertical sliderarrowdec,
+		#weapon-list scrollbarvertical sliderarrowinc {
+			width: 0; height: 0;
+		}
+		.weapon {
+			position: absolute;
+			left: 0; top: 0; width: 100%;
+			height: 120%;
+			font-size: 1.2em;
+			font-effect: outline(1dp #000000);
+			decorator: ninepatch(mcl-btn-bk-outer, mcl-btn-bk-inner, 10dp);
+		}
+		.weapon .fg { decorator: ninepatch(mcl-btn-fg-outer, mcl-btn-fg-inner, 10dp); }
+		/* reload fill: the same artwork, clipped at the reload boundary */
+		.weapon .reload {
+			position: absolute;
+			left: 0; top: 0; bottom: 0;
+			overflow: hidden;
+			/* RmlUi only clips overflow:hidden when it counts the content as overflowing,
+			   which it doesn't for absolutely positioned children; force it */
+			clip: always;
+		}
+		.weapon .reload-img {
+			position: absolute;
+			left: 0; top: 0; bottom: 0;
+			decorator: ninepatch(mcl-btn-bk-outer, mcl-btn-bk-inner, 10dp);
+		}
+		.weapon .caption {
+			position: absolute;
+			left: 0; right: 0; top: 50%;
+			transform: translateY(-50%);
+			text-align: center;
+			white-space: nowrap;
+		}
+		/* Unit Card weapon colours (empty bed / loaded fill) */
+		.weapon.active                { image-color: #575757ff; }
+		.weapon.active .reload-img    { image-color: #00b300ff; }
+		.weapon.disabled              { image-color: #0a0a0aff; }
+		.weapon.disabled .reload-img  { image-color: #005200ff; }
+		.weapon.destroyed,
+		.weapon.destroyed .reload-img { image-color: #ff0000ff; }
+		/* hover: bed mixed toward the skin focus colour, fill = focus colour */
+		body .weapon.active:hover     { image-color: #9e7d3dea; }
+		body .weapon.disabled:hover   { image-color: #543d0ff0; }
+		body .weapon:hover .reload-img { image-color: #ffb31acc; }
+		body .weapon.destroyed:hover,
+		body .weapon.destroyed:hover .reload-img { image-color: #ff0000ff; }
+		/* pressed: x0.4 */
+		body #weapons .weapon:active,
+		body #weapons .weapon:active .reload-img { image-color: #66470acc; }
+
+		/* stats */
+		#stats { left: 0; top: 60%; width: 49%; height: 19%; }
+		.stat-label {
+			position: absolute;
+			left: 0;
+			font-size: 1.2em;
+		}
+		.stat {
+			position: absolute;
+			left: 15%;
+			width: 85%;
+			height: 30%;
+			image-color: #000000ff;
+		}
+		#heat-bar  { top: 0; }
+		#jump-bar  { top: 35%; }
+		#xp-bar    { top: 70%; }
+		#jump-bar .mcl-bar-fill { image-color: #4d80ffff; }
+		#xp-bar .mcl-bar-fill   { image-color: #ffffffff; }
+		#excess {
+			position: absolute;
+			left: 0; top: 0;
+			height: 20%;
+			decorator: image(skin/tech_progressbar_danger.png);
+			image-color: #ffffffcc;
+		}
+
+		/* ammo */
+		#ammo { left: 0; top: 80%; width: 49%; height: 19%; }
+		.ammo {
+			position: absolute;
+			left: 0; width: 100%;
+			height: 25%;
+			image-color: #000000ff;
+			font-size: 1.2em;
+			font-effect: outline(2dp #000000);
+		}
+		.ammo .mcl-bar-fill { image-color: #666666ff; }
+	</style>
+</head>
+<body data-model="mcl_unit_card">
+	<div id="card" class="mcl-window mcl-drag" data-if="visible">
+		<div class="mcl-client">
+			<div id="name">{{name}}</div>
+			<div id="card-body">
+			<div id="markers">
+				<div id="marker-slots">
+					<div class="marker-slot"></div><div class="marker-slot"></div><div class="marker-slot"></div><div class="marker-slot"></div><div class="marker-slot"></div><div class="marker-slot"></div><div class="marker-slot"></div><div class="marker-slot"></div><div class="marker-slot"></div><div class="marker-slot"></div>
+				</div>
+				<div id="marker-icons">
+					<img class="marker" data-for="m : markers" data-if="m.show" data-attr-src="m.src"/>
+				</div>
+			</div>
+
+			<div id="doll" class="sub mcl-window">
+				<img class="part" data-for="p : parts" data-if="p.show" data-attr-src="p.src" data-style-image-color="p.color"/>
+				<div id="heat-screen" data-style-image-color="screen_color">
+					<img id="warning" src="skin/infocard/warning_bar.png" data-style-image-color="warning_color"/>
+					<div id="danger" data-style-color="danger_color">{{danger_text}}</div>
+				</div>
+				<div id="perk-box"><img id="perk" src="skin/icons/xp.png" data-if="perk"/></div>
+			</div>
+
+			<div id="wg-slot"></div>
+			<div id="weapons" class="sub mcl-window">
+				<div id="weapon-list" class="mcl-client">
+					<div class="weapon-slot" data-for="w : weapons" data-if="w.show">
+					<div class="mcl-btn weapon"
+						data-class-active="w.status == 'active'"
+						data-class-disabled="w.status == 'disabled'"
+						data-class-destroyed="w.status == 'destroyed'"
+						data-event-click="toggle_weapon(it_index)">
+						<div class="reload" data-style-width="w.fill + '%'">
+							<div class="reload-img" data-style-width="w.fill_inner + '%'"></div>
+						</div>
+						<div class="fg"></div>
+						<div class="caption">{{w.caption}}</div>
+					</div>
+					</div>
+				</div>
+			</div>
+
+			<div id="stats" class="sub mcl-window">
+				<div class="mcl-client">
+					<div id="heat-bar" class="mcl-bar mcl-thin stat">
+						<div class="mcl-bar-fill" data-style-width="heat + '%'" data-style-image-color="heat_color"></div>
+						<div id="excess" data-style-width="excess_heat + '%'"></div>
+					</div>
+					<div id="jump-bar" class="mcl-bar mcl-thin stat">
+						<div class="mcl-bar-fill" data-style-width="jump + '%'"></div>
+					</div>
+					<div id="xp-bar" class="mcl-bar mcl-thin stat">
+						<div class="mcl-bar-fill" data-style-width="xp + '%'"></div>
+					</div>
+					<div class="stat-label" style="top: 0%;">H</div>
+					<div class="stat-label" style="top: 35%;">J</div>
+					<div class="stat-label" style="top: 60%;">XP</div>
+				</div>
+			</div>
+
+			<div id="ammo" class="sub mcl-window">
+				<div class="mcl-client">
+					<div class="mcl-bar mcl-thin ammo" data-for="a : ammo" data-if="a.show" data-style-top="it_index * 25 + '%'">
+						<div class="mcl-bar-fill" data-style-width="a.pct + '%'"></div>
+						<div class="mcl-bar-text">{{a.name}}</div>
+					</div>
+				</div>
+			</div>
+			</div><!-- card-body -->
+		</div>
+		<div id="grip-tl" class="mcl-grip tl"></div>
+		<div id="grip-tr" class="mcl-grip tr"></div>
+		<div id="grip-bl" class="mcl-grip bl"></div>
+		<div id="grip-br" class="mcl-grip br"></div>
+	</div>
+</body>
+</rml>

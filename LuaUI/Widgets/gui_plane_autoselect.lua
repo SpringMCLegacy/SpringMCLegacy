@@ -22,6 +22,19 @@ local POSITION_X = 0.5 -- horizontal centre of screen
 local POSITION_Y = 0.175 -- near bottom, not used
 local useModels = false
 
+-- 2026-12 (MCL): drawn with RmlUi (LuaUI/rml/plane_select.rml) instead of gl.
+-- Same buttons (build pic, health bar, fuel, stack count), same clicks: left
+-- selects (Shift adds), middle selects and moves the camera there. The row
+-- stays centred at the bottom until it is moved with Ctrl+drag.
+local RML_FILE   = "LuaUI/rml/plane_select.rml"
+local MODEL_NAME = "mcl_plane_select"
+local MCLUI, document, model
+local savedPositions = {}
+local hoveredIcon -- 0-based index of the button under the mouse, or nil
+local lastIconsKey
+local EmptyIcon, BuildIcons, ClickIcon -- defined further down
+local Press = {} -- button press in progress: index, button
+
 -------------------------------------------------------------------------------
 -- Localisations
 -------------------------------------------------------------------------------
@@ -106,6 +119,8 @@ local vsx, vsy = widgetHandler:GetViewSizes()
 function widget:ViewResize(viewSizeX, viewSizeY)
   vsx = viewSizeX
   vsy = viewSizeY
+  lastIconsKey = nil
+  if MCLUI then MCLUI.UpdateScale() end
 end
 
 local X_MIN = 0
@@ -127,6 +142,37 @@ local function IsPlane(unitID)
 	return false
 end
 
+-- The buttons are RmlUi elements now; the index under the mouse comes from
+-- their mouseover/mouseout events. Returns -1 when the mouse is not on one.
+local function MouseOverIcon(x, y)
+	if not drawTable or not hoveredIcon or not drawTable[hoveredIcon + 1] then return -1 end
+	return hoveredIcon
+end
+
+-- Unit pictures: same lookup as the engine's build pictures (see Unit Deck).
+local unitPicCache = {}
+local function UnitPic(unitDefID)
+	local pic = unitPicCache[unitDefID]
+	if pic then return pic end
+	local ud = UnitDefs[unitDefID]
+	pic = ""
+	if ud then
+		if ud.buildpicname and ud.buildpicname ~= "" then
+			pic = "/unitpics/" .. ud.buildpicname
+		else
+			for _, ext in ipairs({".dds", ".png", ".pcx", ".bmp"}) do
+				if VFS.FileExists("unitpics/" .. ud.name .. ext) then
+					pic = "/unitpics/" .. ud.name .. ext
+					break
+				end
+			end
+		end
+	end
+	unitPicCache[unitDefID] = pic
+	return pic
+end
+
+--[==[ 2026-12: old gl drawing, replaced by the RmlUi document
 local function DrawBoxes(number)
 	glColor({ 0, 0, 0, 0.65 })
 	X_MIN = POSITION_X*vsx-0.5*number*ICON_SIZE_X
@@ -344,7 +390,7 @@ function DrawIconQuad(iconPos, color)
 
   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
 end
-
+--]==]
 
 ------------------------------------------------------------------------------------------------------------------------------------
 ------------------------------------------------------------------------------------------------------------------------------------
@@ -359,6 +405,45 @@ function widget:Initialize()
 	else
 		DrawUnitIcons = DrawUnitBuildPics
 	end
+
+	MCLUI = VFS.Include("LuaUI/rml/mcl_rml.lua", nil, VFS.ZIP)
+	if not MCLUI then
+		Spring.Echo("[Aircraft Selection Buttons] RmlUi is not available")
+		widgetHandler:RemoveWidget(self)
+		return
+	end
+	local icons = {}
+	for i = 1, MAX_ICONS do icons[i] = EmptyIcon() end
+	-- RmlUi mouse buttons: 0 left, 1 right, 2 middle (gl call-ins: 1 left, 2 middle)
+	local RML_BUTTON = { [0] = 1, [2] = 2 }
+	document, model = MCLUI.LoadDocument(RML_FILE, {
+		name = MODEL_NAME,
+		data = {
+			count = 0,
+			width = 140,
+			icons = icons,
+			press = function(event, index)
+				local p = event and event.parameters or {}
+				Press.index, Press.button = tonumber(index), RML_BUTTON[tonumber(p.button) or 0]
+			end,
+			release = function(event, index)
+				local p = event and event.parameters or {}
+				local button = RML_BUTTON[tonumber(p.button) or 0]
+				if MCLUI.IsMoveMode() then Press.index = nil return end
+				if Press.index and Press.index == tonumber(index) and button and button == Press.button then
+					ClickIcon(Press.index, button)
+				end
+				Press.index = nil
+			end,
+			hover = function(event, index) hoveredIcon = tonumber(index) end,
+			unhover = function(event, index) if hoveredIcon == tonumber(index) then hoveredIcon = nil end end,
+		},
+	})
+	if not document then
+		widgetHandler:RemoveWidget(self)
+		return
+	end
+	MCLUI.MakeDraggable(document:GetElementById("planes"), savedPositions, "planes")
 --[[
   local _, _, spec = Spring.GetPlayerInfo(Spring.GetMyPlayerID())
   if spec then
@@ -409,6 +494,11 @@ function widget:Update()
 		CONDENSE = true
 	else
 		CONDENSE = false
+	end
+
+	if model then
+		MCLUI.Poll()
+		BuildIcons()
 	end
 
 end
@@ -462,6 +552,113 @@ function widget:MouseWheel(up, value)
 	return true
 end]]
 
+-- What used to be drawn every frame: build drawTable, push it to the
+-- document when something shown changed.
+-- Aerofighter deck width in dp: 102dp per tile (see plane_select.rml), at
+-- least as wide as the AEROFIGHTER tab.
+local function DeckWidth(n)
+	return math.max(140, n * 102 + 6)
+end
+
+EmptyIcon = function()
+	return { show = false, pic = "", name = "", hp_show = false, hp_pct = 0, hp_color = "#00ff00ff", hp_text = "",
+		fuel_show = false, fuel = "", count_show = false, count = "" }
+end
+
+BuildIcons = function()
+	local noOfIcons = 0
+	drawTable = {}
+
+	for unitDefID, units in pairs(PlaneList) do
+		if CONDENSE then
+			insert(drawTable, {unitDefID = unitDefID, units = units})
+			noOfIcons = noOfIcons + 1
+		else
+			for _, unitID in pairs(units) do
+				insert(drawTable, {unitDefID = unitDefID, units = unitID})
+			end
+			noOfIcons = noOfIcons + #units
+		end
+	end
+	if noOfIcons > MAX_ICONS then
+		noOfIcons = MAX_ICONS
+	end
+
+	local icons, keyParts = {}, {}
+	for ct = 1, MAX_ICONS do
+		local entry = ct <= noOfIcons and drawTable[ct]
+		local icon = EmptyIcon()
+		if entry then
+			icon.show = true
+			icon.pic = UnitPic(entry.unitDefID)
+			icon.name = UnitDefs[entry.unitDefID] and UnitDefs[entry.unitDefID].humanName or ""
+			if CONDENSE then
+				local NumberCondensed = #entry.units
+				if NumberCondensed > 1 then
+					icon.count_show, icon.count = true, tostring(NumberCondensed)
+				end
+			else
+				--++kmar 07-01-2016 added fuel indicator for unstacked aircraft
+				local sHP, sMaxHP = GetUnitHealth(entry.units)
+				if sHP and sMaxHP and sMaxHP > 0 then
+					local sRatio = sHP/sMaxHP
+					icon.hp_show = true
+					icon.hp_pct = floor(sRatio * 100)
+					icon.hp_color = (sRatio > 0.75 and "#00ff00ff") or (sRatio > 0.5 and "#ffff00ff") or "#ff0000ff"
+					icon.hp_text = tostring(floor(sHP))
+				end
+				icon.fuel_show = true
+				icon.fuel = tostring(floor(GetUnitRulesParam(entry.units, "fuel") or 0))
+			end
+			keyParts[#keyParts + 1] = icon.pic .. ":" .. icon.hp_text .. ":" .. icon.fuel .. ":" .. icon.count
+		end
+		icons[ct] = icon
+	end
+
+	local key = noOfIcons .. "|" .. table.concat(keyParts, ",")
+	if key == lastIconsKey or not model then return end
+	local countChanged = model.count ~= noOfIcons
+	lastIconsKey = key
+	model.icons = icons
+	model.count = noOfIcons
+	model.width = DeckWidth(noOfIcons)
+	-- centred along the bottom until the player moves it
+	if countChanged and not savedPositions.planes and document then
+		local bar = document:GetElementById("planes")
+		if bar then
+			local vsx = Spring.GetViewGeometry()
+			local dp = (MCLUI.context and MCLUI.context.dp_ratio) or 1
+			bar.style.left = string.format("%dpx", floor((vsx - DeckWidth(noOfIcons) * dp) * 0.5 + 0.5))
+		end
+	end
+end
+
+ClickIcon = function(iconNum, button)
+	local entry = drawTable[iconNum+1]
+	if not entry then return end
+	local unitID = entry.units
+	local unitDefID = entry.unitDefID
+
+	if type(unitID) == 'table' then
+		if Clicks[unitDefID] then
+			Clicks[unitDefID] = Clicks[unitDefID] + 1
+		else
+			Clicks[unitDefID] = 1
+		end
+		unitID = unitID[fmod(Clicks[unitDefID], #unitID)+1]
+	end
+
+	local alt, ctrl, meta, shift = GetModKeyState()
+
+	if (button == 1) then -- left mouse
+		SelectUnitArray({unitID}, shift) -- ++kmar 05-01-2016 - allow shift clicking to append
+	elseif (button == 2) then -- middle mouse
+		SelectUnitArray({unitID}, shift) -- ++kmar 05-01-2016
+		SendCommands({"viewselection"})
+	end
+end
+
+--[==[ 2026-12: old DrawScreen
 function widget:DrawScreen()
 
 	--[[if widgetHandler:InTweakMode() then
@@ -510,7 +707,7 @@ function widget:DrawScreen()
 	end
 
 end
-
+--]==]
 --]]
 
 function widget:DrawWorld()
@@ -570,6 +767,7 @@ function widget:DrawInMiniMap(sx, sz)
 end
 
 
+--[==[ 2026-12: old MousePress/MouseRelease, clicks now come from RmlUi (ClickIcon)
 function widget:MousePress(x, y, button)
   local icon = MouseOverIcon(x, y)
   activePress = (icon >= 0)
@@ -607,16 +805,37 @@ function widget:MouseRelease(x, y, button)
 
   return -1
 end
+--]==]
 
 function widget:GetTooltip(x, y)
   local iconNum = MouseOverIcon(x, y)
-  local units = drawTable[iconNum+1].units
+  local entry = drawTable[iconNum+1]
+  if not entry then return nil end -- icon list changed under the mouse
+  local units = entry.units
 	if type(units) == 'table' then
 		units = units[1]
 	end
-  local unitDefID = GetUnitDefID(units)
-  local ud = UnitDefs[unitDefID]
+  local unitDefID = units and GetUnitDefID(units)
+  local ud = unitDefID and UnitDefs[unitDefID]
+  if not ud then return nil end -- the plane died or the ID is stale
   return ud.humanName .. "\nLeft mouse: select unit\nMiddle mouse: move to unit\n"
+end
+
+function widget:Shutdown()
+	if MCLUI then
+		MCLUI.CloseDocument(document, model and MODEL_NAME)
+	end
+	document, model = nil, nil
+end
+
+function widget:GetConfigData()
+	return { positions = savedPositions }
+end
+
+function widget:SetConfigData(data)
+	if type(data) == "table" and type(data.positions) == "table" then
+		savedPositions = data.positions
+	end
 end
 
 function widget:IsAbove(x, y)

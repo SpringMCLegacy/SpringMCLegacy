@@ -10,6 +10,15 @@ function widget:GetInfo()
   }
 end
 
+-- 2026-12: drawn with RmlUi (LuaUI/rml/ticket_counter.rml) instead of
+-- gl font:Print. The text is still built with Spring colour codes below and
+-- converted to RML by MCLUI.ColorCodesToRml. Ctrl+drag moves each block.
+
+local RML_FILE   = "LuaUI/rml/ticket_counter.rml"
+local MODEL_NAME = "mcl_ticket_counter"
+local MCLUI, document, model
+local savedPositions = {}
+
 local modOptions
 if (Spring.GetModOptions) then
   modOptions = Spring.GetModOptions()
@@ -60,8 +69,6 @@ colors.grey = "\255\160\160\160"
 colors.slategray = "\255\198\226\255"
 colors.teamGreen = "\255\153\204\000"
 colors.teamRed = "\255\172\089\089"
-
-local btFont
 
 local allyTicketTexts = {}
 local ticketWidth = 0
@@ -130,11 +137,55 @@ local function GetTempColour(temp)
 	return RGBtoString(r, g, b)
 end
 
+-- Push the current strings into the RmlUi data model; only changed fields
+-- are written so RmlUi only re-lays-out what changed.
+local lastValues = {}
+local function SetField(key, text)
+	if lastValues[key] ~= text then
+		lastValues[key] = text
+		model[key] = MCLUI.ColorCodesToRml(text)
+	end
+end
+
+local function UpdateDocument()
+	if not model then return end
+	SetField("cbills", cBillsText)
+	SetField("salvage", salvageText)
+	SetField("tonnage", tonnageText)
+	SetField("c3", c3Text)
+	SetField("aero_c3", aeroC3Text)
+	SetField("drop_time", dropTime)
+	SetField("arty_time", artyTime)
+	local arty = (haveArty or 0) > 0
+	if model.have_arty ~= arty then model.have_arty = arty end
+	SetField("temp_ambient", tempAmbient)
+	SetField("temp_water", tempWater)
+	SetField("game_time", gameTime)
+	SetField("fps", fps)
+
+	-- ticket lines, in allyTeam order like the old y = 18 * (allyTeam + 4)
+	local order = {}
+	for allyTeam in pairs(allyTicketTexts) do order[#order + 1] = allyTeam end
+	table.sort(order)
+	local key = ""
+	local lines = {}
+	for i = 1, #order do
+		local text = allyTicketTexts[order[i]]
+		key = key .. text .. "\n"
+		lines[i] = MCLUI.ColorCodesToRml(text)
+	end
+	if lastValues.tickets ~= key then
+		lastValues.tickets = key
+		model.tickets = lines
+	end
+end
+
 function widget:GameStart()--Preload()
 	local ambTemp = GetGameRulesParam("MAP_TEMP_AMBIENT") or 20
 	local watTemp = GetGameRulesParam("MAP_TEMP_WATER") or 10
 	tempAmbient = "Ambient: " .. GetTempColour(ambTemp) .. ambTemp .. colors.white .. " \'C"
 	tempWater = "Water: " .. GetTempColour(watTemp) .. watTemp .. colors.white .. " \'C"
+	UpdateDocument()
 end
 
 function widget:Initialize()
@@ -154,7 +205,6 @@ function widget:Initialize()
 	clockConfig = Spring.GetConfigInt('ShowClock')
 	fpsConfig = Spring.GetConfigInt('ShowFPS')
 	Spring.SendCommands("resbar 0", "clock 0", "fps 0", "togglelos 1")
-	btFont = gl.LoadFont("LuaUI/Fonts/bt_oldstyle.ttf", 16, 2, 30)
 	TicketText()
 	haveArty = Spring.GetTeamUnitsCounts(MY_TEAM_ID)[UPLINK_ID] or 0
 	haveAirCon = Spring.GetTeamUnitsCounts(MY_TEAM_ID)[AIRCON_ID] or 0
@@ -165,11 +215,54 @@ function widget:Initialize()
 		widget:GameStart()
 	end
 	widgetHandler:RegisterGlobal("BEACONUPDATE", BeaconUpdate)
+
+	MCLUI = VFS.Include("LuaUI/rml/mcl_rml.lua", nil, VFS.ZIP)
+	if not MCLUI then
+		Spring.Echo("[MC:L - Tickets & Resources] RmlUi is not available")
+		widgetHandler:RemoveWidget()
+		return
+	end
+	document, model = MCLUI.LoadDocument(RML_FILE, {
+		name = MODEL_NAME,
+		data = {
+			cbills = "", salvage = "", tonnage = "", c3 = "", aero_c3 = "",
+			drop_time = "", arty_time = "", have_arty = false,
+			tickets = {},
+			temp_ambient = "", temp_water = "", game_time = "", fps = "",
+		},
+	})
+	if not document then
+		widgetHandler:RemoveWidget()
+		return
+	end
+	for _, id in ipairs({"res", "tonnage", "timers", "tickets"}) do
+		MCLUI.MakeDraggable(document:GetElementById(id), savedPositions, id)
+	end
+	UpdateDocument()
 end
 
 function widget:Shutdown()
 	Spring.SetConfigInt('ShowClock', clockConfig)
 	Spring.SetConfigInt('ShowFPS', fpsConfig)
+	widgetHandler:DeregisterGlobal("BEACONUPDATE")
+	if MCLUI then
+		MCLUI.CloseDocument(document, model and MODEL_NAME)
+	end
+	document, model = nil, nil
+end
+
+function widget:GetConfigData()
+	return { positions = savedPositions }
+end
+
+function widget:SetConfigData(data)
+	if type(data) == "table" and type(data.positions) == "table" then
+		savedPositions = data.positions
+	end
+end
+
+function widget:Update()
+	if MCLUI then MCLUI.Poll() end
 end
 
 function widget:PlayerChanged()
@@ -247,36 +340,11 @@ function widget:GameFrame(n)
 			c3Text = c3Text .. " : " .. colors.white .. aeroC3 .. colors.white .. " / " .. colors.white .. maxAeroC3
 		end
 		TicketText()
+		UpdateDocument()
 	end
 end
 
-local tempHeight = yMax - 80 - (18 * #allyTeams)
-local timeHeight = tempHeight - 48
-
-
 function widget:ViewResize(viewSizeX, viewSizeY)
 	xMax, yMax = viewSizeX, viewSizeY
-end
-
-function widget:DrawScreen()
-	btFont:Begin()
-		btFont:Print(cBillsText, xMax * 0.30, yMax - 32, 16, "od")
-		btFont:Print(salvageText, xMax * 0.30, yMax - 48, 16, "od")
-		btFont:Print(tonnageText, xMax * 0.45, yMax - 32, 16, "od")
-		btFont:Print(c3Text, xMax * 0.45, yMax - 48, 16, "od")
-		btFont:Print(aeroC3Text, xMax * 0.45, yMax - 64, 16, "od")
-		btFont:Print(dropTime, xMax * 0.75, yMax - 32, 16, "odr")
-		if (haveArty or 0) > 0 then
-			btFont:Print(artyTime, xMax * 0.75, yMax - 48, 16, "odr")
-		end
-		btFont:Print("Tickets:", xMax - 58, yMax - 32, 16, "odr")
-		for allyTeam, ticketText in pairs(allyTicketTexts) do
-			btFont:Print(ticketText, xMax - 16, yMax - 18 * (allyTeam + 4), 16, "odr")
-		end
-		btFont:Print(tempAmbient, xMax - 16, tempHeight, 12, "odr")
-		btFont:Print(tempWater, xMax - 16, tempHeight - 16, 12, "odr")
-
-		btFont:Print(gameTime, xMax - 16, timeHeight, 12, "odr")
-		btFont:Print(fps, xMax - 16, timeHeight - 16, 12, "odr")
-	btFont:End()
+	if MCLUI then MCLUI.UpdateScale() end
 end

@@ -1,0 +1,86 @@
+<rml>
+<head>
+	<title>MCL Paint Scheme Selector</title>
+	<link type="text/rcss" href="mcl.rcss"/>
+	<style>
+		/* Same radial menu as the gl version. The widget sizes and places every
+		   part in pixels from the same geometry it uses for hover and clicks
+		   (RefreshGeometry), so what you see is what you click. */
+		#overlay {
+			position: absolute;
+			left: 0; top: 0; right: 0; bottom: 0;
+			background-color: #00000014;      /* dim 0.08, as before */
+			pointer-events: auto;             /* the menu takes every click */
+		}
+		#radial { position: absolute; }
+		#ring, #rim {
+			position: absolute;
+			left: 0; top: 0; right: 0; bottom: 0;
+		}
+		.caption {
+			position: absolute;
+			left: -1000dp; right: -1000dp;
+			text-align: center;
+			white-space: nowrap;
+			font-effect: outline(1dp #000000);
+		}
+		#title  { color: #ffffff; }
+		#status { color: #b8b8b8; }
+		#footer { color: #adadad; }
+		.preview {
+			position: absolute;
+			border: 1dp #e6e6e68c;            /* 0.9 grey, 0.55 */
+			image-color: #ebebebeb;           /* 0.92 */
+		}
+		.preview.hovered {
+			border: 2dp #e6e6e6f2;            /* 0.95 */
+			image-color: #ffffffff;
+		}
+		.label {
+			position: absolute;
+			width: 400dp;
+			margin-left: -200dp;
+			text-align: center;
+			white-space: nowrap;
+			color: #ffffff;
+			font-effect: outline(1dp #000000);
+		}
+		#center {
+			position: absolute;
+			background-color: #8c8c8c1a;      /* 0.55 grey, 0.10 */
+			border-color: #bfbfbfa6;          /* 0.75 grey, 0.65 */
+		}
+		#center1, #center2 {
+			position: absolute;
+			left: 0; right: 0;
+			text-align: center;
+			white-space: nowrap;
+			font-effect: outline(1dp #000000);
+		}
+		#center1 { color: #ffffff; }
+		#center2 { color: #bfbfbf; }
+	</style>
+</head>
+<body data-model="mcl_texmod_selector">
+	<div id="overlay" data-if="visible" data-event-click="pick()">
+		<div id="radial">
+			<div id="ring"></div>
+			<div id="rim"></div>
+			<div id="title" class="caption">{{title}}</div>
+			<div id="status" class="caption">{{status}}</div>
+			<div id="footer" class="caption">{{footer}}</div>
+			<img class="preview" data-for="e : entries" data-if="e.show_img"
+				data-attr-src="e.src" data-class-hovered="e.hovered"
+				data-style-left="e.img_x + 'px'" data-style-top="e.img_y + 'px'"
+				data-style-width="e.img_size + 'px'" data-style-height="e.img_size + 'px'"/>
+			<div class="label" data-for="e : entries" data-if="e.show"
+				data-style-left="e.text_x + 'px'" data-style-top="e.text_y + 'px'"
+				data-style-font-size="e.font + 'px'">{{e.label}}</div>
+			<div id="center">
+				<div id="center1">{{center1}}</div>
+				<div id="center2">{{center2}}</div>
+			</div>
+		</div>
+	</div>
+</body>
+</rml>

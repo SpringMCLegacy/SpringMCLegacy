@@ -108,8 +108,10 @@ end
 
 function widget:MousePress(mx, my, button)
 	if not area then return false end
-	local screen = WG.Chili and WG.Chili.Screen0
-	if screen and screen.IsAbove and screen:IsAbove(mx, my) then return false end -- a click on the UI
+	--local screen = WG.Chili and WG.Chili.Screen0
+	--if screen and screen.IsAbove and screen:IsAbove(mx, my) then return false end -- a click on the UI
+	-- 2026-12: the UI is RmlUi now (Chili removed)
+	if WG.MCLUI and WG.MCLUI.IsAbove() then return false end -- a click on the UI
 	if button == 1 then
 		local pos = GroundUnderMouse(mx, my)
 		if not pos then return true end -- clicked the sky or off the map: ignore, keep the command

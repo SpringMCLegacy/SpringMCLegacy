@@ -1,0 +1,74 @@
+<rml>
+<head>
+	<title>MCL Shooter Weapon Groups</title>
+	<link type="text/rcss" href="mcl.rcss"/>
+	<style>
+		/* Sits in the strip above the Unit Card weapon list: the widget moves it
+		   onto the card's #wg-slot every frame. These numbers are only the
+		   fallback spot when the card is not showing. */
+		#wg-panel {
+			right: 0.91875%;
+			top: 40.65625%;
+			width: 3.675%;
+			height: 2.625%;
+			padding: 0;
+			font-size: 13dp;                   /* the widget scales this with the card */
+			image-color: #141414b8;            /* PASSIVE_COLOR {0.08,0.08,0.08,0.72} */
+		}
+		#wg-panel.config {
+			image-color: #2e3314eb;            /* CONFIG_COLOR {0.18,0.20,0.08,0.92} */
+		}
+		/* Outside Alt config mode the selector is display-only, so clicks go
+		   through to Shooter Control instead of being eaten by the panel. */
+		#wg-panel.passive {
+			pointer-events: none;
+		}
+		.mcl-move #wg-panel.passive {
+			pointer-events: auto;             /* still movable with Ctrl */
+		}
+		.wg-btn {
+			float: left;
+			width: 14.2857%; /* 7 groups */
+			height: 100%;
+			font-size: 1em;
+			image-color: #0d0d0dc7;            /* UNSELECTED_COLOR {0.05,0.05,0.05,0.78} */
+		}
+		.wg-btn.selected {
+			image-color: #adbd2eff;            /* SELECTED_COLOR {0.68,0.74,0.18,1.00} */
+		}
+		.wg-btn .caption {
+			display: block;
+			position: absolute;
+			left: 0; right: 0; top: 50%;
+			transform: translateY(-50%);
+			text-align: center;
+		}
+	</style>
+</head>
+<body>
+	<div id="wg-panel" class="mcl-panel mcl-small" data-model="mcl_shooter_weapon_groups"
+		data-class-config="config_mode" data-class-passive="!config_mode">
+		<div class="mcl-btn mcl-small wg-btn" data-class-selected="active_group == 1" data-event-click="select(1)">
+			<div class="fg"></div><div class="caption">1</div>
+		</div>
+		<div class="mcl-btn mcl-small wg-btn" data-class-selected="active_group == 2" data-event-click="select(2)">
+			<div class="fg"></div><div class="caption">2</div>
+		</div>
+		<div class="mcl-btn mcl-small wg-btn" data-class-selected="active_group == 3" data-event-click="select(3)">
+			<div class="fg"></div><div class="caption">3</div>
+		</div>
+		<div class="mcl-btn mcl-small wg-btn" data-class-selected="active_group == 4" data-event-click="select(4)">
+			<div class="fg"></div><div class="caption">4</div>
+		</div>
+		<div class="mcl-btn mcl-small wg-btn" data-class-selected="active_group == 5" data-event-click="select(5)">
+			<div class="fg"></div><div class="caption">5</div>
+		</div>
+		<div class="mcl-btn mcl-small wg-btn" data-class-selected="active_group == 6" data-event-click="select(6)">
+			<div class="fg"></div><div class="caption">6</div>
+		</div>
+		<div class="mcl-btn mcl-small wg-btn" data-class-selected="active_group == 7" data-event-click="select(7)">
+			<div class="fg"></div><div class="caption">7</div>
+		</div>
+	</div>
+</body>
+</rml>

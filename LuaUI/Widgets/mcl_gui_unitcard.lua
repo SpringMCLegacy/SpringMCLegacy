@@ -29,21 +29,14 @@ local black = { 0.0, 0.0, 0.0, 1.0}
 local clear = { 0.0, 0.0, 0.0, 0.0}
 local olive = { 0.25, 0.3, 0.1, 1.0}
 
--- reload colors modulate the existing Chili button skin
-local weaponSkinTints = {
-	active = {
-		empty = {0.34, 0.34, 0.34, 1.00},
-		fill  = darkGreen,
-	},
-	disabled = {
-		empty = {0.04, 0.04, 0.04, 1.00},
-		fill  = {0.00, 0.32, 0.00, 1.00},
-	},
-	destroyed = {
-		empty = red,
-		fill  = red,
-	},
-}
+-- 2026-12: drawn with RmlUi (LuaUI/rml/unit_card.rml) instead of Chili. The
+-- weapon reload colours (empty bed / loaded fill per status) now live in that
+-- file. Same layout, paper doll, heat warning, bars, ammo and weapon toggles.
+-- Hold Ctrl and drag the card to move it; the spot is saved.
+local RML_FILE   = "LuaUI/rml/unit_card.rml"
+local MODEL_NAME = "mcl_unit_card"
+local MCLUI, document, model
+local savedPositions = {}
 
 local GameConstants = VFS.Include("gamedata/GameConstants.lua", nil, VFS.ZIP)
 local ammoTypesInclude = GameConstants.ammoTypes
@@ -60,28 +53,10 @@ local chestColorTable		= green
 local colortable			= green
 local heatColorTable		= clear
 
--- TODO: until we get scaling of font size within elements this will have to do
-local vsx,vsy = gl.GetViewSizes()
-local fontSizes	={	large	= vsx/87.27272727272727,
-					medium	= vsx/160,
-					small	= vsx/240,}
---chili stuffs
-local Chili
-
--- windows
-local mechCardWindow
--- child windows
-local mechWindow
-local mechWeaponsWindow
-local mechStatsWindow
-local mechAmmoWindow
-local mechCardName
-local mechHeat
-local mechOverHeat
-local testbutton
 
 -- current mech
 local currentUnitDefId
+local currentUnitType
 local currentUnitId
 local lastUnitId
 
@@ -99,23 +74,45 @@ local partsParamList	= {	arm_left	= "limb_hp_left_arm",
 							turret		= "limb_hp_turret",
 							rotor		= "limb_hp_rotor",
 							left_wing	= "limb_hp_lwing",
-							right_wing	= "limb_hp_rwing",}
+							right_wing	= "limb_hp_rwing",
+							track_left	= "limb_hp_trackl",
+							track_right	= "limb_hp_trackr",}
 
--- weapon lists for side bar
-local weaponButton		= {}
-local CMD_WEAPON_TOGGLE = Spring.GetGameRulesParam("CMD_WEAPON_TOGGLE")
-
--- parts for display
-local parts = {}
-for part in pairs(partsList) do
-	parts[part] = {}
+-- Wheeled vehicles have no real tracks: their track_left/track_right show the
+-- combined HP of all wheels on that side (Vehicle.lua: wheelN > numWheels/2 = left).
+local currentWheels -- {left = {params}, right = {params}} for a wheeled unit, else nil
+local function FindWheels(unitID, unitDefId)
+	local ud = unitDefId and UnitDefs[unitDefId]
+	if not (ud and ud.customParams and ud.customParams.wheels) then return nil end
+	local count = 0
+	while spGetUnitRulesParam(unitID, "limb_hp_wheel" .. (count + 1)) do
+		count = count + 1
+	end
+	if count == 0 then return nil end
+	local wheels = {left = {}, right = {}}
+	for i = 1, count do
+		local side = (i > count / 2) and wheels.left or wheels.right
+		side[#side + 1] = "limb_hp_wheel" .. i
+	end
+	return wheels
 end
 
--- temporary storage for part list
-local currentParts	= {}
+local function PartHealth(unitID, partName)
+	if currentWheels and (partName == "track_left" or partName == "track_right") then
+		local params = partName == "track_left" and currentWheels.left or currentWheels.right
+		if #params > 0 then
+			-- every wheel has the same max HP, so the side total is the mean percentage
+			local sum = 0
+			for i = 1, #params do
+				sum = sum + (spGetUnitRulesParam(unitID, params[i]) or 100)
+			end
+			return sum / #params
+		end
+	end
+	return spGetUnitRulesParam(unitID, partsParamList[partName]) or 100
+end
 
--- ammo details for display
-local ammoTotals		= {}
+local CMD_WEAPON_TOGGLE = Spring.GetGameRulesParam("CMD_WEAPON_TOGGLE")
 
 -- stores all known ammo types for this mech
 local ammoNameCache		= {}
@@ -134,10 +131,6 @@ for i=1,maxWeaponCount do
 	weapon_Lookup[i] = "weapon_" .. i
 end
 
--- look up for status setting
-local weaponStatus	=	{	active = darkGreen,
-							disabled = black,
-							destroyed = red,}
 -------------------------------------------------------------------------------------
 -- Function to read string into table
 -------------------------------------------------------------------------------------
@@ -248,352 +241,121 @@ local function GetWeaponReloadProgress(unitID, weaponNum, weaponDefID, gameFrame
 	return Clamp01(1 - (remainingFrames / durationFrames))
 end
 
-local function CopyColor(color, fallback)
-	color = color or fallback or white
-	return {
-		color[1] or 1,
-		color[2] or 1,
-		color[3] or 1,
-		color[4] == nil and 1 or color[4],
-	}
+-------------------------------------------------------------------------------------
+-- RmlUi helpers
+-------------------------------------------------------------------------------------
+local function ColorHex(c)
+	local function b(v) return math.floor(Clamp01(v or 0) * 255 + 0.5) end
+	return string.format("#%02x%02x%02x%02x", b(c[1]), b(c[2]), b(c[3]), b(c[4] == nil and 1 or c[4]))
 end
+local CLEAR_HEX = ColorHex(clear)
 
-local function MixColor(a, b, amount)
-	amount = Clamp01(amount or 0)
-	local inverse = 1 - amount
-	return {
-		(a[1] or 0) * inverse + (b[1] or 0) * amount,
-		(a[2] or 0) * inverse + (b[2] or 0) * amount,
-		(a[3] or 0) * inverse + (b[3] or 0) * amount,
-		(a[4] == nil and 1 or a[4]) * inverse + (b[4] == nil and 1 or b[4]) * amount,
-	}
-end
-
-local function GetWeaponSkinTints(button)
-	local status = button.weaponStatus or "disabled"
-	local palette = weaponSkinTints[status] or weaponSkinTints.disabled
-
-	if status == "destroyed" then
-		return palette.empty, palette.fill
-	end
-
-	local hovered = button.state and button.state.hovered
-	if not hovered then
-		return palette.empty, palette.fill
-	end
-
-	-- Use the actual skin's own focus color for hover. Keep the unloaded bed
-	-- darker so the reload fraction remains readable while the row is hovered.
-	local focus = button.stockFocusColor or button.focusColor or {1.0, 0.7, 0.1, 0.8}
-	local emptyMix = (status == "active") and 0.42 or 0.30
-	local emptyTint = MixColor(palette.empty, focus, emptyMix)
-	local fillTint = CopyColor(focus)
-
-	return emptyTint, fillTint
-end
-
-local function ScaleColor(color, factor)
-	color = color or white
-	factor = factor or 1
-	return {
-		(color[1] or 0) * factor,
-		(color[2] or 0) * factor,
-		(color[3] or 0) * factor,
-		(color[4] == nil and 1 or color[4]) * factor,
-	}
-end
-
--- Emits one textured rectangle as a triangle strip. Keeping this callback
--- outside the draw loop avoids allocating a closure for every one of the nine
--- skin slices on every Chili redraw.
-local function EmitTexturedQuad(x0, y0, x1, y1, u0, v0, u1, v1)
-	gl.MultiTexCoord(0, u0, v0)
-	gl.Vertex(x0, y0)
-	gl.MultiTexCoord(0, u0, v1)
-	gl.Vertex(x0, y1)
-	gl.MultiTexCoord(0, u1, v0)
-	gl.Vertex(x1, y0)
-	gl.MultiTexCoord(0, u1, v1)
-	gl.Vertex(x1, y1)
-end
-
--- Draw the resolved Chili skin texture as a normal nine-slice, optionally
--- revealing only the left-most fraction. Clipping happens entirely in the
--- button's LOCAL geometry: any slice crossed by the reload boundary has
--- both its destination X and corresponding U coordinate shortened together.
--- This preserves the original image proportions and works whether Chili is
--- drawing directly to screen or into an RTT/FBO.
-local function DrawClippedNineSlice(image, tiles, width, height, tint, clipFraction)
-	if not image or not gl.Texture or not gl.TextureInfo then
-		return false
-	end
-
-	width = tonumber(width) or 0
-	height = tonumber(height) or 0
-	if width <= 0 or height <= 0 then
-		return false
-	end
-
-	gl.Texture(0, image)
-	local texInfo = gl.TextureInfo(image)
-	if not texInfo or not texInfo.xsize or not texInfo.ysize or texInfo.xsize <= 0 or texInfo.ysize <= 0 then
-		gl.Texture(0, false)
-		return false
-	end
-
-	local sourceLeft   = (tiles and tiles[1]) or 0
-	local sourceTop    = (tiles and tiles[2]) or 0
-	local sourceRight  = (tiles and tiles[3]) or 0
-	local sourceBottom = (tiles and tiles[4]) or 0
-
-	local destLeft   = sourceLeft
-	local destTop    = sourceTop
-	local destRight  = sourceRight
-	local destBottom = sourceBottom
-
-	-- Match Chili's _DrawTiledTexture behavior when a control is smaller than
-	-- the sum of its fixed edge slices. UVs stay based on the ORIGINAL source
-	-- slices while only the destination edge sizes are scaled down.
-	local horizontalEdges = sourceLeft + sourceRight
-	local verticalEdges = sourceTop + sourceBottom
-	local scaleX = horizontalEdges > 0 and (width / horizontalEdges) or 1
-	local scaleY = verticalEdges > 0 and (height / verticalEdges) or 1
-	local scale = math.min(scaleX, scaleY)
-	if scale < 1 then
-		destLeft   = destLeft * scale
-		destTop    = destTop * scale
-		destRight  = destRight * scale
-		destBottom = destBottom * scale
-	end
-
-	local texWidth = texInfo.xsize
-	local texHeight = texInfo.ysize
-
-	local xs = {0, destLeft, width - destRight, width}
-	local ys = {0, destTop, height - destBottom, height}
-	local us = {0, sourceLeft / texWidth, 1 - sourceRight / texWidth, 1}
-	local vs = {0, sourceTop / texHeight, 1 - sourceBottom / texHeight, 1}
-
-	local clipX = width
-	if clipFraction ~= nil then
-		clipX = width * Clamp01(clipFraction)
-		if clipX <= 0 then
-			gl.Texture(0, false)
-			return true
-		end
-	end
-
-	gl.Color(tint or white)
-
-	for row = 1, 3 do
-		local y0 = ys[row]
-		local y1 = ys[row + 1]
-		local v0 = vs[row]
-		local v1 = vs[row + 1]
-
-		for column = 1, 3 do
-			local x0 = xs[column]
-			local x1 = xs[column + 1]
-			local u0 = us[column]
-			local u1 = us[column + 1]
-
-			if x0 < clipX and x1 > x0 and y1 > y0 then
-				if x1 > clipX then
-					local fraction = (clipX - x0) / (x1 - x0)
-					x1 = clipX
-					u1 = u0 + ((u1 - u0) * fraction)
-				end
-
-				if x1 > x0 then
-					gl.BeginEnd(
-						GL.TRIANGLE_STRIP,
-						EmitTexturedQuad,
-						x0, y0, x1, y1,
-						u0, v0, u1, v1
-					)
-				end
-			end
-		end
-	end
-
-	gl.Texture(0, false)
-	return true
-end
-
--- Only used as a defensive fallback for an unusual skin without the expected
--- TileImageBK/FG fields. No clipping is attempted through this path.
-local function DrawFallbackStockWeaponSkin(button, tint)
-	local drawStock = button.stockDrawControl
-	if not drawStock then
-		gl.Color(tint or white)
-		gl.Rect(0, 0, button.width or 0, button.height or 0)
-		return
-	end
-
-	local oldCaption = button.caption
-	local oldBackgroundColor = button.backgroundColor
-	local oldBorderColor = button.borderColor
-	local oldBorderColor2 = button.borderColor2
-	local oldFocusColor = button.focusColor
-	local oldHovered = button.state and button.state.hovered
-
-	if button.state then
-		button.state.hovered = false
-	end
-
-	button.caption = ""
-	button.backgroundColor = tint
-	button.borderColor = button.stockBorderColor or oldBorderColor
-	button.borderColor2 = button.stockBorderColor2 or oldBorderColor2
-	button.focusColor = button.stockFocusColor or oldFocusColor
-	drawStock(button)
-
-	button.caption = oldCaption
-	button.backgroundColor = oldBackgroundColor
-	button.borderColor = oldBorderColor
-	button.borderColor2 = oldBorderColor2
-	button.focusColor = oldFocusColor
-	if button.state then
-		button.state.hovered = oldHovered
+-- write a top-level model value only when it changed
+local function Set(key, value)
+	if model and model[key] ~= value then
+		model[key] = value
 	end
 end
 
-local function DrawWeaponButton(button)
-	local progress = Clamp01(button.reloadProgress or 1)
-	local emptyTint, fillTint = GetWeaponSkinTints(button)
-	local pressed = button.state and button.state.pressed
-
-	if pressed then
-		emptyTint = ScaleColor(emptyTint, 0.4)
-		fillTint = ScaleColor(fillTint, 0.4)
-	end
-
-	local width = button.width or 0
-	local height = button.height or 0
-	local tiles = button.tiles
-	local backgroundImage = button.TileImageBK
-	local foregroundImage = button.TileImageFG
-
-	-- Full unloaded bed using the exact stock background artwork.
-	local drewBackground = DrawClippedNineSlice(
-		backgroundImage,
-		tiles,
-		width,
-		height,
-		emptyTint,
-		nil
-	)
-
-	if not drewBackground then
-		DrawFallbackStockWeaponSkin(button, emptyTint)
-	end
-
-	-- Loaded portion: same full-size nine-slice, locally clipped at the reload
-	-- boundary. At progress=1 this simply covers the entire bed with the ready
-	-- tint; at progress=0 no fill is visible.
-	if progress > 0 then
-		local drewFill = DrawClippedNineSlice(
-			backgroundImage,
-			tiles,
-			width,
-			height,
-			fillTint,
-			progress
-		)
-
-		if not drewFill then
-			gl.Color(fillTint)
-			gl.Rect(0, 0, width * progress, height)
-		end
-	end
-
-	-- Draw the stock foreground once over both reload regions. Normal Robocracy
-	-- buttons use a transparent FG tint until hovered; hover therefore becomes a
-	-- coherent yellow outline/highlight without erasing the progress split.
-	local foregroundTint = button.stockBorderColor or button.borderColor or clear
-	if button.state and button.state.hovered then
-		foregroundTint = button.stockFocusColor or button.focusColor or {1.0, 0.7, 0.1, 0.8}
-	elseif pressed then
-		foregroundTint = ScaleColor(foregroundTint, 0.4)
-	end
-
-	if foregroundImage then
-		DrawClippedNineSlice(
-			foregroundImage,
-			tiles,
-			width,
-			height,
-			foregroundTint,
-			nil
-		)
-	end
-
-	-- Caption is drawn once, above the skin layers.
-	if button.caption and button.caption ~= "" then
-		button.font:Print(
-			button.caption,
-			width * 0.5,
-			height * 0.5,
-			"center",
-			"center"
-		)
-	end
+-------------------------------------------------------------------------------------
+-- weapons shown on the card: { [i] = {weaponNum, weaponDefID} }
+-------------------------------------------------------------------------------------
+-- Model arrays never shrink while the card is open: RmlUi rows bound to an index
+-- that just vanished log "Could not get value from data variable" and an empty
+-- "image-color: ;" on the frame a unit or team changes. Spare rows get show=false.
+local arrayHigh = { weapons = 0, parts = 0, ammo = 0 }
+local function PadRows(name, rows, blank)
+	local n = #rows
+	for i = 1, n do rows[i].show = true end
+	if n > arrayHigh[name] then arrayHigh[name] = n end
+	for i = n + 1, arrayHigh[name] do rows[i] = blank() end
+	return rows
 end
+local function BlankWeapon() return { show = false, caption = "", status = "disabled", fill = 0, fill_inner = 100 } end
+local function BlankAmmo() return { show = false, name = "", pct = 0 } end
 
-local function UpdateWeaponReloadVisual(unitID, weaponNum, weaponUnitDef, gameFrame)
-	if weaponNum > maxWeaponCount then
-		return
-	end
+local shownWeapons = {}
+local weaponRows = {}       -- model rows, rebuilt per unit
+local weaponRowsKey         -- change detection for per-frame updates
 
-	local button = weaponButton[weaponNum - 1]
-	if not button then
-		return
-	end
-
+local function WeaponRowState(unitID, weaponNum, weaponDefID, gameFrame)
 	local status = spGetUnitRulesParam(unitID, weapon_Lookup[weaponNum])
 	if status ~= "active" and status ~= "disabled" and status ~= "destroyed" then
 		status = "disabled"
 	end
-
 	local progress
 	if status == "destroyed" then
 		-- A destroyed weapon has no tactically meaningful reload state.
 		progress = 1
 	else
-		local weaponDefID = weaponUnitDef and weaponUnitDef.weaponDef
 		progress = GetWeaponReloadProgress(unitID, weaponNum, weaponDefID, gameFrame)
 	end
+	-- 0.5% steps: smooth enough, and ready weapons cause no document updates
+	local fill = math.floor(progress * 200 + 0.5) / 2
+	return status, fill
+end
 
-	-- Avoid needless redraws for ready weapons. Reloading weapons still update
-	-- continuously because GetCurrentFrameTime() includes render interpolation.
-	if button.weaponStatus ~= status or button.reloadProgress ~= progress then
-		button.weaponStatus = status
-		button.reloadProgress = progress
-		button:Invalidate()
+local function UpdateWeaponRows(unitID, gameFrame)
+	local changed = false
+	for i = 1, #shownWeapons do
+		local w = shownWeapons[i]
+		local status, fill = WeaponRowState(unitID, w[1], w[2], gameFrame)
+		local row = weaponRows[i]
+		if row.status ~= status or row.fill ~= fill then
+			row.status = status
+			row.fill = fill
+			row.fill_inner = fill > 0 and (10000 / fill) or 100
+			changed = true
+		end
+	end
+	if changed or weaponRowsKey ~= unitID then
+		weaponRowsKey = unitID
+		model.weapons = weaponRows
+	end
+end
+
+local function ToggleWeapon(weaponNum)
+	if MCLUI and MCLUI.IsMoveMode() then return end -- Ctrl+click moves the card
+	if currentUnitId and spGetUnitRulesParam(currentUnitId, weapon_Lookup[weaponNum]) ~= "destroyed" then
+		spGiveOrderToUnit(currentUnitId, CMD_WEAPON_TOGGLE, {weaponNum}, {})
+		-- weapon status is authoritative on the synced side; Update() will read it
 	end
 end
 
 -------------------------------------------------------------------------------------
 -- Sets damage values on parts display
 -------------------------------------------------------------------------------------
+-- premultiplied-alpha copies of bitmaps/ui/infocard/<type>/dummy_*.png (RmlUi blends
+-- premultiplied; the originals have white transparent pixels that flood the doll)
+-- shown with RmlUi's own <img>: the engine's <texture> element often stayed blank
+-- until its picture was set a second time
+local PARTS_DIR = "/LuaUI/rml/skin/infocard/"
+local function BlankPart() return { show = false, src = PARTS_DIR .. "mech/dummy_torso.png", color = CLEAR_HEX } end
+
+local lastPartsKey
 local function MechPartStatus(chestColorTable)
-	-- get part damage
+	local rows, keyParts = {}, {}
 	for partId, partName in pairs(currentPartsList)do
+		local colour
 		-- check to ensure this part has been paired with a param
 		if partsParamList[partName] then
-			local partHealth 	= spGetUnitRulesParam(currentUnitId, partsParamList[partName]) or 100
+			local partHealth 	= PartHealth(currentUnitId, partName)
 			colortable	= {((100 - partHealth)/100), (partHealth/100), 0 ,1}
-			--Spring.Echo(partName,partHealth)
 			-- part destroyed
 			if partHealth <1 then
 				colortable = black
 			end
-			currentParts[partId].color =	colortable
-			currentParts[partId]:Invalidate()
+			colour = ColorHex(colortable)
 		else
-			currentParts[partId].color =	chestColorTable
-			currentParts[partId]:Invalidate()
+			colour = ColorHex(chestColorTable)
 		end
+		rows[partId] = { src = PARTS_DIR .. currentUnitType .. "/dummy_" .. partName .. ".png", color = colour }
+		keyParts[partId] = partName .. colour
+	end
+	local key = table.concat(keyParts, ",")
+	if key ~= lastPartsKey then
+		lastPartsKey = key
+		model.parts = PadRows("parts", rows, BlankPart)
 	end
 end
 
@@ -605,379 +367,162 @@ local function HeatPulse()
 	if dangerZONE == true then -- LANA! LAAAAAAAAAANA!
 		local pulseValue = .5+.5*math.sin(phase)
 		local inversePulseValue = .5*math.sin(phase/2)
-		--Spring.Echo(inversePulseValue)
-		mechOverHeat.color		= {pulseValue, 0,  0, 1};
-		mechOverHeat:Invalidate()
-		mechOverHeat.children[1].font.color	= {(inversePulseValue)+0.5,(0.5*inversePulseValue)+0.5,0,1};
-		mechOverHeat.children[1]:SetCaption("DANGER")
-		mechOverHeat.children[1]:Invalidate()
+		Set("warning_color", ColorHex({pulseValue, 0,  0, 1}))
+		Set("danger_color", ColorHex({(inversePulseValue)+0.5,(0.5*inversePulseValue)+0.5,0,1}))
+		Set("danger_text", "DANGER")
 	else
-		mechOverHeat.color	= clear;
-		mechOverHeat:Invalidate()
-		mechOverHeat.children[1]:SetCaption("")
-		mechOverHeat.children[1]:Invalidate()
-	end
-end
-
-local function ToggleWeapon(unitDefID, weaponNum, button)
-	if spGetUnitRulesParam(currentUnitId, weapon_Lookup[weaponNum]) ~= "destroyed" then
-		spGiveOrderToUnit(currentUnitId, CMD_WEAPON_TOGGLE, {weaponNum}, {})
-		-- weapon status is authoritative on the synced side; Update() will read it
-		if button then
-			button:Invalidate()
-		end
+		Set("warning_color", CLEAR_HEX)
+		Set("danger_text", "")
 	end
 end
 
 -------------------------------------------------------------------------------------
--- Initializes unit stats at start
+-- heat, jump, xp and ammo
+-------------------------------------------------------------------------------------
+-- Status markers under the name: the same icons, order and rules as the ones over
+-- mechs (gui_mcl_healthbar.lua shares them as WG.MCLUnitAuras). XP is not in the
+-- strip; a perk shows as the XP icon on the damage display instead.
+-- premultiplied copies of bitmaps/icons/*.png (see PARTS_DIR)
+-------------------------------------------------------------------------------------
+local MARKER_DIR = "/LuaUI/rml/skin/icons/"
+local markerRows = {} -- one row per marker type, always the same length
+local lastMarkersKey
+local lastMarkerFrame
+local function UpdateMarkers(unitID)
+	local auras = WG.MCLUnitAuras
+	if not auras then return end
+	local active = unitID and auras.Compute(unitID)
+	local keyParts = {}
+	local i = 0
+	for _, auraType in ipairs(auras.order) do
+		if auraType ~= "xp" then
+			i = i + 1
+			local aura = active and active[auraType]
+			local show = (aura and aura.value and aura.value > 0) and true or false
+			markerRows[i] = { show = show, src = MARKER_DIR .. auraType .. ".png" }
+			keyParts[i] = show and "1" or "0"
+		end
+	end
+	local xp = active and active.xp
+	local perk = (xp and xp.value and xp.value > 0) and true or false
+	local key = table.concat(keyParts) .. (perk and "P" or "")
+	if key ~= lastMarkersKey then
+		lastMarkersKey = key
+		model.markers = markerRows
+		model.perk = perk
+	end
+end
+
+-------------------------------------------------------------------------------------
+local lastAmmoKey
+local function UpdateStats(health, maxHealth)
+	chestColorTable	= {((maxHealth - health)/maxHealth), (health/maxHealth), 0 ,1}
+	MechPartStatus(chestColorTable)
+
+	Set("jump", math.floor(Clamp01((spGetUnitRulesParam(currentUnitId, "jump_reload_bar") or 0) / 100) * 1000) / 10)
+	Set("xp", math.floor(Clamp01((spGetUnitRulesParam(currentUnitId, "perk_xp") or 0) / 100) * 1000) / 10)
+
+	-- update ammo display when units have ammo (bars run 0-100 like Chili's)
+	local rows, keyParts = {}, {}
+	if ammoNameCache[currentUnitDefId] then
+		for k,v in pairs(ammoNameCache[currentUnitDefId])do
+			local value = 0
+			if ammoTypes[v] then
+				value = tonumber(spGetUnitRulesParam(currentUnitId, ammoTypes[v])) or 0
+			else
+				Spring.Echo("ammo type:", v, "is new, please edit the table ammoTypes in mcl_gui_unitcard.lua")
+			end
+			local pct = math.max(0, math.min(100, value))
+			rows[k] = { name = v, pct = pct }
+			keyParts[k] = v .. pct
+		end
+	end
+	local key = table.concat(keyParts, ",")
+	if key ~= lastAmmoKey then
+		lastAmmoKey = key
+		model.ammo = PadRows("ammo", rows, BlankAmmo)
+	end
+
+	local heat			= spGetUnitRulesParam(currentUnitId, "heat") or 0
+	local excessHeat	= spGetUnitRulesParam(currentUnitId, "excess_heat") or 0
+
+	if heat >10 then
+		heatColorTable	= { heat/100, (100-heat)/100, 0, 1}
+	else
+		heatColorTable	= clear
+	end
+
+	dangerZONE = excessHeat > 50
+	HeatPulse()
+
+	Set("heat_color", ColorHex(heatColorTable))
+	Set("heat", math.floor(math.max(0, math.min(100, heat)) * 10) / 10)
+	Set("excess_heat", math.floor(math.max(0, math.min(100, excessHeat)) * 10) / 10)
+	if heat > 50 then
+		Set("screen_color", ColorHex(heatColorTable))
+	else
+		Set("screen_color", CLEAR_HEX)
+	end
+end
+
+-------------------------------------------------------------------------------------
+-- Initializes unit stats when the selected unit changes
 -------------------------------------------------------------------------------------
 local function FillCardStats()
 	if currentUnitId and spGetUnitDefID(currentUnitId) then
 		local health, maxHealth	= spGetUnitHealth(currentUnitId)
 		local currentDef		= UnitDefs[currentUnitDefId]
 		local weapons			= currentDef.weapons
+		local weaponCount		= #weapons
 		if currentDef.customParams.sectorangle then
-			weapons[#weapons] = nil -- remove special 'Sight' weapon
+			weaponCount = weaponCount - 1 -- skip special 'Sight' weapon (last)
 		end
 		colortable				= green
 
-		-- Spring.Echo(currentUnitDefId, UnitDefs[currentUnitDefId].humanName)
-		mechCardName:SetCaption(UnitDefs[currentUnitDefId].humanName)
+		Set("name", UnitDefs[currentUnitDefId].humanName)
 
-		--clear all weapons
-		for counter = 0, maxWeaponCount-1 do
-			mechWeaponsWindow:RemoveChild(weaponButton[counter])
-		end
-
-		--get weapon status
-		local lastWeaponId
-		local gameFrame = GetCurrentFrameTime()
-		for weaponNum, weaponUnitDef in pairs(weapons) do
-			--Spring.Echo( WeaponDefs[weaponUnitDef.weaponDef].description)
-			local currentWeapon		= weaponButton[weaponNum-1]
-
-			currentWeapon:SetCaption(WeaponDefs[weaponUnitDef.weaponDef].description)
-			currentWeapon.OnClick = {	function(self)
-											ToggleWeapon(currentDef, weaponNum, self)
-										end }
-			mechWeaponsWindow:AddChild(weaponButton[weaponNum-1])
-			UpdateWeaponReloadVisual(currentUnitId, weaponNum, weaponUnitDef, gameFrame)
-
-			lastWeaponId = weaponNum
-		end
-
-		-- set hp bar and chest damage
-		-- Spring.Echo(health/maxHealth,health,maxHealth)
-		chestColorTable	= {((maxHealth - health)/maxHealth), (health/maxHealth), 0 ,1}
-
-		MechPartStatus(chestColorTable)
-		mechStatsWindow.children[2]:SetValue(spGetUnitRulesParam(currentUnitId, "jump_reload_bar") or 0)
-		mechStatsWindow.children[3]:SetValue(spGetUnitRulesParam(currentUnitId, "perk_xp")  or 0)
-
-		-- hiding extra ammo windows
-		for counter = 1, 4 do
-			mechAmmoWindow:RemoveChild(ammoTotals[counter])
-		end
-
-		-- show only what we have, if we have ammo
-		if ammoNameCache[currentUnitDefId] then
-			for k,v in pairs(ammoNameCache[currentUnitDefId])do
-				mechAmmoWindow:AddChild(ammoTotals[k])
-				mechAmmoWindow.children[k]:SetCaption(v)
-				if ammoTypes[v] then
-					mechAmmoWindow.children[k]:SetValue(spGetUnitRulesParam(currentUnitId, ammoTypes[v])  or "0")
-				else
-					mechAmmoWindow.children[k]:SetValue("0")
-					Spring.Echo("ammo type:", v, "is new, please edit the table ammoTypes in mcl_gui_unitcard.lua")
-				end
-			end
-		end
-
-		local heat = spGetUnitRulesParam(currentUnitId, "heat") or 0
-		local excessHeat = spGetUnitRulesParam(currentUnitId, "excess_heat") or 0
-
-		--Spring.Echo(spGetUnitRulesParam(currentUnitId, "heat") or 0)
-		if (spGetUnitRulesParam(currentUnitId, "excess_heat") or 0) > 50 then
-			dangerZONE = true
-		else
-			dangerZONE = false
-		end
-
-		HeatPulse()
-
-		if heat >10 then
-			heatColorTable	= { heat/100, 0, 0, 1}
-			--Spring.Echo(heatColorTable[1], heatColorTable[2], heatColorTable[3], heatColorTable[4])
-		else
-			heatColorTable	= clear
-		end
-
-		--Spring.Echo(heat)
-		mechStatsWindow.children[1].color	= heatColorTable
-		mechStatsWindow.children[1]:SetValue(heat)
-		mechStatsWindow.children[1].children[1]:SetValue(excessHeat)
-		if heat > 50 then
-			mechHeat.color			= heatColorTable;
-			mechHeat:Invalidate()
-		else
-			mechHeat.color			= clear;
-			mechHeat:Invalidate()
-		end
-	end
-end
-
--------------------------------------------------------------------------------------
--- creates initial ui elements
--------------------------------------------------------------------------------------
-local function CreateWindows()
-	mechCardWindow = Chili.Window:New{
-		--parent	= Chili.Screen0;
-		name	= "mech card";
-		right	= "0%";
-		y		= "40%";
-		width	= "15%";
-		height	= "35%";
-		draggable	= false;
-		resizable	= false;
-		color		= grey;
-		padding		= {8,8,8,8};
-	}
-
-	mechCardName = Chili.Label:New{
-		parent	= mechCardWindow;
-		caption	= "No Mech Selected";
-		valign	= "top";
-		x		= "5%";
-		fontsize	= fontSizes.large;
-		minWidth	= 0;
-		minHeight	= 0;
-	}
-
-	mechWindow = Chili.Window:New{
-		parent	= mechCardWindow;
-		x		= "0%";
-		y		= "10%";
-		width	= "50%";
-		height	= "50%";
-		color		= grey;
-		draggable	= false;
-		resizable	= false;
-		padding		= {0,0,0,0};
-	}
-
-	mechHeat = Chili.Window:New{
-		parent	= mechWindow;
-		TileImage	= ":cl:bitmaps/ui/infocard/screen.png";
-		width		= "100%";
-		height		= "100%";
-		color		= heatColorTable;
-		draggable	= false;
-		resizable	= false;
-	}
-
-	mechOverHeat = Chili.Image:New{
-		file		= ":cl:bitmaps/ui/infocard/warning_bar.png";
-		parent		= mechHeat;
-		y			= "30%";
-		width		= "100%";
-		height		= "30%";
-		color		= clear;
-		draggable	= false;
-		resizable	= false;
-		keepAspect	= false;
-		children	= {
-			Chili.Label:New{
-				caption		= "";
-				y			= "10%";
-				fontsize	= fontSizes.large;
-				minWidth	= 0;
-				minHeight	= 0;
+		shownWeapons, weaponRows = {}, {}
+		for weaponNum = 1, math.min(weaponCount, maxWeaponCount) do
+			local weaponUnitDef = weapons[weaponNum]
+			local weaponDefID = weaponUnitDef.weaponDef
+			shownWeapons[weaponNum] = { weaponNum, weaponDefID }
+			weaponRows[weaponNum] = {
+				caption = WeaponDefs[weaponDefID].description or "",
+				status = "", fill = -1, fill_inner = 100,
 			}
-		};
-	}
-
-	mechWeaponsWindow = Chili.Window:New{
-		parent	= mechCardWindow;
-		name	= "mech weapons list";
-		right	= "0%";
-		y		= "10%";
-		width	= "49%";
-		height	= "90%";
-		color		= grey;
-		draggable	= false;
-		resizable	= false;
-		padding		= {8,8,8,8};
-	}
-
-	mechStatsWindow = Chili.Window:New{
-		parent	= mechCardWindow;
-		x		= "0%";
-		y		= "60%";
-		width	= "49%";
-		height	= "19%";
-		color		= grey;
-		draggable	= false;
-		resizable	= false;
-		padding		= {8,8,8,8};
-		children = {
-			Chili.Progressbar:New{
-				name			= "Mech heat";
-				color			= HPColor;
-				backgroundColor	= black;
-				y				= "00%";
-				x				= "15%";
-				height			= "30%";
-				width			= "85%";
-				padding			= {0,0,0,6};
-				children = {
-					Chili.Progressbar:New{
-					name			= "Mech excess health";
-					TileImageFG		= ":cl:bitmaps/ui/infocard/tech_progressbar_danger.png";
-					color			= { 1.0, 1.0, 1.0, 0.8};
-					backgroundColor	= clear;
-					height			= "20%";
-					width			= "100%";
-					min				= 0;
-					}
-				}
-			},
-			Chili.Progressbar:New{
-				name			= "Mech Jumpjet Fuel";
-				color			= jumpJetsColor;
-				backgroundColor	= black;
-				y				= "35%";
-				x				= "15%";
-				height			= "30%";
-				width			= "85%";
-			},
-			Chili.Progressbar:New{
-				name			= "Mech Perk XP";
-				color			= XPColor;
-				backgroundColor	= black;
-				y				= "70%";
-				x				= "15%";
-				height			= "30%";
-				width			= "85%";
-			},
-			Chili.Label:New{
-				caption	= "H";
-				y		= "0%";
-				x		= "0%";
-				fontsize = fontSizes.medium;
-			},
-			Chili.Label:New{
-				caption	= "J";
-				y		= "35%";
-				x		= "0%";
-				fontsize = fontSizes.medium;
-			},
-			Chili.Label:New{
-				caption	= "XP";
-				y		= "60%";
-				x		= "0%";
-				fontsize = fontSizes.medium;
-			},
-		}
-	}
-
-	mechAmmoWindow = Chili.Window:New{
-		parent	= mechCardWindow;
-		x		= "0%";
-		y		= "80%";
-		width	= "49%";
-		height	= "19%";
-		color		= grey;
-		draggable	= false;
-		resizable	= false;
-		padding		= {8,8,8,8};
-	}
-
-end
-
--------------------------------------------------------------------------------------
--- builds out extra elements so the code is not bloated
--------------------------------------------------------------------------------------
-local function FillOutWindows()
-	-- builds out weapon list
-	for counter = 0 ,maxWeaponCount-1 do
-		local currentLevel = (counter)*10
-		local button = 	Chili.Button:New{
-				name				= "mech weapon #" .. counter;
-				caption				= '-- OFFLINE --';
-				fontsize			= fontSizes.medium;
-				font				= {	outline			= true;
-										outlineWidth	= 2;};
-				x					= "0%";
-				y					= currentLevel .. "%";
-				width				= "100%";
-				height				= "12%";
-				padding				= {0,0,0,0};
-				backgroundColor 	= grey;
-				OnClick = { function(self)
-					ToggleWeapon(counter)
-					--Spring.SendLuaRulesMsg ( cmd )
-				end }, -- ToggleWeapon(counter)
-			}
-
-		button.stockDrawControl = button.DrawControl
-		button.stockBorderColor = CopyColor(button.borderColor, clear)
-		button.stockBorderColor2 = CopyColor(button.borderColor2, clear)
-		button.stockFocusColor = CopyColor(button.focusColor, {1.0, 0.7, 0.1, 0.8})
-		button.weaponStatus = "disabled"
-		button.reloadProgress = 1
-		button.DrawControl = DrawWeaponButton
-		weaponButton[counter] = button
-	end
-
-	--builds out unit images
-	for partType,_	in pairs(partsList)do
-		-- for each type, as in mech, unit etc
-		for partNumber, partName in pairs(partsList[partType])do
-			parts[partType][partNumber] = Chili.Image:New{
-				file 		= ":cl:bitmaps/ui/infocard/"..partType.."/dummy_"..partName..".png";
-				x			= "5%";
-				y			= "5%";
-				height		= "90%";
-				width		= "90%";
-				keepAspect	= false;
-				color		= black;}
 		end
-	end
+		PadRows("weapons", weaponRows, BlankWeapon)
+		weaponRowsKey = nil
+		UpdateWeaponRows(currentUnitId, GetCurrentFrameTime())
 
-	-- ammo counters
-	for counter = 1, 4 do
-		local yPosition = (counter - 1) *25
-		ammoTotals[counter] = Chili.Progressbar:New{
-				caption			= "Ammo";
-				name			= "ammo progressbar #" .. counter;
-				fontSize		= fontSizes.medium;
-				color			= grey;
-				font			= {	outline			= true;
-									outlineWidth	= 5;};
-				backgroundColor	= black;
-				y				= yPosition .. "%";
-				height			= "25%";
-				width			= "100%";
-			}
+		if health and maxHealth and maxHealth > 0 then
+			UpdateStats(health, maxHealth)
+		end
 	end
 end
 
 -------------------------------------------------------------------------------------
 -- Init
 -------------------------------------------------------------------------------------
-function widget:Initialize()
-	Chili = WG.Chili
+-- Card scale: the card is 15% x 35% of the screen at scale 1 and every inner
+-- size is in % or em of the card's font-size (10dp), so these three set it all.
+local CARD_W, CARD_H, CARD_FONT = 15, 35, 10
+local cardScale = 1
+local nameFont -- Spring font used to measure the unit name (FitName)
+local function SetCardScale(s)
+	cardScale = math.max(1, s or 1)
+	local card = document and document:GetElementById("card")
+	if not card then return end
+	card.style.width = string.format("%.3f%%", CARD_W * cardScale)
+	card.style.height = string.format("%.3f%%", CARD_H * cardScale)
+	card.style["font-size"] = string.format("%.2fdp", CARD_FONT * cardScale)
+end
 
-	if (not Chili) then
-		widgetHandler:RemoveWidget()
-		return
-	end
+function widget:Initialize()
 	local tempAmmoTable	= {}
 	for unitDefId, unitDef in pairs(UnitDefs)do
 		if unitDef.customParams and unitDef.customParams.maxammo then
 			tempAmmoTable[unitDefId] =	StringToTable(unitDef.customParams.maxammo)
-			--Spring.Echo(unitDefId,tempAmmoTable[unitDefId])
 		end
 	end
 
@@ -993,134 +538,177 @@ function widget:Initialize()
 		end
 	end
 
-	CreateWindows()
-	FillOutWindows()
+	MCLUI = VFS.Include("LuaUI/rml/mcl_rml.lua", nil, VFS.ZIP)
+	if not MCLUI then
+		Spring.Echo("[Unit Card] RmlUi is not available")
+		widgetHandler:RemoveWidget()
+		return
+	end
+
+	document, model = MCLUI.LoadDocument(RML_FILE, {
+		name = MODEL_NAME,
+		data = {
+			visible = false,
+			name = "No Mech Selected",
+			parts = {},
+			screen_color = CLEAR_HEX,
+			warning_color = CLEAR_HEX,
+			danger_color = CLEAR_HEX,
+			danger_text = "",
+			weapons = {},
+			heat = 0, heat_color = CLEAR_HEX, excess_heat = 0,
+			jump = 0, xp = 0,
+			ammo = {},
+			markers = {}, perk = false,
+			toggle_weapon = function(event, index)
+				local row = shownWeapons[(tonumber(index) or -1) + 1]
+				if row then ToggleWeapon(row[1]) end
+			end,
+		},
+	})
+	if not document then
+		widgetHandler:RemoveWidget()
+		return
+	end
+	local card = document:GetElementById("card")
+	MCLUI.MakeDraggable(card, savedPositions, "card")
+	-- Ctrl + corner grips scale the whole card; its normal size is the minimum
+	SetCardScale(tonumber(savedPositions.card_scale) or 1)
+	MCLUI.MakeResizable(card, {
+			tl = document:GetElementById("grip-tl"), tr = document:GetElementById("grip-tr"),
+			bl = document:GetElementById("grip-bl"), br = document:GetElementById("grip-br"),
+		},
+		function() return cardScale end, SetCardScale, savedPositions, "card")
+end
+
+local function ShowCard(show)
+	Set("visible", show)
+end
+
+-- Where the weapon-group buttons go: the strip above the weapon list. Returns
+-- left, top, width, height in pixels, or nil while the card is hidden.
+-- Used by mcl_gui_shooter_weapon_groups.lua so the buttons move with the card.
+local function GroupSlotRect()
+	if not (document and model and model.visible) then return nil end
+	local slot = document:GetElementById("wg-slot")
+	if not slot or slot.offset_width <= 0 then return nil end
+	return slot.absolute_left, slot.absolute_top, slot.offset_width, slot.offset_height, cardScale
+end
+WG.MCLUnitCardGroupSlot = GroupSlotRect
+
+function widget:Shutdown()
+	WG.MCLUnitCardGroupSlot = nil
+	if nameFont then gl.DeleteFont(nameFont) nameFont = nil end
+	if MCLUI then
+		MCLUI.CloseDocument(document, model and MODEL_NAME)
+	end
+	document, model = nil, nil
+end
+
+function widget:GetConfigData()
+	return { positions = savedPositions }
+end
+
+function widget:SetConfigData(data)
+	if type(data) == "table" and type(data.positions) == "table" then
+		savedPositions = data.positions
+	end
+end
+
+function widget:ViewResize()
+	if MCLUI then MCLUI.UpdateScale() end
 end
 
 -------------------------------------------------------------------------------------
 -- update
 -------------------------------------------------------------------------------------
+-- 2026-12 (Aidan): the unit name always fits the card. Reading the laid-out
+-- width back from RmlUi lags behind style changes (sizes jittered), so the
+-- text is measured with the same font through Spring's font engine instead:
+-- width = GetTextWidth(name) * font px. Recomputed only when the name, the
+-- card scale or the screen changes. NAME_EM matches #name in unit_card.rml.
+local NAME_EM = 2.2
+local NAME_ROOM = 0.85 -- share of the card width the name may use
+local nameKey
+local function FitName()
+	local nameEl = document:GetElementById("name")
+	if not nameEl then return end
+	local name = tostring(model.name or "")
+	local vsx = Spring.GetViewGeometry()
+	local dp = (MCLUI.context and MCLUI.context.dp_ratio) or 1
+	local key = name .. "|" .. cardScale .. "|" .. vsx .. "|" .. dp
+	if key == nameKey then return end
+	if not nameFont then
+		nameFont = gl.LoadFont("LuaUI/Fonts/bt_oldstyle.ttf", 32, 0, 0)
+		if not nameFont then return end
+	end
+	nameKey = key
+	local namePx = NAME_EM * CARD_FONT * cardScale * dp
+	local textW = nameFont:GetTextWidth(name) * namePx
+	local room = vsx * CARD_W * cardScale / 100 * NAME_ROOM
+	local fit = (textW > room and textW > 0) and (room / textW) or 1
+	nameEl.style["font-size"] = string.format("%.3fem", NAME_EM * fit)
+end
+
 function widget:Update(s)
+	if not model then return end
+	MCLUI.Poll()
+	FitName()
+
 	local health, maxHealth
 
 	--if we have anything selected
 	local currentUnits = spGetSelectedUnits()
 	--if we have only 1 unit selected
-	if #currentUnits == 1 then
+	--if #currentUnits == 1 then
+	--	WG.currentUnitId = currentUnits[1]
+	--end
+	-- 2026-12 (Aidan): the card only shows a selected unit; nothing selected
+	-- empties it. With several selected it keeps the shown unit if it is still
+	-- one of them, otherwise shows the first.
+	if #currentUnits == 0 then
+		WG.currentUnitId = nil
+	elseif not (WG.currentUnitId and Spring.IsUnitSelected(WG.currentUnitId)) then
 		WG.currentUnitId = currentUnits[1]
 	end
 
-	--start flozi needs to add a proper sendtounsynced but for now..
-	if currentUnitId and spGetUnitDefID(currentUnitId) then
-		local weapons		= UnitDefs[spGetUnitDefID(currentUnitId)].weapons
-		local gameFrame = GetCurrentFrameTime()
-
-		for weaponNum, weaponUnitDef in pairs(weapons) do
-			if weaponNum <= maxWeaponCount then
-				UpdateWeaponReloadVisual(currentUnitId, weaponNum, weaponUnitDef, gameFrame)
-			end
-		end
-	end
-	--end flozi needs to add a proper sendtounsynced but for now..
-
 	--only once, only on unit change
 	if WG.currentUnitId ~= lastUnitId then
-		--dangerZONE = false
-
 		lastUnitId			= WG.currentUnitId
 		currentUnitId		= WG.currentUnitId
-		currentUnitDefId	= spGetUnitDefID(currentUnitId)
-		local unitType		= UnitDefs[currentUnitDefId].customParams.baseclass
-		local unitDef		= UnitDefs[currentUnitDefId]
-
+		currentUnitDefId	= currentUnitId and spGetUnitDefID(currentUnitId)
+		local unitDef		= currentUnitDefId and UnitDefs[currentUnitDefId]
+		local unitType		= unitDef and unitDef.customParams.baseclass
 
 		if unitType then
-			Chili.Screen0:RemoveChild(mechCardWindow)
-			Chili.Screen0:AddChild(mechCardWindow)
-			-- TODO: FIND A MORE ELEGANT SOLUTON!
-			-- rips out all possible unit images
-			for partType,_	in pairs(partsList)do
-				-- for each type, as in mech, unit etc
-				for partNumber, partName in pairs(partsList[partType])do
-					mechWindow:RemoveChild(parts[partType][partNumber])
-				end
-			end
-
+			ShowCard(true)
 			-- changes image set based on type.
-			if partsList[unitType]then
-				currentParts			= parts[unitType]
-				currentPartsList		= partsList[unitType]
-				-- builds out mech image
-				for partNumber, partName in pairs(currentPartsList)do
-					mechWindow:AddChild(currentParts[partNumber])
-				end
-			else
-				--Spring.Echo("it appears we have encountered an uncovered unitType", unitType)
-				-- TODO: Mute this for now
-			end
-
+			currentUnitType	= unitType
+			currentPartsList	= partsList[unitType] or {}
+			currentWheels		= FindWheels(currentUnitId, currentUnitDefId)
+			lastPartsKey = nil
 			FillCardStats()
-		--else
-			--Spring.Echo(UnitDefs[currentUnitDefId].customParams.baseclass)
+			UpdateMarkers(currentUnitId)
+			-- a new unit starts at the top of its (scrollable) weapon list
+			local list = document and document:GetElementById("weapon-list")
+			if list then list.scroll_top = 0 end
+		else
+			ShowCard(false) -- nothing (or no card-type unit) selected
 		end
 	-- not a new unit lets update it's stats.
-	else
-		if currentUnitId and spGetUnitDefID(currentUnitId) then
-			health, maxHealth	= spGetUnitHealth(currentUnitId)
-			if maxHealth and health > 0 then
-				chestColorTable	= {((maxHealth - health)/maxHealth), (health/maxHealth), 0 ,1}
-
-				MechPartStatus(chestColorTable)
-				mechStatsWindow.children[2]:SetValue(spGetUnitRulesParam(currentUnitId, "jump_reload_bar") or 0)
-				mechStatsWindow.children[3]:SetValue(spGetUnitRulesParam(currentUnitId, "perk_xp") or 0)
-
-				-- update ammo display when units have ammo
-				if ammoNameCache[currentUnitDefId] then
-					for k,v in pairs(ammoNameCache[currentUnitDefId])do
-						if ammoTypes[v] then
-							mechAmmoWindow.children[k]:SetValue(spGetUnitRulesParam(currentUnitId, ammoTypes[v])  or 0)
-						else
-							mechAmmoWindow.children[k]:SetValue(0)
-							Spring.Echo("ammo type:", v, "is new, please edit the table ammoTypes in mcl_gui_unitcard.lua")
-						end
-					end
-				end
-
-
-				local heat			= spGetUnitRulesParam(currentUnitId, "heat") or 0
-				local excessHeat	= spGetUnitRulesParam(currentUnitId, "excess_heat") or 0
-
-				if heat >10 then
-					heatColorTable	= { heat/100, (100-heat)/100, 0, 1}
-					--Spring.Echo(heatColorTable[1], heatColorTable[2], heatColorTable[3], heatColorTable[4])
-				else
-					heatColorTable	= clear
-				end
-
-				--Spring.Echo(excessHeat)
-				if ( excessHeat > 50 ) then
-					dangerZONE = true
-					--heatColorTable	= red
-					HeatPulse()
-				else
-					dangerZONE = false
-					HeatPulse()
-				end
-
-				--Spring.Echo(heat)
-				mechStatsWindow.children[1].color	= heatColorTable
-				mechStatsWindow.children[1]:SetValue(heat)
-				mechStatsWindow.children[1].children[1]:SetValue(excessHeat)
-				if heat > 50 then
-					mechHeat.color			= heatColorTable;
-					mechHeat:Invalidate()
-				else
-					mechHeat.color			= clear;
-					mechHeat:Invalidate()
-				end
-			else
-				Chili.Screen0:RemoveChild(mechCardWindow)
-			end
+	elseif currentUnitId and spGetUnitDefID(currentUnitId) then
+		UpdateWeaponRows(currentUnitId, GetCurrentFrameTime())
+		-- markers twice a second, like the floating icons (AURA_INTERVAL 30 frames)
+		local frame = spGetGameFrame and spGetGameFrame() or 0
+		if not lastMarkerFrame or frame - lastMarkerFrame >= 15 or frame < lastMarkerFrame then
+			lastMarkerFrame = frame
+			UpdateMarkers(currentUnitId)
+		end
+		health, maxHealth	= spGetUnitHealth(currentUnitId)
+		if maxHealth and health > 0 then
+			UpdateStats(health, maxHealth)
+		else
+			ShowCard(false)
 		end
 	end
 end

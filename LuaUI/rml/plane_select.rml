@@ -1,0 +1,128 @@
+<rml>
+<head>
+	<title>MC:L Aircraft Selection Buttons</title>
+	<link type="text/rcss" href="mcl.rcss"/>
+	<style>
+		/* Aerofighter deck (Aidan 2026-12-20): the single-row Unit Deck look, a
+		   bit smaller, with an AEROFIGHTER tab. It grows and shrinks with the
+		   number of aircraft (the widget sets its width) and stays centred at the
+		   bottom until moved with Ctrl+drag. Sizes: tab 30dp, tiles 100 x 84dp. */
+		#planes {
+			bottom: 16dp;
+			height: 122dp;
+		}
+
+		/* tab: same Chili-style button as the deck's lance tabs, current = green */
+		.tab {
+			position: absolute;
+			left: 0; top: 0;
+			width: 140dp;
+			height: 30dp;
+			font-size: 13dp;
+			font-family: "Battletech Oldstyle";
+			font-weight: normal;
+			font-effect: outline(2dp #000000);
+			color: #ffffff;
+			image-color: #00ff00ff;
+			decorator: ninepatch(mcl-btn-bk-outer, mcl-btn-bk-inner, 10dp);
+		}
+		.tab .fg { decorator: ninepatch(mcl-btn-fg-outer, mcl-btn-fg-inner, 10dp); }
+		.tab .caption {
+			position: absolute;
+			left: 0; right: 0; top: 50%;
+			text-align: center;
+			white-space: nowrap;
+			transform: translateY(-50%);
+		}
+
+		/* tile area: grey window holding a grey scroll panel, as in the deck */
+		#pset {
+			position: absolute;
+			left: 0; right: 0;
+			top: 30dp; bottom: 0;
+			image-color: #666666ff;
+			pointer-events: auto;
+		}
+		#plance {
+			position: absolute;
+			left: 0; right: 0; top: 0; bottom: 0;
+			image-color: #666666ff;
+		}
+		#tiles {
+			position: absolute;
+			left: 2dp; top: 4dp;
+			white-space: nowrap;
+		}
+		.tile {
+			position: relative;
+			float: left;
+			width: 100dp;
+			height: 84dp;
+			margin-left: 2dp;
+		}
+		.tile .pic {
+			position: absolute;
+			left: 50%; top: 10%;
+			width: auto; height: 80%;
+			transform: translateX(-50%);
+			image-color: #ffffffff;
+		}
+		.tile .name {
+			position: absolute;
+			left: 10%;
+			top: 20%;
+			font-size: 10dp;
+			white-space: nowrap;
+		}
+		.tile .hp {
+			position: absolute;
+			left: 5%;
+			top: 0;
+			width: 90%;
+			height: 20%;
+			image-color: #000000ff;
+			font-size: 10dp;
+			font-effect: outline(2dp #000000);
+		}
+		.tile .fuel, .tile .count {
+			position: absolute;
+			right: 6%;
+			bottom: 4%;
+			font-size: 11dp;
+			color: #ffffff;
+			font-effect: outline(1dp #000000);
+		}
+		.tile .count { right: auto; left: 6%; }
+		.tile .hit {
+			position: absolute;
+			left: 0; top: 0; right: 0; bottom: 0;
+			image-color: #00000000;
+		}
+	</style>
+</head>
+<body data-model="mcl_plane_select">
+	<div id="planes" class="mcl-hud" data-if="count > 0" data-style-width="width + 'dp'">
+		<div id="pset" class="mcl-window">
+			<div id="plance" class="mcl-scroll">
+				<div id="tiles">
+					<div class="tile" data-for="p : icons" data-if="p.show"
+						data-event-mousedown="press(it_index)" data-event-mouseup="release(it_index)"
+						data-event-mouseover="hover(it_index)" data-event-mouseout="unhover(it_index)">
+						<img class="pic" data-attr-src="p.pic"/>
+						<div class="mcl-bar mcl-thin hp" data-if="p.hp_show">
+							<div class="mcl-bar-fill" data-style-width="p.hp_pct + '%'" data-style-image-color="p.hp_color"></div>
+							<div class="mcl-bar-text">{{p.hp_text}}</div>
+						</div>
+						<div class="name">{{p.name}}</div>
+						<div class="fuel" data-if="p.fuel_show">{{p.fuel}}</div>
+						<div class="count" data-if="p.count_show">x{{p.count}}</div>
+						<div class="mcl-btn hit"><div class="fg"></div></div>
+					</div>
+				</div>
+				<div class="mcl-scroll-border"></div>
+			</div>
+		</div>
+		<div class="mcl-btn tab"><div class="fg"></div><div class="caption">AEROFIGHTER</div></div>
+	</div>
+</body>
+</rml>

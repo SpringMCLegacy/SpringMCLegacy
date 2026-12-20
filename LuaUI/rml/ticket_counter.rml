@@ -1,0 +1,57 @@
+<rml>
+<head>
+	<title>MC:L Tickets and Resources</title>
+	<link type="text/rcss" href="mcl.rcss"/>
+	<style>
+		/* Same layout as the old gl version (16px Battletech Oldstyle with a
+		   heavy outline, measured from the top of the screen at 1080p).
+		   Each block can be moved with Ctrl+drag. */
+		body {
+			font-family: "Battletech Oldstyle";
+			font-weight: normal;
+			font-size: 16dp;
+			line-height: 16dp;
+			font-effect: outline(2dp #000000);
+		}
+		.hud-block { white-space: nowrap; }
+		#res      { left: 30%;  top: 16dp; }
+		#tonnage  { left: 45%;  top: 16dp; }
+		#timers   { right: 25%; top: 16dp; text-align: right; }
+		#tickets  { right: 16dp; top: 16dp; text-align: right; }
+		#tickets-label { padding-right: 42dp; }
+		#ticket-list { margin-top: 24dp; line-height: 18dp; }
+		.small { font-size: 12dp; line-height: 16dp; }
+		#temps { margin-top: 12dp; }
+		#clock { margin-top: 16dp; }
+	</style>
+</head>
+<body data-model="mcl_ticket_counter">
+	<div id="res" class="mcl-hud hud-block">
+		<div data-rml="cbills"></div>
+		<div data-rml="salvage"></div>
+	</div>
+	<div id="tonnage" class="mcl-hud hud-block">
+		<div data-rml="tonnage"></div>
+		<div data-rml="c3"></div>
+		<div data-rml="aero_c3"></div>
+	</div>
+	<div id="timers" class="mcl-hud hud-block">
+		<div data-rml="drop_time"></div>
+		<div data-if="have_arty" data-rml="arty_time"></div>
+	</div>
+	<div id="tickets" class="mcl-hud hud-block">
+		<div id="tickets-label">Tickets:</div>
+		<div id="ticket-list">
+			<div data-for="line : tickets" data-rml="line"></div>
+		</div>
+		<div id="temps" class="small">
+			<div data-rml="temp_ambient"></div>
+			<div data-rml="temp_water"></div>
+		</div>
+		<div id="clock" class="small">
+			<div data-rml="game_time"></div>
+			<div data-rml="fps"></div>
+		</div>
+	</div>
+</body>
+</rml>

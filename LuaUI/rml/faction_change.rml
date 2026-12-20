@@ -1,0 +1,42 @@
+<rml>
+<head>
+	<title>MC:L Faction Change</title>
+	<link type="text/rcss" href="mcl.rcss"/>
+	<style>
+		/* Same wheel as the gl version: a 256px disc 40% in from the left and 40%
+		   up from the bottom, Clan factions on a red half and Inner Sphere ones on
+		   a blue half (the conic-gradient is built by the widget from sidedata).
+		   Click a badge to pick that faction; Ctrl+drag moves the wheel. */
+		#wheel {
+			left: 40%;
+			bottom: 40%;
+			width: 256dp;
+			height: 256dp;
+			border-radius: 128dp;
+			pointer-events: auto;
+		}
+		/* mouse-over sector: same subtle grey brightening as the paint wheel */
+		#hover {
+			position: absolute;
+			left: 0; top: 0; right: 0; bottom: 0;
+			border-radius: 128dp;
+			pointer-events: none;
+		}
+		.badge, .ring {
+			position: absolute;
+			pointer-events: none;
+		}
+	</style>
+</head>
+<body data-model="mcl_faction_change">
+	<div id="wheel" class="mcl-hud" data-if="visible" data-event-click="pick()">
+		<div id="hover"></div>
+		<img class="badge" data-for="f : factions" data-attr-src="f.src"
+			data-style-left="f.left + '%'" data-style-top="f.top + '%'"
+			data-style-width="f.size + '%'" data-style-height="f.size + '%'"/>
+		<img class="ring" src="skin/faction/selected.png" data-if="sel_show"
+			data-style-left="sel_left + '%'" data-style-top="sel_top + '%'"
+			data-style-width="sel_size + '%'" data-style-height="sel_size + '%'"/>
+	</div>
+</body>
+</rml>

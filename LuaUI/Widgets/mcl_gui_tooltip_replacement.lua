@@ -36,8 +36,18 @@ end
 --  * "Metal" is replaced by "Command"
 --  * "Energy" is replaced by "Logistics"
 
+-- 2026-12: drawn with RmlUi (LuaUI/rml/tooltip.rml) instead of gl.Text. The
+-- colour substitutions are unchanged; MCLUI.ColorCodesToRml turns the result
+-- into RML. Ctrl+drag moves it.
+
 --------------------------------------------------------------------------------
 --------------------------------------------------------------------------------
+
+local RML_FILE   = "LuaUI/rml/tooltip.rml"
+local MODEL_NAME = "mcl_tooltip"
+local MCLUI, document, model
+local savedPositions = {}
+local lastTooltip
 
 -- Automatically generated local definitions
 
@@ -77,10 +87,6 @@ local found
 
 local vsx, vsy = widgetHandler:GetViewSizes()
 
-function widget:ViewResize(viewSizeX, viewSizeY)
-  vsx = viewSizeX
-  vsy = viewSizeY
-end
 
 
 local function Replace(widgetName)
@@ -95,6 +101,22 @@ end
 --------------------------------------------------------------------------------
 
 function widget:Initialize()
+  MCLUI = VFS.Include("LuaUI/rml/mcl_rml.lua", nil, VFS.ZIP)
+  if not MCLUI then
+    Spring.Echo("[MC:L - Tooltip Replacement] RmlUi is not available")
+    widgetHandler:RemoveWidget(widget)
+    return
+  end
+  document, model = MCLUI.LoadDocument(RML_FILE, {
+    name = MODEL_NAME,
+    data = { lines = {} },
+  })
+  if not document then
+    widgetHandler:RemoveWidget(widget)
+    return
+  end
+  MCLUI.MakeDraggable(document:GetElementById("tooltip"), savedPositions, "tooltip")
+
   spSendCommands({"tooltip 0"})
   --if (Spring.GetGameSeconds() > 1) then
   --  spSendCommands{"luaui enablewidget Tooltip"}
@@ -104,6 +126,26 @@ end
 
 function widget:Shutdown()
   spSendCommands({"tooltip 1"})
+  if MCLUI then
+    MCLUI.CloseDocument(document, model and MODEL_NAME)
+  end
+  document, model = nil, nil
+end
+
+function widget:GetConfigData()
+  return { positions = savedPositions }
+end
+
+function widget:SetConfigData(data)
+  if type(data) == "table" and type(data.positions) == "table" then
+    savedPositions = data.positions
+  end
+end
+
+function widget:ViewResize(viewSizeX, viewSizeY)
+  vsx = viewSizeX
+  vsy = viewSizeY
+  if MCLUI then MCLUI.UpdateScale() end
 end
 
 
@@ -130,7 +172,10 @@ end
 --------------------------------------------------------------------------------
 local replaced
 
-function widget:DrawScreen()
+function widget:Update()
+  if not model then return end
+  MCLUI.Poll()
+
   if ((widgetHandler.knownWidgets.Tooltip or {}).active) then
     Replace"Tooltip"
     spSendCommands{"tooltip 0"}
@@ -141,18 +186,14 @@ function widget:DrawScreen()
     spSendCommands{"tooltip 0"}
     replaced = true
   end
-  --if (Spring.GetGameSeconds() < 0.1 and not replaced) then
-  --  widgetHandler:RemoveWidget(widget)
-  --end
-  if (fh) then
-    fh = fontHandler.UseFont(fontName)
-    fontHandler.BindTexture()
-    glColor(1, 1, 1)
-  end
+
+  local tooltip = spGetCurrentTooltip()
+  if tooltip == lastTooltip then return end
+  lastTooltip = tooltip
+
   local white = "\255\255\255\255"
   local bland = "\255\211\219\255"
   local mSub, eSub
-  local tooltip = spGetCurrentTooltip()
 
   if (tooltip:sub(1, #magic) == magic) then
     tooltip = 'WORLD TOOLTIP:  ' .. tooltip
@@ -165,40 +206,23 @@ function widget:DrawScreen()
   tooltip = tooltip:gsub("Energy", "\255\255\255\001Tonnage")
   --end of MCL specific substitutions
   tooltip = tooltip:gsub("Hotkeys:", "\255\255\128\128Hotkeys:\255\128\192\255")
-  tooptip = tooltip:gsub("a", "b")
   local unitTip = ((mSub + eSub) == 2)
 
-  local disableCache = (fh and tooltip:find("^Pos"))
-  if (disableCache) then
-    fontHandler.DisableCache()
-  end
-
+  -- five fixed rows, top to bottom, like the old (4 - i) * yStep layout
+  local lines = {}
   local i = 0
   for line in tooltip:gmatch("([^\n]*)\n?") do
+    if i >= 5 then break end
     if (unitTip and (i == 0)) then
       line = "\255\255\128\255" .. line -- first line colour
-    elseif i >= 5 then
-	  line = ""
-	else
+    else
       line = "\255\255\255\255" .. line
     end
-
-    if (fh) then
-      fontHandler.DrawStatic(line, gap, gap + (4 - i) * yStep)
-    else
-      glText(line, gap, gap + (4 - i) * yStep, fontSize, "o")
-    end
-
+    lines[i + 1] = MCLUI.ColorCodesToRml(line)
     i = i + 1
   end
-
-  if (fh) then
-    gl.Texture(false)
-  end
-
-  if (disableCache) then
-    fontHandler.EnableCache()
-  end
+  for j = i + 1, 5 do lines[j] = "" end
+  model.lines = lines
 end
 
 

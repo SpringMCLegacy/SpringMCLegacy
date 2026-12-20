@@ -32,6 +32,17 @@ local INITIAL_GRACE = 0.35
 local SELECTION_TIMEOUT = 15.0
 
 local PREVIEW_DIR = "bitmaps/ui/texmods/"
+-- 2026-12 (MCL): drawn with RmlUi (LuaUI/rml/texmod_selector.rml) instead of gl.
+-- Same layout, timings, hover and keys; geometry below still drives both the
+-- document and the hit test. RmlUi needs premultiplied PNGs, so previews come
+-- from LuaUI/rml/skin/texmods/ when a copy is there (re-copy if art changes).
+local RML_FILE   = "LuaUI/rml/texmod_selector.rml"
+local MODEL_NAME = "mcl_texmod_selector"
+local RML_PREVIEW_DIR = "LuaUI/rml/skin/texmods/"
+local MAX_ENTRIES = 24 -- model rows are padded to this, never shrunk
+local MCLUI, document, model
+local shownKey
+local PickAt -- defined below UpdateDocument
 local BASE_INNER_RADIUS = 82
 local BASE_OUTER_RADIUS = 250
 local BASE_PREVIEW_RADIUS = 158
@@ -399,6 +410,31 @@ function widget:Initialize()
 	RefreshGeometry()
 	RefreshEffectiveSide(true)
 
+	MCLUI = VFS.Include("LuaUI/rml/mcl_rml.lua", nil, VFS.ZIP)
+	if not MCLUI then
+		Spring.Echo("[MCL TexMods] RmlUi is not available")
+		widgetHandler:RemoveWidget(widget)
+		return
+	end
+	local entries = {}
+	for i = 1, MAX_ENTRIES do
+		entries[i] = { show = false, show_img = false, src = "", hovered = false,
+			img_x = 0, img_y = 0, img_size = 0, text_x = 0, text_y = 0, font = 10, label = "" }
+	end
+	document, model = MCLUI.LoadDocument(RML_FILE, {
+		name = MODEL_NAME,
+		data = {
+			visible = false,
+			title = "", status = "", footer = "", center1 = "", center2 = "",
+			entries = entries,
+			pick = function(event) PickAt(event) end,
+		},
+	})
+	if not document then
+		widgetHandler:RemoveWidget(widget)
+		return
+	end
+
 	if factionHandoff.waiting then
 		Spring.Echo("[MCL TexMods] Direct launch detected; waiting for MC:L Faction Change to complete before opening paint selection.")
 	else
@@ -408,9 +444,10 @@ end
 
 function widget:ViewResize()
 	RefreshGeometry()
+	if MCLUI then MCLUI.UpdateScale() end
 end
 
-function widget:Update(dt)
+local function UpdateState(dt)
 	if completed then return end
 	dt = dt or 0
 
@@ -506,6 +543,156 @@ function widget:Update(dt)
 	end
 end
 
+local function RmlPreview(texmod)
+	local path = previewPaths[texmod]
+	if not path then return nil end
+	if VFS.FileExists(RML_PREVIEW_DIR .. texmod .. ".png") then
+		return "/" .. RML_PREVIEW_DIR .. texmod .. ".png"
+	end
+	return "/" .. path
+end
+
+-- Grey wedges (0.10, hovered 0.18) with 2 degree gaps, as a conic-gradient.
+-- gl angles run counter-clockwise from +x with entry 1 on top; CSS conic
+-- angles run clockwise from the top, so entry i sits at -(i-1) sectors.
+local function WedgeGradient(alpha, hoverAlpha, grey)
+	local count = #allowedTexmods
+	local sector = 360 / count
+	local gap = math.deg(WEDGE_GAP_RADIANS)
+	if sector * 0.5 - gap < math.deg(0.02) then gap = sector * 0.04 end
+	local stops = {}
+	for j = 0, count - 1 do
+		local index = ((count - j) % count) + 1
+		local a = alpha
+		if hoverAlpha and index == hoveredIndex then a = hoverAlpha end
+		local col = string.format("#%02x%02x%02x%02x", grey, grey, grey, floor(a * 255 + 0.5))
+		local s0, s1 = j * sector, (j + 1) * sector
+		stops[#stops + 1] = string.format("#00000000 %.3fdeg, #00000000 %.3fdeg, %s %.3fdeg, %s %.3fdeg, #00000000 %.3fdeg",
+			s0, s0 + gap, col, s0 + gap, col, s1 - gap, s1 - gap)
+	end
+	return string.format("conic-gradient(from %.3fdeg, %s, #00000000 360deg)", -0.5 * sector, table.concat(stops, ", "))
+end
+
+local function Px(v) return string.format("%dpx", floor(v + 0.5)) end
+
+-- Push the current state into the document (only what changed).
+local function UpdateDocument()
+	if not model then return end
+	local show = menuVisible and not completed
+	if model.visible ~= show then model.visible = show end
+	if not show then shownKey = nil return end
+
+	local count = #allowedTexmods
+	local key = table.concat(allowedTexmods, ",") .. "|" .. vsx .. "x" .. vsy .. "|" .. tostring(hoveredIndex)
+	if key ~= shownKey then
+		shownKey = key
+		local size = outerRadius * 2
+		local radial = document:GetElementById("radial")
+		if radial then
+			radial.style.left = Px(centerX - outerRadius)
+			radial.style.top = Px((vsy - centerY) - outerRadius)
+			radial.style.width = Px(size)
+			radial.style.height = Px(size)
+		end
+		local ring = document:GetElementById("ring")
+		if ring then
+			ring.style["border-radius"] = Px(outerRadius)
+			ring.style.decorator = WedgeGradient(0.10, 0.18, 140)
+			ring.style["mask-image"] = string.format("radial-gradient(circle closest-side, #00000000 %.2f%%, #000000ff %.2f%%)",
+				100 * innerRadius / outerRadius, 100 * innerRadius / outerRadius)
+		end
+		local rim = document:GetElementById("rim")
+		if rim then
+			rim.style["border-radius"] = Px(outerRadius)
+			rim.style.decorator = WedgeGradient(0.18, nil, 209)
+			local edge = 100 * (outerRadius - max(1, scale)) / outerRadius
+			rim.style["mask-image"] = string.format("radial-gradient(circle closest-side, #00000000 %.2f%%, #000000ff %.2f%%)", edge, edge)
+		end
+		local center = document:GetElementById("center")
+		if center then
+			center.style.left = Px(outerRadius - centerRadius)
+			center.style.top = Px(outerRadius - centerRadius)
+			center.style.width = Px(centerRadius * 2)
+			center.style.height = Px(centerRadius * 2)
+			center.style["border-radius"] = Px(centerRadius)
+			center.style["border-width"] = Px(max(1, 1.5 * scale))
+		end
+		local c1, c2 = document:GetElementById("center1"), document:GetElementById("center2")
+		if c1 then c1.style.top = Px(centerRadius - 5 * scale - 15 * scale * 0.8) c1.style["font-size"] = Px(15 * scale) end
+		if c2 then c2.style.top = Px(centerRadius + 16 * scale - 10 * scale * 0.8) c2.style["font-size"] = Px(10 * scale) end
+		local function Caption(id, up, fontSize)
+			local el = document:GetElementById(id)
+			if el then
+				el.style.top = Px(outerRadius - up - fontSize * scale * 0.8)
+				el.style["font-size"] = Px(fontSize * scale)
+			end
+		end
+		Caption("title", titleOffset, 22)
+		Caption("status", statusOffset, 12)
+		Caption("footer", -titleOffset + 18 * scale, 11)
+
+		local entries = {}
+		local sector = twoPi / max(1, count)
+		local imageSize = previewSize
+		if count >= 11 then
+			imageSize = imageSize * 0.72
+		elseif count >= 9 then
+			imageSize = imageSize * 0.84
+		end
+		local fontSize = max(10, floor((count >= 10 and 11 or count >= 8 and 12 or 14) * scale))
+		for i = 1, MAX_ENTRIES do
+			local texmod = allowedTexmods[i]
+			if texmod then
+				local centerAngle = (pi * 0.5) + ((i - 1) * sector)
+				local src = RmlPreview(texmod)
+				entries[i] = {
+					show = true, show_img = src ~= nil, src = src or "",
+					hovered = i == hoveredIndex,
+					img_x = floor(outerRadius + cos(centerAngle) * previewRadius - imageSize * 0.5 + 0.5),
+					img_y = floor(outerRadius - sin(centerAngle) * previewRadius - imageSize * 0.5 + 0.5),
+					img_size = floor(imageSize + 0.5),
+					text_x = floor(outerRadius + cos(centerAngle) * textRadius + 0.5),
+					text_y = floor(outerRadius - sin(centerAngle) * textRadius - fontSize * 0.5 + 0.5),
+					font = fontSize,
+					label = PrettyName(texmod),
+				}
+			else
+				entries[i] = { show = false, show_img = false, src = "", hovered = false,
+					img_x = 0, img_y = 0, img_size = 0, text_x = 0, text_y = 0, font = 10, label = "" }
+			end
+		end
+		model.entries = entries
+	end
+
+	local title = CanonicalSideCaption()
+	local status = debugAll and "Debug mode: showing every paint scheme in Gamedata/texmods.lua" or "Choose a force paint scheme - missing overrides use the model's native texture"
+	local remaining = max(0, ceil(SELECTION_TIMEOUT - selectionElapsed))
+	local footer = "LMB SELECT     ESC KEEP CURRENT     TEAM DEFAULT IN " .. remaining .. "s"
+	local center1, center2
+	if pendingSelection then
+		center1, center2 = "APPLYING", PrettyName(pendingSelection)
+	else
+		center1, center2 = PrettyName(currentSelection), "CURRENT"
+	end
+	if model.title ~= title then model.title = title end
+	if model.status ~= status then model.status = status end
+	if model.footer ~= footer then model.footer = footer end
+	if model.center1 ~= center1 then model.center1 = center1 end
+	if model.center2 ~= center2 then model.center2 = center2 end
+end
+
+-- Left click on the menu (RmlUi gets clicks before widgets now).
+PickAt = function(event)
+	if not menuVisible or completed then return end
+	local p = event and event.parameters or {}
+	if p.button and p.button ~= 0 then return end -- RmlUi: 0 = left
+	local index = FindHoveredIndex(p.mouse_x or -1, vsy - (p.mouse_y or -1))
+	if index then
+		SelectTexmod(allowedTexmods[index])
+	end
+end
+
+--[==[ 2026-12: old gl drawing and mouse handling, replaced by RmlUi above
 function widget:DrawScreen()
 	if not menuVisible or completed then return end
 
@@ -554,6 +741,25 @@ function widget:MouseMove(mx, my)
 	if menuVisible and not completed then
 		hoveredIndex = FindHoveredIndex(mx, my)
 	end
+end
+--]==]
+
+function widget:Update(dt)
+	if not model then return end
+	MCLUI.Poll()
+	UpdateState(dt)
+	if menuVisible and not completed then
+		local mx, my = Spring.GetMouseState()
+		hoveredIndex = FindHoveredIndex(mx, my)
+	end
+	UpdateDocument()
+end
+
+function widget:Shutdown()
+	if MCLUI then
+		MCLUI.CloseDocument(document, model and MODEL_NAME)
+	end
+	document, model = nil, nil
 end
 
 function widget:KeyPress(key)

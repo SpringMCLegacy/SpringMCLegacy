@@ -1,0 +1,186 @@
+<rml>
+<head>
+	<title>MC:L Unit Deck</title>
+	<link type="text/rcss" href="mcl.rcss"/>
+	<style>
+		/* Same place and proportions as the Chili deck: bottom-right corner,
+		   15% x 25% of the screen. Ctrl+drag moves it; the spot is saved. */
+		#deck {
+			right: 0;
+			top: 75%;
+			width: 15%;
+			height: 25%;
+		}
+
+		/* Lance tabs: Chili buttons with 10px tiles, black (available),
+		   red (locked) or green (current); grey text, white when current. */
+		.tab {
+			position: absolute;
+			top: 0;
+			height: 15%;
+			font-size: 13dp; /* Battletech Oldstyle is all caps and wide: 22dp spilled out of the tabs */
+			font-family: "Battletech Oldstyle"; /* same face as the ticket/timer/resource HUD */
+			font-weight: normal;
+			font-effect: outline(2dp #000000);
+			color: #666666;
+			image-color: #000000ff;
+			decorator: ninepatch(mcl-btn-bk-outer, mcl-btn-bk-inner, 10dp);
+		}
+		.tab .fg { decorator: ninepatch(mcl-btn-fg-outer, mcl-btn-fg-inner, 10dp); }
+		.tab.locked { image-color: #ff1a1aff; }
+		.tab.current { image-color: #00ff00ff; color: #ffffff; }
+		/* a disabled lance opened for viewing */
+		.tab.viewing { color: #ffffff; }
+		/* while dragging a mech over a tab: orange = it can go there, red = it can't */
+		.tab.drop-ok { image-color: #ffb31aff; color: #ffffff; }
+		.tab.drop-no { image-color: #ff1a1aff; color: #666666; }
+		.tab .caption {
+			position: absolute;
+			left: 0; right: 0; top: 50%;
+			text-align: center;
+			white-space: nowrap;
+			transform: translateY(-50%);
+		}
+		#tab1 { left: 0%;  width: 29%; }
+		#tab2 { left: 28%; width: 29%; }
+		#tab3 { left: 56%; width: 29%; }
+		#tab4 { left: 84%; width: 15%; }
+
+		/* Lance area: Chili Window tinted grey holding a grey ScrollPanel. */
+		#set {
+			position: absolute;
+			left: 0; right: 0;
+			top: 15%;
+			height: 85%;
+			image-color: #666666ff;
+			pointer-events: auto;   /* the panel blocks map clicks, like Chili did */
+		}
+		#lance {
+			position: absolute;
+			left: 0; right: 0; top: 0; bottom: 0;
+			image-color: #666666ff;
+		}
+
+		/* 2 x 2 mech tiles */
+		.tile {
+			position: absolute;
+			width: 48%;
+			height: 48%;
+		}
+		.slot1 { left: 2%;  top: 2%;  }
+		.slot2 { left: 50%; top: 2%;  }
+		.slot3 { left: 2%;  top: 50%; }
+		.slot4 { left: 50%; top: 50%; }
+
+		/* Single-row mode (Ctrl + the triangle in the top-right corner): the four
+		   tiles side by side. Tiles and tabs keep their on-screen size, so the deck
+		   is twice as wide and a bit over half as tall. */
+		#deck.row { width: 30%; height: 14.375%; }
+		#deck.row .tab { height: 26.087%; }
+		#deck.row #set { top: 26.087%; height: 73.913%; }
+		#deck.row #tab1 { left: 0%;  width: 14.5%; }
+		#deck.row #tab2 { left: 14%; width: 14.5%; }
+		#deck.row #tab3 { left: 28%; width: 14.5%; }
+		#deck.row #tab4 { left: 42%; width: 7.5%; }
+		#deck.row .tile { top: 2%; width: 24%; height: 96%; }
+		#deck.row .slot1 { left: 0.8%; }
+		#deck.row .slot2 { left: 25.6%; }
+		#deck.row .slot3 { left: 50.4%; }
+		#deck.row .slot4 { left: 75.2%; }
+		#row-toggle { right: 0; top: 0; }
+
+		/* keep the pic's own aspect: height as before, width from the image ratio */
+		.tile .pic {
+			position: absolute;
+			left: 50%; top: 10%;
+			width: auto; height: 80%;
+			transform: translateX(-50%);
+			image-color: #ffffffff;
+		}
+		.tile.transported .pic { image-color: #ff1a1aff; }
+		.tile .name {
+			position: absolute;
+			left: 10%;
+			top: 20%;
+			font-size: 12dp;
+			white-space: nowrap;
+		}
+		.tile .hp {
+			position: absolute;
+			left: 5%;
+			top: 0;
+			width: 90%;
+			height: 20%;
+			image-color: #000000ff;
+			font-size: 12dp;
+			font-effect: outline(2dp #000000);
+		}
+		.tile .hp .mcl-bar-fill { image-color: #00ff00ff; }
+
+		/* The clickable layer on top: a clear Chili button, so the tile only
+		   lights up orange under the mouse, as before. */
+		.tile .hit {
+			position: absolute;
+			left: 0; top: 0; right: 0; bottom: 0;
+			image-color: #00000000;
+		}
+
+		/* Drag a tile to another slot, or onto another lance's tab. Not with Ctrl
+		   held (that moves the whole deck) and not in a disabled lance. */
+		.tile { drag: drag; }
+		.mcl-move .tile, #deck.locked .tile { drag: none; }
+		.tile.dragging { z-index: 20; opacity: 0.8; }
+
+		/* Disabled lance being viewed: subtle red over the tiles, and it takes
+		   the clicks so nothing in it can be used. */
+		#locked-tint {
+			position: absolute;
+			left: 0; top: 0; right: 0; bottom: 0;
+			background-color: #ff00002e;
+			z-index: 10;
+		}
+	</style>
+</head>
+<body data-model="mcl_unit_deck">
+	<div id="deck" class="mcl-hud" data-class-row="single_row" data-class-locked="locked">
+		<div id="set" class="mcl-window">
+			<div id="lance" class="mcl-scroll">
+				<div data-for="t : tiles" data-if="t.present" class="tile"
+					data-class-slot1="it_index == 0" data-class-slot2="it_index == 1"
+					data-class-slot3="it_index == 2" data-class-slot4="it_index == 3"
+					data-class-transported="t.transported" data-attr-slot="it_index">
+					<img class="pic" data-attr-src="t.pic"/>
+					<div class="mcl-bar mcl-thin hp">
+						<div class="mcl-bar-fill" data-style-width="t.hp_pct + '%'"></div>
+						<div class="mcl-bar-text">{{t.hp_text}}</div>
+					</div>
+					<div class="name">{{t.name}}</div>
+					<div class="mcl-btn hit" data-event-click="select_unit(it_index)" data-event-dblclick="track_unit(it_index)">
+						<div class="fg"></div>
+					</div>
+				</div>
+				<div class="mcl-scroll-border"></div>
+			</div>
+			<div id="locked-tint" data-if="locked"></div>
+		</div>
+		<div id="tab1" class="mcl-btn tab" data-class-locked="tab_state[0] == 'locked' || tab_state[0] == 'viewlocked'" data-class-viewing="tab_state[0] == 'viewlocked'" data-class-current="tab_state[0] == 'current'"
+			data-event-click="select_lance(1)" data-event-dblclick="view_lance()">
+			<div class="fg"></div><div class="caption">Alpha</div>
+		</div>
+		<div id="tab2" class="mcl-btn tab" data-class-locked="tab_state[1] == 'locked' || tab_state[1] == 'viewlocked'" data-class-viewing="tab_state[1] == 'viewlocked'" data-class-current="tab_state[1] == 'current'"
+			data-event-click="select_lance(2)" data-event-dblclick="view_lance()">
+			<div class="fg"></div><div class="caption">Bravo</div>
+		</div>
+		<div id="tab3" class="mcl-btn tab" data-class-locked="tab_state[2] == 'locked' || tab_state[2] == 'viewlocked'" data-class-viewing="tab_state[2] == 'viewlocked'" data-class-current="tab_state[2] == 'current'"
+			data-event-click="select_lance(3)" data-event-dblclick="view_lance()">
+			<div class="fg"></div><div class="caption">Charlie</div>
+		</div>
+		<div id="tab4" class="mcl-btn tab" data-class-locked="tab_state[3] == 'locked' || tab_state[3] == 'viewlocked'" data-class-viewing="tab_state[3] == 'viewlocked'" data-class-current="tab_state[3] == 'current'"
+			data-event-click="select_lance(4)" data-event-dblclick="view_lance()">
+			<div class="fg"></div><div class="caption">S</div>
+		</div>
+		<!-- down: fold into one row; up: back to two rows of two -->
+		<div id="row-toggle" class="mcl-toggle" data-class-up="single_row" data-event-click="toggle_rows()"></div>
+	</div>
+</body>
+</rml>

@@ -16,7 +16,7 @@
 --      J       = native MCL jump targeting
 --      LMB     = fire all eligible offensive weapons / confirm an in-range jump
 --      Wheel   = zoom within shooter-camera limits
---      1/2/3   = select Shooter weapon group
+--      1-7     = select Shooter weapon group (group 1 on entering)
 --      N / 0   = no group; all manageable weapons active
 --      Alt     = hold for Unit Card / weapon-group configuration cursor
 --      R       = native MCL Radar / Stealth state cycle
@@ -530,6 +530,7 @@ local ShooterUI = {
     keyOne = string.byte("1"),
     keyTwo = string.byte("2"),
     keyThree = string.byte("3"),
+    groupCount = 7, -- weapon groups 1..7 (mcl_gui_shooter_weapon_groups.lua shows 7 buttons)
     altKey = (KEYSYMS and (KEYSYMS.ALT or KEYSYMS.LALT)) or 0x134,
     configMode = false,
 
@@ -1890,7 +1891,7 @@ function ShooterUI.EnsureGroups(unitID)
         ShooterUI.weaponGroupsByLoadout[key] = groups
     end
 
-    for groupNum = 1, 3 do
+    for groupNum = 1, ShooterUI.groupCount do
         if type(groups[groupNum]) ~= "table" then
             groups[groupNum] = {}
         end
@@ -1902,7 +1903,7 @@ function ShooterUI.EnsureGroups(unitID)
 
     for weaponNum = 1, #weapons do
         if ShooterUI.IsManageableWeapon(unitID, weaponNum) then
-            for groupNum = 1, 3 do
+            for groupNum = 1, ShooterUI.groupCount do
                 if groups[groupNum][weaponNum] == nil then
                     groups[groupNum][weaponNum] = true
                 else
@@ -2004,7 +2005,7 @@ end
 function ShooterUI.SelectWeaponGroup(groupNum)
     groupNum = tonumber(groupNum)
 
-    if not groupNum or groupNum < 0 or groupNum > 3 then
+    if not groupNum or groupNum < 0 or groupNum > ShooterUI.groupCount then
         return false
     end
 
@@ -2134,7 +2135,7 @@ function ShooterUI.ExtractGroupNumber(optLine, optWords)
             local value = tonumber(optWords[i])
             if value then
                 value = math.floor(value)
-                if value >= 0 and value <= 3 then
+                if value >= 0 and value <= ShooterUI.groupCount then
                     return value
                 end
             end
@@ -2151,7 +2152,7 @@ function ShooterUI.ExtractGroupNumber(optLine, optWords)
 
         if value then
             value = math.floor(value)
-            if value >= 0 and value <= 3 then
+            if value >= 0 and value <= ShooterUI.groupCount then
                 return value
             end
         end
@@ -2377,7 +2378,7 @@ local function EnterShooterMode()
 	ShooterUI.pendingWeaponStates = {}
 	ShooterUI.CapturePreShooterWeaponStates(controlledUnitID)
 	ShooterUI.EnsureGroups(controlledUnitID)
-	ShooterUI.activeWeaponGroup = 0
+	ShooterUI.activeWeaponGroup = 1 -- groups start at 1 (every weapon on until edited)
 
 	SendEnter(controlledUnitID)
 	ShooterUI.ApplyActiveGroup()
@@ -2685,7 +2686,7 @@ function widget:Update(dt)
 	-------------------------------------------------------------------------
 	-- Aim first, then use the current aim direction for camera leash.
 	-- Alt UI mode intentionally freezes the last aim solution and does not
-	-- send new AIM messages while the pointer is being used for Chili UI.
+	-- send new AIM messages while the pointer is being used for the (RmlUi) UI.
 	-------------------------------------------------------------------------
 
 	if fireFlashTimer > 0 then
@@ -2762,14 +2763,9 @@ function widget:KeyPress(key, mods, isRepeat, label, unicode, scanCode, actions)
 
 
 	if not isRepeat then
-		if key == ShooterUI.keyOne then
-			ShooterUI.SelectWeaponGroup(1)
-			return true
-		elseif key == ShooterUI.keyTwo then
-			ShooterUI.SelectWeaponGroup(2)
-			return true
-		elseif key == ShooterUI.keyThree then
-			ShooterUI.SelectWeaponGroup(3)
+		local digit = key - ShooterUI.keyZero
+		if digit >= 1 and digit <= ShooterUI.groupCount then
+			ShooterUI.SelectWeaponGroup(digit)
 			return true
 		elseif key == ShooterUI.keyZero or key == ShooterUI.keyNone then
 			ShooterUI.SelectWeaponGroup(0)
@@ -3721,7 +3717,7 @@ function widget:DrawScreen()
 	)
 
 	gl.Text(
-		"W/S Forward-Reverse   A/D Yaw   Shift Run   Mouse Aim   LMB Fire   RMB Look/Pan   Alt Unit Card   1/2/3 Groups   0/N All   J Jump   R Radar/Stealth   E Exit",
+		"W/S Forward-Reverse   A/D Yaw   Shift Run   Mouse Aim   LMB Fire   RMB Look/Pan   Alt Unit Card   1-7 Groups   0/N All   J Jump   R Radar/Stealth   E Exit",
 		24,
 		vsy - 62,
 		13,

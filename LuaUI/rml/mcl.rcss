@@ -1,0 +1,258 @@
+/*
+	MCL shared RmlUi stylesheet.
+	Part 1: minimal HTML4 base (RmlUi ships no default styles).
+	Part 2: the MCL look, reproducing the Chili "Robocracy" skin MCL used:
+	        nine-patch tech_button_bk tinted by the control colour, the
+	        tech_button_fg frame lit orange on hover, FreeSans Bold white text
+	        with a shadow.
+	Link from a document with:  <link type="text/rcss" href="mcl.rcss"/>
+*/
+
+/* ---------- Part 1: base ---------- */
+
+body, div, p, h1, h2, h3, h4, form, handle, tabset, tabs, panels, panel, table, tr {
+	display: block;
+}
+span, em, strong, b, i, label { display: inline; }
+table { display: table; }
+tr { display: table-row; }
+td { display: table-cell; }
+b, strong { font-weight: bold; }
+i, em { font-style: italic; }
+
+/* The body covers the screen but must never eat clicks meant for the map:
+   only panels (class mcl-panel) take the mouse. */
+body {
+	position: absolute;
+	left: 0; top: 0;
+	width: 100%; height: 100%;
+	margin: 0; padding: 0;
+	pointer-events: none;
+	font-family: FreeSans;
+	font-weight: bold;
+	font-size: 14dp;
+	color: #ffffff;
+	font-effect: shadow(1dp 1dp #000000c0);
+}
+
+/* F5 (hide interface): set by mcl_rml.lua on every MCL document */
+body.mcl-gui-hidden { display: none; }
+
+/* ---------- Part 2: MCL / Robocracy look ---------- */
+
+@spritesheet mcl-skin-button-bk {
+	src: skin/tech_button_bk.png;
+	mcl-btn-bk-outer: 0px 0px 64px 64px;
+	mcl-btn-bk-inner: 22px 22px 20px 20px;
+}
+@spritesheet mcl-skin-button-fg {
+	src: skin/tech_button_fg.png;
+	mcl-btn-fg-outer: 0px 0px 64px 64px;
+	mcl-btn-fg-inner: 22px 22px 20px 20px;
+}
+@spritesheet mcl-skin-panel {
+	src: skin/tech_button.png;
+	mcl-panel-outer: 0px 0px 64px 64px;
+	mcl-panel-inner: 22px 22px 20px 20px;
+}
+
+@spritesheet mcl-skin-window {
+	src: skin/tech_dragwindow.png;
+	mcl-window-outer: 0px 0px 128px 128px;
+	mcl-window-inner: 62px 62px 4px 4px;
+}
+@spritesheet mcl-skin-scroll-bg {
+	src: skin/panel2_bg.png;
+	mcl-scroll-bg-outer: 0px 0px 64px 32px;
+	mcl-scroll-bg-inner: 14px 14px 36px 4px;
+}
+@spritesheet mcl-skin-scroll-border {
+	src: skin/panel2_border.png;
+	mcl-scroll-border-outer: 0px 0px 64px 32px;
+	mcl-scroll-border-inner: 14px 14px 36px 4px;
+}
+@spritesheet mcl-skin-bar-empty {
+	src: skin/tech_progressbar_empty.png;
+	mcl-bar-empty-outer: 0px 0px 64px 32px;
+	mcl-bar-empty-inner: 10px 10px 44px 12px;
+}
+@spritesheet mcl-skin-bar-full {
+	src: skin/tech_progressbar_full.png;
+	mcl-bar-full-outer: 0px 0px 64px 32px;
+	mcl-bar-full-inner: 10px 10px 44px 12px;
+}
+
+/* A window: Chili Window (tech_dragwindow.png, 62px tiles). image-color tints. */
+.mcl-window {
+	decorator: ninepatch(mcl-window-outer, mcl-window-inner, 62dp);
+	image-color: #ffffffff;
+}
+
+/* Chili controls lay children out inside their padding; put children in a
+   .mcl-client (8dp = Chili's usual window padding) to get the same %s. */
+.mcl-client {
+	position: absolute;
+	left: 8dp; top: 8dp; right: 8dp; bottom: 8dp;
+}
+
+/* A scroll panel: Chili ScrollPanel. Background tinted by image-color; add a
+   <div class="mcl-scroll-border"/> as the LAST child for the white frame. */
+.mcl-scroll {
+	position: relative;
+	decorator: ninepatch(mcl-scroll-bg-outer, mcl-scroll-bg-inner, 14dp);
+	image-color: #ffffffff;
+}
+.mcl-scroll-border {
+	position: absolute;
+	left: 0; top: 0; right: 0; bottom: 0;
+	decorator: ninepatch(mcl-scroll-border-outer, mcl-scroll-border-inner, 14dp);
+	image-color: #ffffffff;
+	pointer-events: none;
+}
+
+/* A progress bar: Chili Progressbar.
+   <div class="mcl-bar"><div class="mcl-bar-fill" style="width: 40%"/>
+        <div class="mcl-bar-text">caption</div></div>
+   .mcl-bar image-color = background colour, .mcl-bar-fill image-color = bar colour. */
+.mcl-bar {
+	position: relative;
+	decorator: ninepatch(mcl-bar-empty-outer, mcl-bar-empty-inner, 10dp);
+	image-color: #ffffffff;
+}
+.mcl-bar-fill {
+	position: absolute;
+	left: 0; top: 0; bottom: 0;
+	decorator: ninepatch(mcl-bar-full-outer, mcl-bar-full-inner, 10dp);
+	image-color: #00ff00ff;
+}
+/* Thin bars: Chili shrinks the 10px tiles on bars under 20px tall. */
+.mcl-bar.mcl-thin {
+	decorator: ninepatch(mcl-bar-empty-outer, mcl-bar-empty-inner, 5dp);
+}
+.mcl-thin .mcl-bar-fill {
+	decorator: ninepatch(mcl-bar-full-outer, mcl-bar-full-inner, 5dp);
+}
+.mcl-bar-text {
+	position: absolute;
+	left: 0; right: 0; top: 50%;
+	transform: translateY(-50%);
+	text-align: center;
+	white-space: nowrap;
+}
+
+/* A panel: Chili Panel (tech_button.png, tinted). Set image-color to tint. */
+.mcl-panel {
+	position: absolute;
+	box-sizing: border-box;
+	pointer-events: auto;
+	drag: none;
+	decorator: ninepatch(mcl-panel-outer, mcl-panel-inner, 22dp);
+	image-color: #ffffffff;
+}
+
+/* A button: Chili Button. image-color on .mcl-btn tints the background;
+   the .fg child is the frame, hidden (Chili borderColor alpha 0) until hover. */
+.mcl-btn {
+	position: relative;
+	pointer-events: auto;
+	text-align: center;
+	decorator: ninepatch(mcl-btn-bk-outer, mcl-btn-bk-inner, 22dp);
+	image-color: #ffffffb3;
+	cursor: default;
+}
+.mcl-btn .fg {
+	position: absolute;
+	left: 0; top: 0; right: 0; bottom: 0;
+	decorator: ninepatch(mcl-btn-fg-outer, mcl-btn-fg-inner, 22dp);
+	image-color: #ffffff00;
+}
+/* Chili focusColor {1, 0.7, 0.1, 0.8} on hover, for both layers.
+   "body" raises specificity so hover beats per-widget state colours. */
+body .mcl-btn:hover,
+body .mcl-btn:hover .fg {
+	image-color: #ffb31acc;
+}
+/* Chili pressed: colour x0.4 */
+body .mcl-btn:active {
+	image-color: #66470acc;
+}
+
+/* Small controls: Chili shrinks the 22px tiles when a control is smaller
+   than 44px, so small buttons use thinner edges. */
+.mcl-btn.mcl-small {
+	decorator: ninepatch(mcl-btn-bk-outer, mcl-btn-bk-inner, 7dp);
+}
+.mcl-small .fg {
+	decorator: ninepatch(mcl-btn-fg-outer, mcl-btn-fg-inner, 7dp);
+}
+.mcl-panel.mcl-small {
+	decorator: ninepatch(mcl-panel-outer, mcl-panel-inner, 7dp);
+}
+
+/* Hover tooltip: put <div class="mcl-tip">text</div> inside a control. */
+.mcl-tip {
+	display: none;
+	position: absolute;
+	right: 0;
+	bottom: 110%;
+	padding: 3dp 6dp;
+	white-space: nowrap;
+	font-size: 12dp;
+	background-color: #000000d0;
+	border: 1dp #ffb31a80;
+	pointer-events: none;
+}
+.mcl-btn:hover .mcl-tip { display: block; }
+
+/* A HUD block: text or gauges drawn straight on the screen, no frame. It
+   never takes the mouse, except while Ctrl is held so it can be moved. */
+.mcl-hud {
+	position: absolute;
+	box-sizing: border-box;
+	pointer-events: none;
+	drag: none;
+}
+
+/* Ctrl held: panels can be dragged from anywhere, controls pass the drag up,
+   and an outline shows what can be moved. */
+.mcl-move .mcl-panel {
+	pointer-events: auto;
+	drag: drag;
+	border: 1dp #ffb31aa0;
+}
+.mcl-move .mcl-hud {
+	pointer-events: auto;
+	drag: drag;
+	border: 1dp #ffb31aa0;
+	background-color: #00000060;
+}
+/* Any other element that should move with Ctrl+drag (e.g. a window). */
+.mcl-move .mcl-drag {
+	pointer-events: auto;
+	drag: drag;
+	border: 1dp #ffb31aa0;
+}
+.mcl-move .mcl-btn { drag: none; }
+.mcl-move .mcl-tip { display: none; }
+
+/* Resize grips and layout toggles (bitmaps/ui/infocard/resize.png, whose top
+   is the direction it points): only shown while Ctrl is held (move mode).
+   Grips are dragged and point out of their corner; toggles are clicked. */
+.mcl-grip, .mcl-toggle {
+	display: none;
+	position: absolute;
+	width: 18dp; height: 18dp;
+	pointer-events: auto;
+	z-index: 10;
+	decorator: image(skin/resize.png);
+	image-color: #ffffffff;
+}
+.mcl-move .mcl-grip { display: block; drag: drag; }
+.mcl-move .mcl-toggle { display: block; drag: none; }
+.mcl-grip.tl { left: 0; top: 0;     transform: rotate(-45deg); }
+.mcl-grip.tr { right: 0; top: 0;    transform: rotate(45deg); }
+.mcl-grip.bl { left: 0; bottom: 0;  transform: rotate(-135deg); }
+.mcl-grip.br { right: 0; bottom: 0; transform: rotate(135deg); }
+.mcl-toggle    { transform: rotate(-135deg); } /* bottom left: fold into one row */
+.mcl-toggle.up { transform: rotate(45deg); }   /* top right: back to two rows */
+.mcl-grip:hover, .mcl-toggle:hover { image-color: #ffb31aff; }

@@ -1,0 +1,21 @@
+<rml>
+<head>
+	<title>MC:L Tooltip</title>
+	<link type="text/rcss" href="mcl.rcss"/>
+	<style>
+		/* Bottom-left, five 18dp rows of 14dp outlined text, as before. */
+		#tooltip {
+			left: 4dp;
+			bottom: 4dp;
+			white-space: nowrap;
+			font-effect: outline(1dp #000000);
+		}
+		.row { height: 18dp; line-height: 18dp; }
+	</style>
+</head>
+<body data-model="mcl_tooltip">
+	<div id="tooltip" class="mcl-hud">
+		<div class="row" data-for="line : lines" data-rml="line"></div>
+	</div>
+</body>
+</rml>

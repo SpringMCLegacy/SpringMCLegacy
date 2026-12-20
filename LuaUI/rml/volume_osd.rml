@@ -1,0 +1,47 @@
+<rml>
+<head>
+	<title>MC:L Volume OSD</title>
+	<link type="text/rcss" href="mcl.rcss"/>
+	<style>
+		/* Same size and place as the gl version: vsx/3 from the left, vsy/6
+		   from the bottom, vsx/2.5 wide, vsy/25.6 tall, 50 boxes. */
+		#volume {
+			left: 33.333%;
+			bottom: 16.667%;
+			width: 40%;
+			height: 3.906%;
+			background-color: #0000001a;
+		}
+		#volume-label {
+			position: absolute;
+			left: 5dp;
+			bottom: 100%;
+			margin-bottom: 5dp;
+			white-space: nowrap;
+			color: #80ff80;
+		}
+		.box {
+			float: left;
+			position: relative;
+			width: 2%;
+			height: 100%;
+		}
+		.box .cell {
+			position: absolute;
+			left: 0; right: 2dp; top: 0; bottom: 0;    /* 2px box spacing */
+			background-color: #4d4d4d99;                /* empty: 0.3 grey, 0.6 alpha */
+		}
+		.box.on .cell {
+			background-color: #1ed600;                  /* filled: (0.1, 0.7, 0) x 1.2 */
+			border: 1dp #4d4d4d99;
+			border-left: 1dp #1ab300;                   /* 1px edge at (0.1, 0.7, 0) */
+		}
+	</style>
+</head>
+<body data-model="mcl_volume_osd">
+	<div id="volume" class="mcl-hud" data-visible="visible" data-style-opacity="alpha">
+		<div id="volume-label">Volume: {{volume}}%</div>
+		<div class="box" data-for="b : boxes" data-class-on="b"><div class="cell"></div></div>
+	</div>
+</body>
+</rml>

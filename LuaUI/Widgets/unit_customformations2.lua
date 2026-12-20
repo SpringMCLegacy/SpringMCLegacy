@@ -107,7 +107,7 @@ local spGetSelUnitsSorted	= Spring.GetSelectedUnitsSorted
 local spGiveOrder			= Spring.GiveOrder
 local spGetUnitDefID 		= Spring.GetUnitDefID
 local spGetUnitIsTransporting = Spring.GetUnitIsTransporting
-local spGetCommandQueue		= Spring.GetCommandQueue
+local spGetCommandQueue		= Spring.GetUnitCommands or Spring.GetCommandQueue -- GetCommandQueue is deprecated in Recoil
 local spGiveOrderToUnit   	= Spring.GiveOrderToUnit
 local spGetUnitPosition		= Spring.GetUnitPosition
 

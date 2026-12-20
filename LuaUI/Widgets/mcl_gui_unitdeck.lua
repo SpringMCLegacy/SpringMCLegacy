@@ -27,30 +27,43 @@ local clear = { 0.0, 0.0, 0.0, 0.0}
 local olive = { 0.25, 0.3, 0.1, 1.0}
 local red = { 1.0, 0.1, 0.1, 1.0}
 
--- windows
-local deckWindow
--- child windows
-local cardSection
-
--- TODO: until we get scaling of font size within elements this will have to do
-local vsx,vsy = gl.GetViewSizes()
-
-local fontSizes	={	large	= vsx/87.27272727272727,
-					medium	= vsx/160,
-					small	= vsx/240,}
-					
--- unit buttons
-local units	= {}
-local unitIdCache	= {}
-local deckSets		= {}
-local deckButtons	= {}
+-- 2026-12: drawn with RmlUi (LuaUI/rml/unit_deck.rml) instead of Chili. Same
+-- tabs, 2x2 tiles, clicks and double-clicks. Hold Ctrl and drag to move it.
+local RML_FILE   = "LuaUI/rml/unit_deck.rml"
+local MODEL_NAME = "mcl_unit_deck"
+local MCLUI, document, model
+local savedPositions = {}
 
 local currentLance  = 1
 local maxLance = 1
 local sLance = false
-local noUnit		= ":cl:bitmaps/ui/infocard/no_unit.png"
+local noUnit		= "/bitmaps/ui/infocard/no_unit.png"
 
-local testColors	= { {1,0,0,1}, {0,1,0,1}, {0,0,1,1},}
+-- Unit pictures go through RmlUi's own <img> (the engine's <texture> element
+-- often stayed blank when a tile's picture changed). Same lookup as the engine's
+-- build pictures: buildPic, else unitpics/<name>.dds/.png/.pcx/.bmp.
+local unitPicCache = {}
+local function UnitPic(unitDefId)
+	local pic = unitPicCache[unitDefId]
+	if pic then return pic end
+	local ud = UnitDefs[unitDefId]
+	pic = noUnit
+	if ud then
+		if ud.buildpicname and ud.buildpicname ~= "" then
+			pic = "/unitpics/" .. ud.buildpicname
+		else
+			for _, ext in ipairs({".dds", ".png", ".pcx", ".bmp"}) do
+				if VFS.FileExists("unitpics/" .. ud.name .. ext) then
+					pic = "/unitpics/" .. ud.name .. ext
+					break
+				end
+			end
+		end
+	end
+	unitPicCache[unitDefId] = pic
+	return pic
+end
+
 local lanceNames	= {"Alpha", "Bravo", "Charlie", "S"}
 --adding reverse lookup
 for k,v in pairs(lanceNames)do
@@ -61,189 +74,43 @@ local lances = {}
 for i = 1, 4 do
 	lances[i] = {}
 end
--- getting font in scale with screen
+
+-- unit IDs shown in the 4 tiles of the current lance
+local unitIdCache = {}
 
 -------------------------------------------------------------------------------------
--- Initial gui setup
+-- lance tabs: "current" (green), "available" (black) or "locked" (red)
 -------------------------------------------------------------------------------------
-local function CreateWindows()	
-	deckWindow = Chili.Window:New{
-		parent	= Chili.Screen0;
-		right	= "0%";
-		y		= "75%";
-		width	= "15%";
-		height	= "25%";
-		color	= clear;
-		draggable	= false;
-		dockable	= false;
-		resizable	= false,
-		padding 	= {0,0,0,0};
-	}	
-	
-	setWindow = Chili.Window:New{
-		parent	= deckWindow;
-		right	= "0%";
-		y		= "15%";
-		width	= "100%";
-		height	= "85%";
-		color		= grey;
-		draggable	= false;
-		dockable	= false;
-		resizable	= false;
-		padding 	= {0,0,0,0};
-	}
-
+local function LanceAvailable(lance)
+	if lance == 4 then return sLance end
+	return maxLance >= lance
 end
 
--------------------------------------------------------------------------------------
--- helper funtion made to update colors of lance tabs on click
--------------------------------------------------------------------------------------
-local function updateButton(backGroundColor, textColor)
-	deckButtons[currentLance].backgroundColor	= backGroundColor
-	deckButtons[currentLance].font.color		= textColor
-	deckButtons[currentLance]:Invalidate()
+-- 2026-12 (Aidan): a disabled (locked) lance can be opened to look at its mechs
+-- ("viewlocked": red tab, white text, red tint over the tiles) but nothing in it
+-- can be selected, dragged, or receive a mech.
+local function RefreshTabs()
+	if not model then return end
+	local states = {}
+	for lance = 1, 4 do
+		local available = LanceAvailable(lance)
+		if lance == currentLance then
+			states[lance] = available and "current" or "viewlocked"
+		else
+			states[lance] = available and "available" or "locked"
+		end
+	end
+	model.tab_state = states
+	model.locked = not LanceAvailable(currentLance)
 end
 
--------------------------------------------------------------------------------------
--- builds out each lance tab and unit in each lance, done to reduce redudant work
--------------------------------------------------------------------------------------
-local function initializeSetView()
-	for counter = 1, 4 do
-		deckSets[counter]	= Chili.ScrollPanel:New{
-			name		= "lance list #" .. counter;
-			--BorderTileImage 		= ":cl:panel2.png";
-			padding 	= {0,0,0,0};
-			width		= "100%";  
-			height		= "100%"; 
-			dockable	= false;
-			draggable	= false;
-			resizable	= false;
-			backgroundColor = grey;
-		}	
+local function SelectLance(counter)
+	currentLance = counter
+	if LanceAvailable(counter) then
+		spSendCommands("group" .. currentLance)
+		Spring.SelectUnitArray(lances[currentLance])
 	end
-
-	for counter = 1, 4 do
-		local spacing = (counter-1) * 28--34
-		local spt = counter == 4
-		deckButtons[counter]	= Chili.Button:New{	
-				tiles 			= {10, 10, 10, 10};
-				parent			= deckWindow;	
-				name			= "lance #" .. counter;
-				caption			= lanceNames[counter];
-				fontsize		= fontSizes.large;
-				fontShadow		= false;
-				font			= {	outline			= true;
-									outlineWidth	= 5;};
-				textColor 		= grey;
-				x				= spacing .. "%";
-				width			= counter < 4 and "29%" or "15%";
-				height			= "15%";
-				backgroundColor = ((spt and sLance) or (maxLance >= counter)) and black or red;
-				OnMouseUp = { 
-					function()
-						if (not spt and counter > maxLance) or (spt and not sLance) then return end 
-						-- hide old tab
-						setWindow:RemoveChild(deckSets[currentLance])
-						local colour = ((currentLance == 4 and sLance) or (maxLance >= currentLance)) and black or red;
-						updateButton(colour, grey)
-						-- show new tab
-						currentLance = counter
-						spSendCommands("group" .. currentLance)
-						Spring.SelectUnitArray(lances[currentLance])
-						setWindow:AddChild(deckSets[currentLance])
-						updateButton(green, white)
-					end
-				},
-				OnDblClick = {
-					function()
-						spSendCommands("viewselection")
-					end
-				},
-			}	
-
-	end
-	
-	setWindow:AddChild(deckSets[currentLance])
-	updateButton(green, white)
-	
-	-- adds all lance units to their respective lances.
-	for lanceNumber = 1, 4 do
-		-- initialize lance groups
-		units[lanceNumber]	= {}
-		unitIdCache[lanceNumber]	= {}
-		-- set 2x2 grid for all units in this lance
-		local unitNumber = 1
-		for counterY = 0, 1 do -- 2 across
-			for counterX = 0, 1 do	-- 2 down
-				local hSpacing	= counterX*48+2
-				local vSpacing	= counterY*48+2
-				local myIndex	= unitNumber
-				units[lanceNumber][unitNumber]	= Chili.Window:New{
-					parent			= deckSets[lanceNumber];
-					x				= hSpacing.."%";
-					y				= vSpacing.."%";
-					width			= 50 .."%";
-					height			= 50 .."%";
-					draggable		= false;
-					dockable		= false;
-					resizable		= false;					
-					color 			= clear;
-					padding         = {0, 0, 0, 0};
-					children		= {
-						Chili.Button:New{		
-							caption		= "";
-							fontsize	= fontSizes.medium;
-							x			= 0;
-							y			= 0;
-							width		= "100%";
-							height		= "100%";
-							backgroundColor		= clear;
-							OnMouseUp = { 					
-								function()
-									local transport = Spring.GetUnitTransporter(WG.currentUnitId)
-									WG.currentUnitId = unitIdCache[lanceNumber][myIndex]
-									spSendCommands("selectunits clear +" .. (transport or WG.currentUnitId))
-								end
-							},
-							OnDblClick = {
-								function()
-									spSendCommands("viewselection")
-									spSendCommands("track")
-								end
-							},
-						},	
-						Chili.Label:New{
-							caption		= "-- Absent --";
-							valign		= "top";
-							y			= "20%";
-							x			= "10%";
-							fontsize	= fontSizes.medium;
-						},				
-						Chili.Progressbar:New{
-							color			= green;
-							backgroundColor	= black;
-							font			= {	outline			= true;										
-												outlineWidth	= 6; };
-							fontsize		= fontSizes.medium;
-							x				= "5%";
-							height			= "20%";
-							width			= "90%";
-						},
-						Chili.Image:New{
-							file 		= noUnit;
-							x			= "10%";
-							y			= "10%";
-							width		= "80%";
-							height		= "80%";
-							keepAspect	= true;
-							color		= grey;
-						}						
-					},					
-				}
-				unitNumber = unitNumber +1
-			end -- end lance units column add
-		end -- end lance units row add
-	end -- end lance units count
+	RefreshTabs()
 end
 
 -------------------------------------------------------------------------------------
@@ -252,11 +119,14 @@ end
 local MY_TEAM = Spring.GetMyTeamID()
 local MECH_DEFIDS = {}
 
+-- 2026-12: lances[n] is a list with no gaps (slot order from the C3 gadget, see
+-- SetLanceOrder), so tiles always fill left to right, top to bottom.
 local function CleanLance(unitID, lance)
-	for slot = 1, 4 do
+	if not lances[lance] then return end
+	for slot = #lances[lance], 1, -1 do
 		if lances[lance][slot] == unitID then
 			--Spring.Echo("CleanLance team:", Spring.GetMyTeamID(), "unit:", unitID, lance, "slot", slot)
-			lances[lance][slot] = nil
+			table.remove(lances[lance], slot)
 		end
 	end
 	if lance == 4 then
@@ -265,13 +135,13 @@ local function CleanLance(unitID, lance)
 end
 
 local function SetLance(unitID, lanceNum)
-	-- can't use insert as we may have missing indices
-	local slot = 1
-	while lances[lanceNum][slot] do
-		slot = slot + 1
+	lanceNum = tonumber(lanceNum)
+	if not lanceNum or not lances[lanceNum] then return end
+	for slot = 1, #lances[lanceNum] do
+		if lances[lanceNum][slot] == unitID then return end -- already there
 	end
-	lances[lanceNum][slot] = unitID
-	--Spring.Echo("SetLance team:", Spring.GetMyTeamID(), "unit:", unitID, lanceNum, "slot", slot)
+	lances[lanceNum][#lances[lanceNum] + 1] = unitID
+	--Spring.Echo("SetLance team:", Spring.GetMyTeamID(), "unit:", unitID, lanceNum, "slot", #lances[lanceNum])
 	-- clean other lances
 	if lanceNum == 4 then 
 		sLance = true
@@ -280,32 +150,167 @@ local function SetLance(unitID, lanceNum)
 	end
 	for lance = 1, 3 do
 		if lance ~= lanceNum then
-			CleanLance(unitID, lance)
-			return
+			CleanLance(unitID, lance) -- (was returning after the first other lance)
 		end
 	end
 end
 
+-- The C3 gadget's slot order for a lance (unitIDs, slot 1 first). Sent after
+-- every change: deploys, deaths, drags and the disabled-lance fallback.
+local function SetLanceOrder(lance, ...)
+	lance = tonumber(lance)
+	if not lance or not lances[lance] then return end
+	local order = {}
+	for i = 1, select("#", ...) do
+		local unitID = select(i, ...)
+		if unitID then order[#order + 1] = unitID end
+	end
+	lances[lance] = order
+end
+
 local function SetMaxLance(newMaxLance)
 	maxLance = newMaxLance
-	local cache = currentLance
-	for lance = 1,3 do
-		currentLance = lance
-		local colour = maxLance >= currentLance and black or red
-		updateButton(colour, grey)
-	end
-	currentLance = cache
-	updateButton(green, white)
+	RefreshTabs()
 end
 
 local function SetSupportLance(yesOrNo)
 	sLance = yesOrNo
-	local cache = currentLance
-	local colour = sLance and black or red
-	currentLance = 4
-	updateButton(colour, grey)
-	currentLance = cache
-	updateButton(green, white)
+	RefreshTabs()
+end
+
+local function EmptyTiles()
+	local tiles = {}
+	for i = 1, 4 do
+		tiles[i] = { present = false, name = "", hp_pct = 0, hp_text = "", pic = noUnit, transported = false }
+	end
+	return tiles
+end
+
+-- Two rows of two <-> one row of four. The deck keeps its bottom-right corner
+-- where it is (it lives in the bottom-right of the screen by default).
+-- Sizes match #deck / #deck.row in unit_deck.rml (fractions of the screen).
+local DECK_SIZE = { grid = {0.15, 0.25}, row = {0.30, 0.14375} }
+local function ToggleRows()
+	if not model then return end
+	local deck = document and document:GetElementById("deck")
+	local row = not model.single_row
+	if deck then
+		local vsx, vsy = Spring.GetViewGeometry()
+		local right = deck.absolute_left + deck.offset_width
+		local bottom = deck.absolute_top + deck.offset_height
+		local size = row and DECK_SIZE.row or DECK_SIZE.grid
+		local x = math.max(0, math.min(vsx - size[1] * vsx, right - size[1] * vsx))
+		local y = math.max(0, math.min(vsy - size[2] * vsy, bottom - size[2] * vsy))
+		deck.style.left = string.format("%dpx", math.floor(x + 0.5))
+		deck.style.top = string.format("%dpx", math.floor(y + 0.5))
+		deck.style.right = "auto"
+		deck.style.bottom = "auto"
+		savedPositions.deck = { x / vsx, y / vsy }
+	end
+	model.single_row = row
+	savedPositions.deck_row = row
+end
+
+-------------------------------------------------------------------------------------
+-- 2026-12 (Aidan): drag a mech tile to another slot of its lance, or onto the
+-- Alpha/Bravo/Charlie tab of another enabled lance to move it there for real.
+-- The C3 gadget (outpost_c3Array.lua RecvLuaMsg) makes the change and sends the
+-- new order back. Disabled lances can't be dragged from or into; S is left out.
+-------------------------------------------------------------------------------------
+local tileDrag -- { unitID, el, mx, my }
+local dragEndTimer
+
+local function InRect(el, x, y)
+	if not el then return false end
+	local l, t = el.absolute_left, el.absolute_top
+	return x >= l and x < l + el.offset_width and y >= t and y < t + el.offset_height
+end
+
+-- where a tile dropped at (x, y) goes: lance, slot (nil = nowhere)
+local function DropTarget(x, y)
+	for lance = 1, 3 do
+		if lance ~= currentLance and InRect(document:GetElementById("tab" .. lance), x, y) then
+			return lance, #lances[lance] + 1
+		end
+	end
+	local area = document:GetElementById("lance")
+	if InRect(area, x, y) then
+		local fx = (x - area.absolute_left) / area.offset_width
+		local fy = (y - area.absolute_top) / area.offset_height
+		local slot
+		if model.single_row then
+			slot = math.floor(fx * 4) + 1
+		else
+			slot = math.floor(fy * 2) * 2 + math.floor(fx * 2) + 1
+		end
+		slot = math.max(1, math.min(slot, 4, #lances[currentLance]))
+		return currentLance, slot
+	end
+end
+
+local function DropAllowed(lance)
+	if not lance or not LanceAvailable(lance) then return false end
+	return lance == currentLance or #lances[lance] < 4
+end
+
+local function MarkTabs(target)
+	for lance = 1, 3 do
+		local tab = document:GetElementById("tab" .. lance)
+		if tab then
+			tab:SetClass("drop-ok", lance == target and lance ~= currentLance and DropAllowed(lance))
+			tab:SetClass("drop-no", lance == target and lance ~= currentLance and not DropAllowed(lance))
+		end
+	end
+end
+
+local function TileOf(el)
+	while el and not el:IsClassSet("tile") do
+		if el:IsClassSet("mcl-hud") then return nil end
+		el = el.parent_node
+	end
+	return el
+end
+
+local function DragRecent()
+	return tileDrag or (dragEndTimer and Spring.DiffTimers(Spring.GetTimer(), dragEndTimer) < 0.3)
+end
+
+local function SetupTileDrag()
+	local area = document:GetElementById("lance")
+	if not area then return end
+	area:AddEventListener("dragstart", function(event)
+		local tile = TileOf(event.target_element)
+		if not tile then return end
+		event:StopPropagation() -- the deck itself only moves with Ctrl
+		local index = tonumber(tile:GetAttribute("slot"))
+		local unitID = index and lances[currentLance][index + 1]
+		if MCLUI.IsMoveMode() or currentLance > 3 or not LanceAvailable(currentLance) or not unitID then return end
+		local p = event.parameters
+		tileDrag = { unitID = unitID, el = tile, mx = p.mouse_x, my = p.mouse_y }
+		tile:SetClass("dragging", true)
+	end, false)
+	area:AddEventListener("drag", function(event)
+		event:StopPropagation()
+		if not tileDrag then return end
+		local p = event.parameters
+		tileDrag.el.style.transform = string.format("translate(%dpx, %dpx)", p.mouse_x - tileDrag.mx, p.mouse_y - tileDrag.my)
+		MarkTabs((DropTarget(p.mouse_x, p.mouse_y)))
+	end, false)
+	area:AddEventListener("dragend", function(event)
+		event:StopPropagation()
+		if not tileDrag then return end
+		local p = event.parameters
+		local drag = tileDrag
+		tileDrag = nil
+		dragEndTimer = Spring.GetTimer()
+		drag.el.style.transform = nil
+		drag.el:SetClass("dragging", false)
+		MarkTabs(nil)
+		local lance, slot = DropTarget(p.mouse_x, p.mouse_y)
+		if not DropAllowed(lance) then return end
+		if lance == currentLance and lances[lance][slot] == drag.unitID then return end
+		Spring.SendLuaRulesMsg(string.format("mcl_lance_move:%d:%d:%d", drag.unitID, lance, slot))
+	end, false)
 end
 
 function widget:Initialize()
@@ -321,67 +326,115 @@ function widget:Initialize()
 	widgetHandler:RegisterGlobal('CleanLance', CleanLance)
 	widgetHandler:RegisterGlobal('SetMaxLance', SetMaxLance)
 	widgetHandler:RegisterGlobal('SetSupportLance', SetSupportLance)
-	Chili = WG.Chili
-	
-	if (not Chili) then
+	widgetHandler:RegisterGlobal('SetLanceOrder', SetLanceOrder)
+
+	MCLUI = VFS.Include("LuaUI/rml/mcl_rml.lua", nil, VFS.ZIP)
+	if not MCLUI then
+		Spring.Echo("[Unit Deck] RmlUi is not available")
 		widgetHandler:RemoveWidget()
 		return
 	end
 
-	
-	CreateWindows()
-	initializeSetView()
-end	
+	document, model = MCLUI.LoadDocument(RML_FILE, {
+		name = MODEL_NAME,
+		data = {
+			tab_state = {"current", "locked", "locked", "locked"},
+			locked = false,
+			tiles = EmptyTiles(),
+			single_row = savedPositions.deck_row == true,
+			toggle_rows = function()
+				ToggleRows()
+			end,
+			select_lance = function(event, lance)
+				SelectLance(tonumber(lance) or 1)
+			end,
+			view_lance = function()
+				if not LanceAvailable(currentLance) then return end
+				spSendCommands("viewselection")
+			end,
+			select_unit = function(event, index)
+				local unitID = unitIdCache[(tonumber(index) or 0) + 1]
+				if not unitID or MCLUI.IsMoveMode() or DragRecent() or not LanceAvailable(currentLance) then return end
+				local transport = Spring.GetUnitTransporter(WG.currentUnitId)
+				WG.currentUnitId = unitID
+				spSendCommands("selectunits clear +" .. (transport or WG.currentUnitId))
+			end,
+			track_unit = function()
+				if DragRecent() or not LanceAvailable(currentLance) then return end
+				spSendCommands("viewselection")
+				spSendCommands("track")
+			end,
+		},
+	})
+	if not document then
+		widgetHandler:RemoveWidget()
+		return
+	end
+	MCLUI.MakeDraggable(document:GetElementById("deck"), savedPositions, "deck")
+	SetupTileDrag()
+	RefreshTabs()
+end
+
+function widget:Shutdown()
+	widgetHandler:DeregisterGlobal('SetLance')
+	widgetHandler:DeregisterGlobal('CleanLance')
+	widgetHandler:DeregisterGlobal('SetMaxLance')
+	widgetHandler:DeregisterGlobal('SetSupportLance')
+	widgetHandler:DeregisterGlobal('SetLanceOrder')
+	if MCLUI then
+		MCLUI.CloseDocument(document, model and MODEL_NAME)
+	end
+	document, model = nil, nil
+end
+
+function widget:GetConfigData()
+	return { positions = savedPositions }
+end
+
+function widget:SetConfigData(data)
+	if type(data) == "table" and type(data.positions) == "table" then
+		savedPositions = data.positions
+	end
+end
+
+function widget:ViewResize()
+	if MCLUI then MCLUI.UpdateScale() end
+end
 
 -------------------------------------------------------------------------------------
--- function updates lance preview of units and switches currently displayed lance set
+-- function updates lance preview of units for the currently displayed lance
 -------------------------------------------------------------------------------------
+local lastTilesKey
+
 local function updateLance()
 	local groupUnits = lances[currentLance] -- spGetGroupUnits(currentLance)
+	local tiles = EmptyTiles()
+	local keyParts = {}
 	for unitNumber = 1, 4 do
-		local unitPreview = units[currentLance][unitNumber].children
-		--Spring.Echo("removed", currentLance, unitNumber)
-		deckSets[currentLance]:RemoveChild(units[currentLance][unitNumber])
-		
-		-- if you want the preview back good for testing.
-		-- unitPreview[2]:SetCaption("-- Absent --")
-		-- unitPreview[3].color 	= darkGrey
-		-- unitPreview[3]:SetValue(100)
-		-- unitPreview[3]:SetCaption("")
-		-- unitPreview[4].file		= noUnit
-		-- unitPreview[4].color	= darkGrey 
-		-- unitPreview[4]:Invalidate()
-		
-		unitIdCache[currentLance][unitNumber] = nil
+		unitIdCache[unitNumber] = nil
 	end
 	
 	-- update all the units in the lance, ensure they have some health
-	for unitNumber,unitId in pairs(groupUnits)do
+	for unitNumber,unitId in ipairs(groupUnits)do
 		if unitNumber <  5 then
 			local unitDefId		= spGetUnitDefID(unitId)
 			local currentDef 	= UnitDefs[unitDefId]
-			local health, maxHealth	= spGetUnitHealth(unitId)
-			local unitPreview = units[currentLance][unitNumber].children
 			
-			unitIdCache[currentLance][unitNumber] = unitId
+			unitIdCache[unitNumber] = unitId
 			
-			-- if you want the preview back good for testing.
-			--Spring.Echo(currentLance,unitNumber)
-			--Spring.Echo(units[currentLance][unitNumber])
-			--unitPreview[3].color = green
 			if currentDef then
-				deckSets[currentLance]:AddChild(units[currentLance][unitNumber])
-				unitPreview[2]:SetCaption(currentDef.humanName)			
-				unitPreview[3]:SetValue(health/maxHealth*100)
-				unitPreview[3]:SetCaption(math.floor(maxHealth - (maxHealth - health)))--math.floor(maxHealth - health))
-
-				unitPreview[4].file		= '#' .. unitDefId
-				unitPreview[4].color	= Spring.GetUnitTransporter(unitId) and red or white
-				unitPreview[4]:Invalidate()
-			else -- just a catch all for some reason this was happening after a unit was dead/removed causing the script to blowup
-				deckSets[currentLance]:RemoveChild(units[currentLance][unitNumber])
-				--Spring.Echo("removed def".. unitDefId .. "from lance " .. currentLance)
+				local health, maxHealth	= spGetUnitHealth(unitId)
+				health, maxHealth = health or 0, maxHealth or 1
+				local tile = tiles[unitNumber]
+				tile.present = true
+				tile.name = currentDef.humanName
+				tile.hp_pct = math.floor(health/maxHealth*1000)/10
+				tile.hp_text = tostring(math.floor(maxHealth - (maxHealth - health)))
+				tile.pic = UnitPic(unitDefId)
+				tile.transported = Spring.GetUnitTransporter(unitId) and true or false
+				keyParts[#keyParts + 1] = unitNumber .. ":" .. unitDefId .. ":" .. tile.hp_text .. ":" .. tostring(tile.transported)
 			end
+			-- else: just a catch all, this was happening after a unit was dead/removed
 		else
 			local unitDefId		= spGetUnitDefID(unitId)
 			local currentDef 	= UnitDefs[unitDefId]
@@ -389,13 +442,22 @@ local function updateLance()
 				Spring.Echo("you have more than the lance supports in group #" .. currentLance, unitNumber, currentDef.name)
 			end
 		end
-	end	
+	end
+
+	-- only touch the document when something shown actually changed
+	local key = currentLance .. "|" .. table.concat(keyParts, ",")
+	if key ~= lastTilesKey then
+		lastTilesKey = key
+		model.tiles = tiles
+	end
 end
 
 -------------------------------------------------------------------------------------
 -- update
 -------------------------------------------------------------------------------------
 function widget:Update()
+	if not model then return end
+	MCLUI.Poll()
 	updateLance()
 end
 
@@ -417,8 +479,18 @@ function widget:PlayerChanged()
 		for i = 1, 3 do
 			lances[i] = {}
 		end
-		-- then rebuild using the rules params
+		-- then rebuild using the rules params, in slot order
+		local sorted = {}
 		for mechID in pairs(mechsToLance) do
+			sorted[#sorted + 1] = mechID
+		end
+		local function SlotOf(id) return tonumber(spGetUnitRulesParam(id, "LANCE_SLOT")) or 99 end
+		table.sort(sorted, function(a, b)
+			local sa, sb = SlotOf(a), SlotOf(b)
+			if sa ~= sb then return sa < sb end
+			return a < b
+		end)
+		for _, mechID in ipairs(sorted) do
 			SetLance(mechID, spGetUnitRulesParam(mechID, "LANCE"))
 		end
 		maxLance = Spring.GetTeamRulesParam(teamID, "LANCES")
