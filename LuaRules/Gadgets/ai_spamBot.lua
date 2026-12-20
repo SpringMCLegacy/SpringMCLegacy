@@ -2948,13 +2948,27 @@ local function Outpost(beaconID, teamID)
 	--Spring.Echo("Outpost 7 (nothing happened) BID:", beaconID, "TID:", teamID, beaconOutpostCounts[beaconID], #(GG.beaconOutpostPointIDs[beaconID]))
 end
 
+-- Press "Submit Order" on a dropzone or aircon only when its queue holds something and no
+-- order is already out; otherwise outpost_dropZone rejects it and spams "Cannot submit order".
+-- Returns false while an earlier order is still pending, so the caller can try again later.
+local function SubmitOrder(unitID)
+	if not Spring.ValidUnitID(unitID) then return true end
+	if (GG.orderStatus[unitID] or 0) > 0 then return false end
+	if GG.orderSizes and (GG.orderSizes[unitID] or 0) == 0 then return true end -- every buy was refused
+	Spring.GiveOrderToUnit(unitID, AI_CMDS["CMD_SEND_ORDER"].id, EMPTY_TABLE, EMPTY_TABLE)
+	return true
+end
+
 local function SendOrder(teamID)
 	local unitID = dropZoneIDs[teamID]
 	local readyFrame = GG.dropZoneCoolDowns[teamID] or 0 --Spring.GetTeamRulesParam(teamID, "DROPSHIP_COOLDOWN") or 0
 	local frameDelay = math.max(readyFrame - Spring.GetGameFrame(), 0)
 	if frameDelay == 0 and Spring.ValidUnitID(unitID) then
-		orderSizes[teamID] = 0
-		Spring.GiveOrderToUnit(unitID, AI_CMDS["CMD_SEND_ORDER"].id, {}, {})
+		if SubmitOrder(unitID) then
+			orderSizes[teamID] = 0
+		else -- last order still on its way: try again in a second
+			GG.Delay.DelayCall(SendOrder, {teamID}, 30)
+		end
 	else
 		--Spring.Echo("Can't SEND_ORDER until", readyFrame, "(", frameDelay, ")")
 		GG.Delay.DelayCall(SendOrder, {teamID}, frameDelay + 30)
@@ -3357,7 +3371,7 @@ local function AirconCalls(teamID)
 					end
 				end
 				if orderToSend then
-					GG.Delay.DelayCall(Spring.GiveOrderToUnit, {unitID, AI_CMDS["CMD_SEND_ORDER"].id, {}, {}}, 2)
+					GG.Delay.DelayCall(SubmitOrder, {unitID}, 2) -- skips if every buy was refused
 				end
 			end
 			-- order sorties if we have them ready
@@ -3536,8 +3550,16 @@ function gadget:UnitDestroyed(unitID, unitDefID, teamID, attackerID, attackerDef
 	
 		local beaconID = Spring.GetUnitRulesParam(unitID, "beaconID") -- not cleared until 5 frames later by game_outposts
 		if GG.outpostDefs[unitDefID] and beaconID then
-			teamOutpostCounts[teamID][unitDefID] = teamOutpostCounts[teamID][unitDefID] - 1
-			beaconOutpostCounts[beaconID] = beaconOutpostCounts[beaconID] - 1
+			-- An outpost that did not arrive by dropship (/give, map-spawned) has its own unitID as
+			-- beaconID (scripts/Outpost.lua), and salvage yards are not in teamOutpostCounts, so
+			-- only count down what was counted up.
+			local teamCounts = teamOutpostCounts[teamID]
+			if teamCounts[unitDefID] then
+				teamCounts[unitDefID] = math.max(0, teamCounts[unitDefID] - 1)
+			end
+			if beaconOutpostCounts[beaconID] then
+				beaconOutpostCounts[beaconID] = math.max(0, beaconOutpostCounts[beaconID] - 1)
+			end
 			--Spring.Echo("UnitDestroyed outpost died BID:", beaconID, "TID:", teamID, UnitDefs[unitDefID].name, "new beacon outpost count", beaconOutpostCounts[beaconID])
 			-- Just set all these to nil regardless of which it was
 			for _, name in pairs(AI_OUTPOST_OPTIONS) do
