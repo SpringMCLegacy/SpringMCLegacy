@@ -18,7 +18,7 @@ GAIT = {
 	-- stepScale    = 1,     -- multiplies the step length the speed asks for
 
 	-- Body
-	-- stand        = 0.7,   -- leg straightness while walking: 0 = model's rest pose, 1 = straight
+	 stand        = 1.2,   -- leg straightness while walking: 0 = model's rest pose, 1 = straight
 	--                       -- (auto: 0.7 normal knees, 0 bird legs)
 	-- bob          = 0.12,  -- hip drop from mid-step to footfall, x H; bigger also allows longer steps
 	--                       -- (auto: 0.11 at 20t .. 0.14 at 100t)
