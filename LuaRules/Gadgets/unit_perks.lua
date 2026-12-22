@@ -320,6 +320,8 @@ function gadget:AllowCommand(unitID, unitDefID, teamID, cmdID, cmdParams, cmdOpt
 				return RemoveMod(unitID, unitDefID, appDef, applierID)
 			end
 		end
+		-- the menu disables perks a pilot has no point for, but orders from LuaUI (Unit Card perk window) skip that check
+		if appType == "perks" and not Spring.IsNoCostEnabled() and GetUnitExperience(unitID) < appDef.price then return false end
 		local success = ApplyAppToUnit(unitID, unitDefID, appType, appDef, cmdID, applierID)
 		-- return false for mechs (so command queue is not changed), true otherwise (to clear stack for dropzone?)
 		return success and appType ~= "perks"

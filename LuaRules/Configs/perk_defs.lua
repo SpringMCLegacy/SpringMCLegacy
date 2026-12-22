@@ -318,7 +318,7 @@ return {
 			cmdDesc = {
 				id = GetCmdID('PERK_PARKOUR'),
 				action = 'perkparkour',
-				name = GG.Pad("Parkour!"),
+				name = GG.Pad("Parkour"),
 				tooltip = '-1/10th second to jump start delay',
 				texture = 'bitmaps/ui/perks/parkour.png',	
 			},

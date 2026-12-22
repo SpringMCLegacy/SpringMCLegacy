@@ -59,7 +59,9 @@
 			left: 0; top: 0;
 			white-space: nowrap;
 		}
-		/* perk available: XP icon over the top left corner of the damage display */
+		/* XP button over the top left corner of the damage display: opens the perk
+		   window (#perk-slide). Grey until a perk point is available, then full
+		   colour with a pulsing orange outline (#232) */
 		#perk-box {
 			position: absolute;
 			left: 0.4em; top: 0.4em;
@@ -70,7 +72,113 @@
 			position: absolute;
 			left: -0.1em; top: -0.1em;
 			width: 2.2em; height: 2.2em;
+			image-color: #909090ff;
 		}
+		#perk-box.lit #perk { image-color: #ffffffff; }
+		#perk-box.button:hover { border-color: #ffb31aff; }
+		@keyframes perk-glow {
+			from { opacity: 0.2; }
+			to   { opacity: 1; }
+		}
+		#perk-aura {
+			position: absolute;
+			left: -0.4em; top: -0.4em;
+			width: 2.4em; height: 2.4em;
+			border: 0.2em #ffb31aff;
+			background-color: #ffb31a60;
+			animation: 0.7s cubic-in-out infinite alternate perk-glow;
+		}
+
+		/* Perk window: a drawer pulled out from inside the card. #perk-slide starts on
+		   the card's own frame line and clips everything on the card side of it, so the
+		   drawer has no edge of its own there. The widget animates its width (0 to 30em)
+		   and picks the side with room (class "right" = drawer right of the card). */
+		#perk-slide {
+			position: absolute;
+			right: 100%; margin-right: -4dp;
+			top: 1.2em; bottom: 1.2em;
+			width: 0;
+			overflow: hidden;
+			clip: always;
+		}
+		#perk-window {
+			position: absolute;
+			left: 0; top: 0; bottom: 0;
+			width: 30em; /* PERK_W in mcl_gui_unitcard.lua */
+		}
+		/* frame runs on past the clip edge, hiding its card-side border and corners */
+		#perk-skin {
+			position: absolute;
+			left: 0; right: -14dp; top: 0; bottom: 0;
+			image-color: #666666ff;
+		}
+		/* shadow of the card on the drawer; stays put while the drawer moves */
+		#perk-shade {
+			position: absolute;
+			right: 0; top: 0; bottom: 0;
+			width: 1.8em;
+			decorator: linear-gradient(90deg, #00000000, #000000c0);
+			pointer-events: none;
+		}
+		#perk-slide.right { margin-left: -4dp; margin-right: 0; }
+		#perk-slide.right #perk-window { left: auto; right: 0; }
+		#perk-slide.right #perk-skin { left: -14dp; right: 0; }
+		#perk-slide.right #perk-shade {
+			left: 0; right: auto;
+			decorator: linear-gradient(90deg, #000000c0, #00000000);
+		}
+		#perk-title {
+			position: absolute;
+			left: 0.6em; top: 0.5em;
+			font-size: 1.6em;
+			white-space: nowrap;
+		}
+		#perk-list {
+			position: absolute;
+			left: 0.9em; right: 0.9em; top: 3em; bottom: 0.8em;
+			overflow-y: auto;
+		}
+		.perk-row {
+			display: block;
+			height: 3.6em;
+			margin-bottom: 0.1em;
+			text-align: left;
+			image-color: #1e1e1eff;
+			color: #909090ff;
+		}
+		.perk-row.available { image-color: #00b300ff; color: #ffffffff; }
+		.perk-row.trained   { image-color: #005200ff; color: #ffffffff; }
+		/* only a perk that can be bought now lights up under the mouse */
+		body .perk-row.mcl-btn.locked:hover, body .perk-row.mcl-btn.locked:active   { image-color: #1e1e1eff; }
+		body .perk-row.mcl-btn.trained:hover, body .perk-row.mcl-btn.trained:active { image-color: #005200ff; }
+		body .perk-row.mcl-btn.locked:hover .fg, body .perk-row.mcl-btn.trained:hover .fg { image-color: #ffffff00; }
+		.perk-pic {
+			position: absolute;
+			left: 0.3em; top: 0.3em;
+			width: 3em; height: 3em;
+		}
+		.perk-row.locked .perk-pic { image-color: #707070ff; }
+		.perk-text {
+			position: absolute;
+			left: 3.8em; right: 0.7em; top: 0.4em; bottom: 0;
+			white-space: nowrap;
+			font-effect: outline(1dp #000000);
+		}
+		.perk-name  { position: absolute; left: 0; top: 0; font-size: 1.3em; }
+		/* one hexagon per level: outline until trained, then filled */
+		.perk-levels { position: absolute; right: 0; top: 0; }
+		.perk-hex {
+			display: inline-block;
+			width: 1.4em; height: 1.4em;
+			margin-left: 0.2em;
+			decorator: image(skin/hex_empty.png);
+			image-color: #b0b0b0ff;
+		}
+		.perk-hex.full {
+			decorator: image(skin/hex_full.png);
+			image-color: #ffb31aff;
+		}
+		.perk-tip   { position: absolute; left: 0; top: 1.5em; font-size: 1.1em; font-family: FreeSans; font-weight: bold; }
 		.sub {
 			position: absolute;
 			image-color: #666666ff;
@@ -133,23 +241,23 @@
 			display: block;
 			height: 10%;
 		}
-		#weapon-list scrollbarvertical {
+		#weapon-list scrollbarvertical, #perk-list scrollbarvertical {
 			width: 0.6em;
 			margin-left: 0.2em;
 		}
-		#weapon-list scrollbarvertical slidertrack {
+		#weapon-list scrollbarvertical slidertrack, #perk-list scrollbarvertical slidertrack {
 			background-color: #00000099;
 		}
-		#weapon-list scrollbarvertical sliderbar {
+		#weapon-list scrollbarvertical sliderbar, #perk-list scrollbarvertical sliderbar {
 			background-color: #ffb31acc;
 			min-height: 1.6em;
 		}
-		#weapon-list scrollbarvertical sliderbar:hover,
-		#weapon-list scrollbarvertical sliderbar:active {
+		#weapon-list scrollbarvertical sliderbar:hover, #perk-list scrollbarvertical sliderbar:hover,
+		#weapon-list scrollbarvertical sliderbar:active, #perk-list scrollbarvertical sliderbar:active {
 			background-color: #ffd27aff;
 		}
-		#weapon-list scrollbarvertical sliderarrowdec,
-		#weapon-list scrollbarvertical sliderarrowinc {
+		#weapon-list scrollbarvertical sliderarrowdec, #perk-list scrollbarvertical sliderarrowdec,
+		#weapon-list scrollbarvertical sliderarrowinc, #perk-list scrollbarvertical sliderarrowinc {
 			width: 0; height: 0;
 		}
 		.weapon {
@@ -241,6 +349,30 @@
 </head>
 <body data-model="mcl_unit_card">
 	<div id="card" class="mcl-window mcl-drag" data-if="visible">
+		<div id="perk-slide" data-if="perk_open">
+			<div id="perk-window">
+				<div id="perk-skin" class="mcl-window"></div>
+				<div id="perk-title">{{perk_title}}</div>
+				<div id="perk-list">
+				<div class="mcl-btn mcl-small perk-row" data-for="k : perks" data-if="k.show"
+					data-class-available="k.status == 'available'"
+					data-class-trained="k.status == 'trained'"
+					data-class-locked="k.status == 'locked'"
+					data-event-click="pick_perk(it_index)">
+					<div class="fg"></div>
+					<img class="perk-pic" data-attr-src="k.src"></img>
+					<div class="perk-text">
+						<div class="perk-name">{{k.name}}</div>
+						<div class="perk-levels">
+							<div class="perk-hex" data-class-full="k.level >= 1"></div><div class="perk-hex" data-class-full="k.level >= 2"></div><div class="perk-hex" data-class-full="k.level >= 3"></div>
+						</div>
+						<div class="perk-tip">{{k.tip}}</div>
+					</div>
+				</div>
+				</div><!-- perk-list -->
+			</div>
+			<div id="perk-shade"></div>
+		</div>
 		<div class="mcl-client">
 			<div id="name">{{name}}</div>
 			<div id="card-body">
@@ -259,7 +391,10 @@
 					<img id="warning" src="skin/infocard/warning_bar.png" data-style-image-color="warning_color"/>
 					<div id="danger" data-style-color="danger_color">{{danger_text}}</div>
 				</div>
-				<div id="perk-box"><img id="perk" src="skin/icons/xp.png" data-if="perk"/></div>
+				<div id="perk-box" data-class-button="perk_button" data-class-lit="perk" data-event-click="toggle_perks()">
+					<div id="perk-aura" data-if="perk"></div>
+					<img id="perk" src="skin/icons/xp.png" data-if="perk_button"/>
+				</div>
 			</div>
 
 			<div id="wg-slot"></div>

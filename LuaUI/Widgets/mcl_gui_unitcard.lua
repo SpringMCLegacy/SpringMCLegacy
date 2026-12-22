@@ -263,7 +263,7 @@ end
 -- Model arrays never shrink while the card is open: RmlUi rows bound to an index
 -- that just vanished log "Could not get value from data variable" and an empty
 -- "image-color: ;" on the frame a unit or team changes. Spare rows get show=false.
-local arrayHigh = { weapons = 0, parts = 0, ammo = 0 }
+local arrayHigh = { weapons = 0, parts = 0, ammo = 0, perks = 0 }
 local function PadRows(name, rows, blank)
 	local n = #rows
 	for i = 1, n do rows[i].show = true end
@@ -381,7 +381,7 @@ end
 -------------------------------------------------------------------------------------
 -- Status markers under the name: the same icons, order and rules as the ones over
 -- mechs (gui_mcl_healthbar.lua shares them as WG.MCLUnitAuras). XP is not in the
--- strip; a perk shows as the XP icon on the damage display instead.
+-- strip; a perk lights up the XP button on the damage display instead.
 -- premultiplied copies of bitmaps/icons/*.png (see PARTS_DIR)
 -------------------------------------------------------------------------------------
 local MARKER_DIR = "/LuaUI/rml/skin/icons/"
@@ -518,6 +518,119 @@ local function SetCardScale(s)
 	card.style["font-size"] = string.format("%.2fdp", CARD_FONT * cardScale)
 end
 
+-------------------------------------------------------------------------------------
+-- Perk window (#232): the XP button slides it out of the side of the card. Its rows
+-- are the mech's own perk commands (unit_perks.lua keeps their name, level text and
+-- disabled state up to date), and picking one gives that same command.
+-------------------------------------------------------------------------------------
+local PERK_W = 30          -- em, same as #perk-window in unit_card.rml
+local PERK_SLIDE_TIME = 0.2 -- seconds
+local perkCmds = {}        -- [row] = cmdID if it can be bought now, else false
+local perksWanted = false  -- open (or opening)
+local perkSlide = 0        -- 0 closed .. 1 fully out
+local lastPerksKey
+local mouseWasDown = false
+
+local function BlankPerk() return { show = false, name = "", level = 0, tip = "", status = "locked", src = "/bitmaps/ui/perks/deadshot.png" } end
+
+local function RefreshPerks()
+	local descs = currentUnitType == "mech" and currentUnitId and Spring.GetUnitCmdDescs(currentUnitId)
+	local mine = descs and Spring.GetUnitTeam(currentUnitId) == Spring.GetMyTeamID() and not Spring.GetSpectatingState()
+	local rows, keyParts = {}, {}
+	perkCmds = {}
+	for _, desc in ipairs(descs or {}) do
+		if desc.action and desc.action:find("^perk") then
+			-- names are padded for the order menu, with the level added in brackets
+			local text = desc.name:gsub("%s+", " ")
+			local trained = text:find("(Trained)", 1, true) ~= nil
+			-- the window draws three hexagons: every perk has 3 levels (perk_defs.lua)
+			local level = trained and 3 or tonumber(text:match("%((%d+) of")) or 0
+			local status = (trained and "trained") or (mine and not desc.disabled and "available") or "locked"
+			local i = #rows + 1
+			perkCmds[i] = status == "available" and desc.id
+			rows[i] = {
+				name = text:gsub("%(.-%)", ""):match("^%s*(.-)%s*$"),
+				level = level,
+				tip = desc.tooltip or "",
+				status = status,
+				src = "/" .. (desc.texture or "bitmaps/ui/perks/deadshot.png"),
+			}
+			keyParts[i] = desc.id .. status .. text
+		end
+	end
+	local xp = spGetUnitRulesParam(currentUnitId or -1, "perk_xp") or 0
+	Set("perk_button", #rows > 0)
+	Set("perk_title", (model.perk and "Perk point available") or ("Pilot perks  XP " .. math.floor(xp) .. "%"))
+	local key = table.concat(keyParts, ",")
+	if key ~= lastPerksKey then
+		lastPerksKey = key
+		model.perks = PadRows("perks", rows, BlankPerk)
+	end
+	return #rows > 0
+end
+
+local function ClosePerks(instantly)
+	perksWanted = false
+	if instantly then
+		perkSlide = 0
+		Set("perk_open", false)
+	end
+end
+
+local function TogglePerks()
+	if MCLUI.IsMoveMode() then return end -- Ctrl+click moves the card
+	if perksWanted then
+		ClosePerks()
+	elseif RefreshPerks() then
+		perksWanted = true
+	end
+end
+
+local function PickPerk(row)
+	if MCLUI.IsMoveMode() or not perksWanted then return end
+	local cmdID = perkCmds[row]
+	if cmdID and currentUnitId then
+		spGiveOrderToUnit(currentUnitId, cmdID, {}, {})
+		ClosePerks()
+	end
+end
+
+-- a press on any MCL panel: close unless it is on the window or its button
+local function PerkPanelPress(x, y)
+	if not perksWanted or MCLUI.IsMoveMode() then return end
+	for _, id in ipairs({"perk-slide", "perk-box"}) do
+		local el = document:GetElementById(id)
+		if el and x >= el.absolute_left and x <= el.absolute_left + el.offset_width
+		and y >= el.absolute_top and y <= el.absolute_top + el.offset_height then
+			return
+		end
+	end
+	ClosePerks()
+end
+
+local function UpdatePerkSlide(dt)
+	-- presses that reach the engine were not on a panel, so they are outside
+	local _, _, left, middle, right = Spring.GetMouseState()
+	local down = left or middle or right
+	if down and not mouseWasDown then ClosePerks() end
+	mouseWasDown = down
+
+	local target = perksWanted and 1 or 0
+	if perkSlide == target then return end
+	local step = (dt or 0) / PERK_SLIDE_TIME
+	perkSlide = perksWanted and math.min(1, perkSlide + step) or math.max(0, perkSlide - step)
+	local slide = document:GetElementById("perk-slide")
+	local width = PERK_W * (1 - (1 - perkSlide) ^ 2) -- ease out
+	-- left of the card, or right of it when the card sits too close to the left edge
+	local dp = (MCLUI.context and MCLUI.context.dp_ratio) or 1
+	local toLeft = document:GetElementById("card").absolute_left >= PERK_W * CARD_FONT * cardScale * dp
+	slide:SetClass("right", not toLeft)
+	slide.style.left = toLeft and "auto" or "100%"
+	slide.style.right = toLeft and "100%" or "auto"
+	slide.style.width = string.format("%.2fem", width)
+	Set("perk_open", perkSlide > 0)
+end
+
 function widget:Initialize()
 	local tempAmmoTable	= {}
 	for unitDefId, unitDef in pairs(UnitDefs)do
@@ -560,6 +673,9 @@ function widget:Initialize()
 			jump = 0, xp = 0,
 			ammo = {},
 			markers = {}, perk = false,
+			perks = {}, perk_button = false, perk_open = false, perk_title = "",
+			toggle_perks = function() TogglePerks() end,
+			pick_perk = function(event, index) PickPerk((tonumber(index) or -1) + 1) end,
 			toggle_weapon = function(event, index)
 				local row = shownWeapons[(tonumber(index) or -1) + 1]
 				if row then ToggleWeapon(row[1]) end
@@ -571,6 +687,7 @@ function widget:Initialize()
 		return
 	end
 	local card = document:GetElementById("card")
+	MCLUI.OnPanelPress("unit_card_perks", PerkPanelPress)
 	MCLUI.MakeDraggable(card, savedPositions, "card")
 	-- Ctrl + corner grips scale the whole card; its normal size is the minimum
 	SetCardScale(tonumber(savedPositions.card_scale) or 1)
@@ -600,6 +717,7 @@ function widget:Shutdown()
 	WG.MCLUnitCardGroupSlot = nil
 	if nameFont then gl.DeleteFont(nameFont) nameFont = nil end
 	if MCLUI then
+		MCLUI.OnPanelPress("unit_card_perks", nil)
 		MCLUI.CloseDocument(document, model and MODEL_NAME)
 	end
 	document, model = nil, nil
@@ -654,6 +772,7 @@ function widget:Update(s)
 	if not model then return end
 	MCLUI.Poll()
 	FitName()
+	UpdatePerkSlide(s)
 
 	local health, maxHealth
 
@@ -689,10 +808,13 @@ function widget:Update(s)
 			lastPartsKey = nil
 			FillCardStats()
 			UpdateMarkers(currentUnitId)
+			ClosePerks(true)
+			RefreshPerks()
 			-- a new unit starts at the top of its (scrollable) weapon list
 			local list = document and document:GetElementById("weapon-list")
 			if list then list.scroll_top = 0 end
 		else
+			ClosePerks(true)
 			ShowCard(false) -- nothing (or no card-type unit) selected
 		end
 	-- not a new unit lets update it's stats.
@@ -703,6 +825,7 @@ function widget:Update(s)
 		if not lastMarkerFrame or frame - lastMarkerFrame >= 15 or frame < lastMarkerFrame then
 			lastMarkerFrame = frame
 			UpdateMarkers(currentUnitId)
+			RefreshPerks()
 		end
 		health, maxHealth	= spGetUnitHealth(currentUnitId)
 		if maxHealth and health > 0 then

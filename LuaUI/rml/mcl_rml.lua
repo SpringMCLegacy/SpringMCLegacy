@@ -20,6 +20,8 @@
 --                                      saved in `store[key]` (widget config)
 --    MCLUI.MakeResizable(el, grips, getScale, setScale, store, key)
 --                                      Ctrl+drag corner grips scale the panel
+--    MCLUI.OnPanelPress(key, fn)       fn(mouse_x, mouse_y) on any mouse press on
+--                                      an MCL panel (fn = nil removes it)
 --    MCLUI.Poll()                      call from widget:Update (cheap, once/frame)
 --    MCLUI.UpdateScale()               call from widget:ViewResize
 --
@@ -76,7 +78,14 @@ MCLUI.UpdateScale()
 --------------------------------------------------------------------------------
 
 local trackedDocs = {}   -- doc -> true, used for the Ctrl move-mode class
+local pressListeners = {} -- key -> fn, see MCLUI.OnPanelPress
 local guiHidden = false  -- F5 hide-interface state, see MCLUI.Poll
+
+-- Presses on RmlUi panels never reach widget:MousePress or Spring.GetMouseState,
+-- so popups that close on an outside click also need to hear about these.
+function MCLUI.OnPanelPress(key, fn)
+	pressListeners[key] = fn
+end
 
 -- model: { name = "unique_model_name", data = {initial table} } or nil.
 -- Returns doc, modelHandle. KEEP the model handle alive while the doc is open.
@@ -97,6 +106,10 @@ function MCLUI.LoadDocument(path, model, scope)
 		end
 		return nil
 	end
+	doc:AddEventListener("mousedown", function(event)
+		local p = event.parameters
+		for _, fn in pairs(pressListeners) do fn(p.mouse_x, p.mouse_y) end
+	end, false)
 	doc:Show()
 	trackedDocs[doc] = true
 	if guiHidden then doc:SetClass("mcl-gui-hidden", true) end
