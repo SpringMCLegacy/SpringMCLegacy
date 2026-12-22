@@ -224,62 +224,49 @@ local function Refund()
 	end
 end
 
+local legsUp = false
+local function FoldLegs()
+	Sleep(1000)
+	PlaySound("dropship_doorclose")
+	local LEG_SPEED = math.rad(15)
+	for i = 1, 2 do
+		Turn(piece("leg_" .. i), z_axis, -math.rad(65), LEG_SPEED * 4)
+		Turn(piece("foot_" .. i), z_axis, -math.rad(25), LEG_SPEED * 2)
+	end
+	for i = 3, 4 do
+		Turn(piece("leg_" .. i), z_axis, math.rad(65), LEG_SPEED * 4)
+		Turn(piece("foot_" .. i), z_axis, math.rad(25), LEG_SPEED * 2)
+	end
+end
+
 function TakeOff(bugOut)
 	if stage > 3 and cargo[1] and not Spring.GetUnitIsDead(cargo[1]) then  -- in case we are told to BugOut, ignore it if already exiting
 		Refund()
 		return 
 	end
-	if not bugout then
-		stage = 3
-		local vertSpeed = 12 --4
-		local wantedHeight = 400
-		local dist = wantedHeight - select(2, Spring.GetUnitPosition(unitID))
-		while (dist > 0) do
-			Spring.MoveCtrl.SetRelativeVelocity(unitID, 0, math.max(0.275, vertSpeed / (dist/40 + 1)), 0)
-			Sleep(10)
-			dist = wantedHeight - select(2, Spring.GetUnitPosition(unitID))
-		end
-	end
-	if not cargo[1] then -- Cargo is down, close the doors!
-		PlaySound("dropship_doorclose")
-		local LEG_SPEED = math.rad(15)
-		for i = 1, 2 do
-			Turn(piece("leg_" .. i), z_axis, -math.rad(65), LEG_SPEED * 4)
-			Turn(piece("foot_" .. i), z_axis, -math.rad(25), LEG_SPEED * 2)
-		end
-		for i = 3, 4 do
-			Turn(piece("leg_" .. i), z_axis, math.rad(65), LEG_SPEED * 4)
-			Turn(piece("foot_" .. i), z_axis, math.rad(25), LEG_SPEED * 2)
-		end
-	end
-	local engine1, engine2, engine3, engine4 = piece("engine1", "engine2", "engine3", "engine4")
-	Turn(engine1, x_axis, math.rad(0), DOOR_SPEED/2)
-	Turn(engine2, x_axis, math.rad(0), DOOR_SPEED/2)
-	Turn(engine3, x_axis, math.rad(0), DOOR_SPEED/2)
-	Turn(engine4, x_axis, math.rad(0), DOOR_SPEED/2)
-	WaitForTurn(engine1, z_axis)
-
-	-- Take off!
+	-- Lift off and ease forwards towards the exit vector
 	PlaySound("dropship_liftoff")
+	if stage < 3 then stage = 3 end
+	local x, y, z = Spring.GetUnitPosition(unitID)
+	local dirX, dirZ = math.sin(flight.yaw), math.cos(flight.yaw)
+	FlyLeg{x = x + dirX * 150, y = math.max(y, GY) + 170, z = z + dirZ * 150, vx = dirX * 6, vy = 4, vz = dirZ * 6,
+		frames = 75, pitch = math.rad(-8), tilt = math.rad(12),
+		onFrame = function()
+			local _, height = Spring.GetUnitPosition(unitID)
+			if not cargo[1] and not legsUp and height > y + 1 then -- Cargo is down and we are rising, fold up once clear of it
+				legsUp = true
+				StartThread(FoldLegs)
+			end
+		end}
+	for i = 1, 4 do
+		Turn(piece("engine" .. i), x_axis, 0, DOOR_SPEED)
+	end
+	-- Take off!
 	stage = 4
-	Spring.MoveCtrl.SetVelocity(unitID, 0, 0, 0)
-	Spring.MoveCtrl.SetRelativeVelocity(unitID, 0, 0, 5)
-	Spring.MoveCtrl.SetGravity(unitID, -0.75 * GRAVITY)
-	Turn(body, x_axis, math.rad(-30), math.rad(20))
-	WaitForTurn(body, x_axis)
-	Turn(body, x_axis, math.rad(-70), math.rad(30))
-	WaitForTurn(body, x_axis)
-	Turn(body, x_axis, math.rad(-80), math.rad(10))
-	WaitForTurn(body, x_axis)
-	Spring.MoveCtrl.SetGravity(unitID, -4 * GRAVITY)
-	stage = 5
-	PlaySound("dropship_burn")
-	--Spring.Echo("BURRRRRN!")
-	Sleep(1500)
-	--Spin(body, z_axis, math.rad(180), math.rad(45))
-	Sleep(2000)
-	--StopSpin(body, z_axis, math.rad(45))
-	Sleep(2000)
+	FlyToOrbit(270, 100, 0.45, function()
+		stage = 5
+		PlaySound("dropship_burn")
+	end)
 	-- We're out of the atmosphere, bye bye!
 	if bugOut and cargo[1] and not Spring.GetUnitIsDead(cargo[1]) then
 		Refund()
@@ -298,73 +285,63 @@ function Drop()
 	local cargoID = cargo[1]
 	if not cargoID then return end -- weird bug at endgame
 	Spring.UnitScript.AttachUnit(cargoPieces[1], cargoID)
-	local newAngle = math.atan2(UX, UZ)
-	Spring.MoveCtrl.SetRotation(unitID, 0, newAngle + math.pi, 0)
-	Turn(body, x_axis, math.rad(-50))
-	-- Begin the drop
+	-- Come in hot over the target, then buttonhook round to face back the way we came
+	local dirX, dirZ = UX / RADIAL_DIST, UZ / RADIAL_DIST -- direction of the approach
+	local ENTRY_DIST = 4500
+	FlightStart(body, TX - dirX * ENTRY_DIST, TY + DROP_HEIGHT, TZ - dirZ * ENTRY_DIST, math.atan2(dirX, dirZ), math.rad(-50),
+		dirX * 25, -90, dirZ * 25)
 	PlaySound("dropship_entry")
 	--GG.PlaySoundForTeam(teamID, "BB_Dropship_Inbound", 1)
-	Turn(body, x_axis, math.rad(-10), math.rad(5))
-	Spring.MoveCtrl.SetVelocity(unitID, 0, -100, 0)
-	Spring.MoveCtrl.SetRelativeVelocity(unitID, 0, 0, 10)
-	Spring.MoveCtrl.SetGravity(unitID, -3.78 * GRAVITY)
-	local x, y, z = Spring.GetUnitPosition(unitID)
-	while y - TY > 150 + HOVER_HEIGHT do
-		x, y, z = Spring.GetUnitPosition(unitID)
-		local newAngle = math.atan2(x - TX, z - TZ)
-		Spring.MoveCtrl.SetRotation(unitID, 0, newAngle + math.pi, 0)
-		if (y - TY) < 4 * HOVER_HEIGHT and stage == 0 then
-			stage = 1
-			Turn(piece("engine1"), x_axis, -math.rad(89), DOOR_SPEED/1)
-			Turn(piece("engine2"), x_axis, -math.rad(89), DOOR_SPEED/1)
-			Turn(piece("engine3"), x_axis, -math.rad(89), DOOR_SPEED/1)
-			Turn(piece("engine4"), x_axis, -math.rad(89), DOOR_SPEED/1)
-			StartThread(fx)
-		elseif (y - TY) < 3 * HOVER_HEIGHT and stage == 1 then
-			stage = 2
-		end
-		Sleep(100)
+	local function CargoLost()
+		return Spring.GetUnitIsDead(cargoID) ~= false
 	end
-	-- Descent complete, move over the target
-	local bugOut = false
-	PlaySound("dropship_rumble")
-	Turn(body, x_axis, 0, math.rad(8))
-	Spring.MoveCtrl.SetVelocity(unitID, 0, 0, 0)
-	Spring.MoveCtrl.SetGravity(unitID, 0)
-	local dist = GetUnitDistanceToPoint(unitID, TX, 0, TZ, false)
-	while dist > 10 and not bugOut do
-		dist = GetUnitDistanceToPoint(unitID, TX, 0, TZ, false)
-		--Spring.Echo("dist", dist)
-		Spring.MoveCtrl.SetRelativeVelocity(unitID, 0, 0, math.max(dist/50, 2))
-		bugOut = cargoID and Spring.GetUnitIsDead(cargoID)
-		Sleep(30)
+	local function Unsafe() -- only proceed if the beacon is still ours and is secure
+		return CargoLost() or not (beaconID and Spring.GetUnitTeam(beaconID) == teamID and tonumber(Spring.GetUnitRulesParam(beaconID, "secure")) == 1)
 	end
-	-- only proceed if the beacon is still ours and is secure
-	if not bugOut and beaconID and Spring.GetUnitTeam(beaconID) == teamID and tonumber(Spring.GetUnitRulesParam(beaconID, "secure")) == 1 then
-		-- We're over the target area, reduce height!
+	-- Swoop down from orbit
+	local gateX, gateZ = TX - dirX * 1000, TZ - dirZ * 1000
+	local gateY = math.max(TY + HOVER_HEIGHT, Spring.GetGroundHeight(gateX, gateZ) + 150)
+	local bugOut = FlyLeg{x = gateX, y = gateY, z = gateZ, vx = dirX * 18, vy = -3, vz = dirZ * 18,
+		frames = 190, pitch = math.rad(-5), tilt = math.rad(15), clearance = 150,
+		onFrame = function(s)
+			if s > 0.7 and stage == 0 then
+				stage = 1
+			elseif s > 0.85 and stage == 1 then
+				stage = 2
+			end
+			return CargoLost()
+		end}
+	-- Nose up and brake hard, sliding past the target as the turn starts
+	if not bugOut then
 		PlaySound("dropship_rumble")
-		stage = 3
-		local DOOR_SPEED = math.rad(60)
-		PlaySound("dropship_dooropen")
-		--Turn(cargoDoor1, z_axis, math.rad(-90), DOOR_SPEED)
-		--Turn(cargoDoor2, z_axis, math.rad(90), DOOR_SPEED)
-		local vertSpeed = 4
-		local wantedHeight = GY + 15
-		local dist = select(2, Spring.GetUnitPosition(unitID)) - GY
-		while dist > 0 and not bugOut do
-			Spring.MoveCtrl.SetRelativeVelocity(unitID, 0, -math.max(2, vertSpeed * dist/300), 0)
-			Sleep(10)
-			dist = select(2, Spring.GetUnitPosition(unitID)) - wantedHeight
-			bugOut = (cargoID and Spring.GetUnitIsDead(cargoID)) or not (Spring.GetUnitTeam(beaconID) == teamID and tonumber(Spring.GetUnitRulesParam(beaconID, "secure")) == 1)
-			--Spring.Echo("derp", dist, bugOut)
+		for i = 1, 4 do
+			Turn(piece("engine" .. i), x_axis, -math.rad(89), DOOR_SPEED)
 		end
-		-- We're in place. Halt and lower the cargo!
-		Spring.MoveCtrl.SetRelativeVelocity(unitID, 0, 0, 0)
-		if not bugOut then -- one last check
+		local turning = false
+		bugOut = FlyLeg{x = TX + dirX * 110, y = GY + 190, z = TZ + dirZ * 110, vx = -dirX * 0.5, vy = -1.5, vz = -dirZ * 0.5,
+			frames = 105, tilt = math.rad(48), clearance = 100,
+			onFrame = function(s)
+				if s > 0.45 and not turning then
+					turning = true
+					FlightTurn((math.random(2) == 1 and 1 or -1) * math.pi, 150)
+				end
+				return CargoLost()
+			end}
+	end
+	-- Finish the turn whilst settling onto the target
+	if not bugOut and not Unsafe() then
+		PlaySound("dropship_rumble")
+		PlaySound("dropship_dooropen")
+		stage = 3
+		bugOut = FlyLeg{x = TX, y = GY + 15, z = TZ, vy = -0.6, frames = 125, tilt = math.rad(15), onFrame = Unsafe}
+		if not bugOut then
 			-- We're in place. Halt and lower the cargo!
+			FlightStop()
 			PlaySound("dropship_rumble")
 			UnloadCargo()
 		end
+	else
+		bugOut = true
 	end
 	-- Take off!
 	TakeOff(bugOut)

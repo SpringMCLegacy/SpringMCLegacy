@@ -147,30 +147,20 @@ function fx()
 end
 
 function TakeOff()
+	if crashing then return end
 	stage = 4
 	PlaySound("dropship_liftoff")
-	--Spring.MoveCtrl.SetRelativeVelocity(unitID, 0, 0, 5)
-	local heading = Spring.GetUnitHeading(unitID)
-	local ry = heading / 65536 * 2 * math.pi
-	Spring.MoveCtrl.Enable(unitID)
-	Spring.MoveCtrl.SetRotation(unitID, 0, ry, 0)
-	Spring.MoveCtrl.SetVelocity(unitID, 0, 0, 0)
-	Spring.MoveCtrl.SetRelativeVelocity(unitID, 0, 0, 15)
-	Spring.MoveCtrl.SetGravity(unitID, -0.75 * GRAVITY)
-	Turn(body, x_axis, math.rad(-30), math.rad(10))
-	WaitForTurn(body, x_axis)
-	Turn(body, x_axis, math.rad(-70), math.rad(15))
-	WaitForTurn(body, x_axis)
-	Turn(body, x_axis, math.rad(-80), math.rad(5))
-	WaitForTurn(body, x_axis)
-	Spring.MoveCtrl.SetGravity(unitID, -4 * GRAVITY)
-	stage = 5
-	PlaySound("dropship_burn")
-	Sleep(1500)
-	Spin(body, z_axis, math.rad(180), math.rad(45))
-	Sleep(2000)
-	StopSpin(body, z_axis, math.rad(45))
-	Sleep(2000)
+	-- carry on from however we were flying, moving any pitch and bank from the unit to the body
+	local x, y, z = Spring.GetUnitPosition(unitID)
+	local vx, vy, vz = Spring.GetUnitVelocity(unitID)
+	local front, _, right = Spring.GetUnitVectors(unitID)
+	FlightStart(body, x, y, z, math.atan2(front[1], front[3]), -math.asin(math.max(-1, math.min(1, front[2]))), vx, vy, vz)
+	flight.roll = -math.asin(math.max(-1, math.min(1, right[2])))
+	Turn(body, z_axis, flight.roll)
+	FlyToOrbit(300, 100, 0.45, function()
+		stage = 5
+		PlaySound("dropship_burn")
+	end)
 	-- We're out of the atmosphere, bye bye!
 	--Spring.DestroyUnit(unitID, false, true)
 	GG.RetreatPlane(unitID, unitDefID, teamID)
@@ -183,57 +173,30 @@ end
 function Drop()
 	Signal(Drop)
 	SetSignalMask(Drop)
-	-- Move us up to the drop position
-	Spring.MoveCtrl.Enable(unitID)
-	Spring.MoveCtrl.SetPosition(unitID, TX + UX, GY + DROP_HEIGHT, TZ + UZ)
-	local newAngle = math.atan2(UX, UZ)
-	Spring.MoveCtrl.SetRotation(unitID, 0, newAngle + math.pi, 0)
-	Turn(body, x_axis, math.rad(-50))
+	local dirX, dirZ = -UX / RADIAL_DIST, -UZ / RADIAL_DIST -- direction of the approach
+	local FINAL_SPEED = 15
+	FlightStart(body, TX + UX, GY + DROP_HEIGHT, TZ + UZ, math.atan2(dirX, dirZ), math.rad(-50), dirX * 20, -90, dirZ * 20)
 	-- Begin the drop
 	PlaySound("dropship_entry")
 	--GG.PlaySoundForTeam(teamID, "BB_Dropship_Inbound", 1)
-	Turn(body, x_axis, math.rad(-10), math.rad(5))
-	Spring.MoveCtrl.SetVelocity(unitID, 0, -100, 0)
-	Spring.MoveCtrl.SetRelativeVelocity(unitID, 0, 0, 10)
-	Spring.MoveCtrl.SetGravity(unitID, -3.78 * GRAVITY)
-	local x, y, z = Spring.GetUnitPosition(unitID)
-	while y - GY > 150 + HOVER_HEIGHT do
-		x, y, z = Spring.GetUnitPosition(unitID)
-		--Spring.Echo("height", y - GY)
-		local newAngle = math.atan2(x - TX, z - TZ)
-		Spring.MoveCtrl.SetRotation(unitID, 0, newAngle + math.pi, 0)
-		if (y - TY) < 4 * HOVER_HEIGHT and stage == 0 then
-			stage = 1
-			StartThread(fx)
-		elseif (y - TY) < 3 * HOVER_HEIGHT and stage == 1 then
-			stage = 2
-		end
-		Sleep(30)
-	end
-	-- Descent complete, move over the target
-	PlaySound("dropship_rumble")
-	Turn(body, x_axis, 0, math.rad(3.5))
-	Spring.MoveCtrl.SetVelocity(unitID, 0, 0, 0)
-	Spring.MoveCtrl.SetGravity(unitID, 0)
-	Spring.GiveOrderToUnit(unitID, CMD.FIGHT, {TX, 0, TZ}, {})
-	--[[local DOOR_SPEED = math.rad(60)
-	PlaySound("dropship_dooropen")
-	Turn(cargoDoor1, z_axis, math.rad(-90), DOOR_SPEED)
-	Turn(cargoDoor2, z_axis, math.rad(90), DOOR_SPEED)
-	bayOpen = true]]
-	local dist = GetUnitDistanceToPoint(unitID, TX, GY, TZ, false)
-	local FINAL_SPEED = 15
-	while dist > 250 do
-		dist = GetUnitDistanceToPoint(unitID, TX, GY, TZ, false)
-		--Spring.Echo("dist", dist)
-		Spring.MoveCtrl.SetRelativeVelocity(unitID, 0, 0, math.max(dist/200, FINAL_SPEED))
-		Sleep(30)
-	end
-	--[[Sleep(4500)
-	PlaySound("dropship_dooropen")
-	Turn(cargoDoor1, z_axis, 0, DOOR_SPEED)
-	Turn(cargoDoor2, z_axis, 0, DOOR_SPEED)
-	bayOpen = false--]]
+	-- Dive in and pull out level at cruise height and speed, ready to be handed over to free flight
+	local ordered = false
+	FlyLeg{x = TX - dirX * 250, y = GY + HOVER_HEIGHT, z = TZ - dirZ * 250, vx = dirX * FINAL_SPEED, vz = dirZ * FINAL_SPEED,
+		frames = 270, tilt = math.rad(10), clearance = 200,
+		onFrame = function(s)
+			if s > 0.55 and stage == 0 then
+				stage = 1
+			elseif s > 0.7 and stage == 1 then
+				stage = 2
+			end
+			if s > 0.7 and not ordered then
+				ordered = true
+				PlaySound("dropship_rumble")
+				Spring.GiveOrderToUnit(unitID, CMD.FIGHT, {TX, 0, TZ}, {})
+			end
+		end}
+	Turn(body, x_axis, 0, math.rad(20))
+	Turn(body, z_axis, 0, math.rad(20))
 	Spring.MoveCtrl.Disable(unitID)
 	local dx, dy, dz = Spring.GetUnitDirection(unitID)
 	dx, dy, dz = GG.Vector.Normalized(dx, dy, dz)

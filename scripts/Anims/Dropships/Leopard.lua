@@ -2,6 +2,7 @@
 local body = piece ("hull")
 local cargoDoor1, cargoDoor2 = piece("cargodoor1", "cargodoor2")
 local attachment = piece("attachment")
+local gearDown = false
 
 function WeaponCanFire(weaponID)
 	if missileWeaponIDs[weaponID] then return stage == 3 end
@@ -188,39 +189,23 @@ function TakeOff(bugout)
 	StartThread(LandingGearUp)
 	PlaySound("dropship_liftoff")
 	GG.PlaySoundForTeam(teamID, "bb_dropship_departing", 1)
-	if not bugout then
+	local x, y, z = Spring.GetUnitPosition(unitID)
+	local dirX, dirZ = math.sin(flight.yaw), math.cos(flight.yaw)
+	if not bugout then -- heave up off the ground, then slowly gather way
 		stage = 3
-		local vertSpeed = 12 --4
-		local wantedHeight = 400
-		local dist = wantedHeight - select(2, Spring.GetUnitPosition(unitID))
-		while (dist > 0) do
-			Spring.MoveCtrl.SetRelativeVelocity(unitID, 0, math.max(0.275, vertSpeed / (dist/40 + 1)), 0)
-			Sleep(10)
-			dist = wantedHeight - select(2, Spring.GetUnitPosition(unitID))
-		end
+		FlyLeg{x = x, y = y + 90, z = z, vx = dirX * 0.5, vy = 1.5, vz = dirZ * 0.5, frames = 105, pitch = math.rad(-2)}
+		FlyLeg{x = x + dirX * 300, y = y + 350, z = z + dirZ * 300, vx = dirX * 6, vy = 3, vz = dirZ * 6,
+			frames = 120, pitch = math.rad(-8), tilt = math.rad(6)}
 	end
 	stage = 4
 	PlaySound("dropship_liftoff")
-	--Spring.MoveCtrl.SetRelativeVelocity(unitID, 0, 0, 5)
-	Spring.MoveCtrl.SetRelativeVelocity(unitID, 0, 0, 5)
-	Spring.MoveCtrl.SetGravity(unitID, -1 * GRAVITY)
-	Turn(body, x_axis, math.rad(-30), math.rad(10))
-	WaitForTurn(body, x_axis)
-	Turn(body, x_axis, math.rad(-70), math.rad(15))
-	WaitForTurn(body, x_axis)
-	Turn(body, x_axis, math.rad(-80), math.rad(5))
-	WaitForTurn(body, x_axis)
-	local DZID = GG.teamDropZones[teamID]
-	env = Spring.UnitScript.GetScriptEnv(DZID)
-	if env then env.ClearTheDeck(false) end
-	Spring.MoveCtrl.SetGravity(unitID, -6 * GRAVITY)
-	stage = 5
-	PlaySound("dropship_burn")
-	Sleep(1500)
-	Spin(body, z_axis, math.rad(180), math.rad(45))
-	Sleep(2000)
-	StopSpin(body, z_axis, math.rad(45))
-	Sleep(2000)
+	FlyToOrbit(360, 90, 0.5, function()
+		stage = 5
+		PlaySound("dropship_burn")
+		local DZID = GG.teamDropZones[teamID]
+		env = Spring.UnitScript.GetScriptEnv(DZID)
+		if env then env.ClearTheDeck(false) end
+	end)
 	-- We're out of the atmosphere, bye bye!
 	if bugout then
 		for i, cargoID in pairs(cargo) do
@@ -297,66 +282,49 @@ end
 function Drop()
 	Signal(Drop)
 	SetSignalMask(Drop)
-	-- Move us up to the drop position
-	Spring.MoveCtrl.Enable(unitID)
-	Spring.MoveCtrl.SetPosition(unitID, TX + UX, TY + DROP_HEIGHT, TZ + UZ)
-	local newAngle = math.atan2(UX, UZ)
-	Spring.MoveCtrl.SetRotation(unitID, 0, ANGLE, 0)--newAngle + math.pi, 0)
-	--Spring.Echo(math.deg(newAngle), math.deg(newAngle + math.pi))
-	Turn(body, x_axis, math.rad(-50))
+	-- Too big for acrobatics: a long curving descent, turning wide onto the final approach
+	local dirX, dirZ = -UX / RADIAL_DIST, -UZ / RADIAL_DIST -- direction of the final approach
+	local GATE_DIST = 1700
+	local HOVER_HEIGHT = 200
+	local gateX, gateZ = TX - dirX * GATE_DIST, TZ - dirZ * GATE_DIST
+	local gateY = math.max(TY + HOVER_HEIGHT + 220, Spring.GetGroundHeight(gateX, gateZ) + 200)
+	local offset = (math.random(2) == 1 and 1 or -1) * math.rad(50)
+	local inX = dirX * math.cos(offset) + dirZ * math.sin(offset)
+	local inZ = dirZ * math.cos(offset) - dirX * math.sin(offset)
+	FlightStart(body, gateX - inX * 3800, TY + DROP_HEIGHT, gateZ - inZ * 3800, math.atan2(inX, inZ), math.rad(-50),
+		inX * 18, -75, inZ * 18)
 	-- Begin the drop
 	PlaySound("dropship_entry", 5)
 	GG.PlaySoundForTeam(teamID, "BB_Dropship_Inbound", 1)
-	Turn(body, x_axis, math.rad(-10), math.rad(5))
-	Spring.MoveCtrl.SetVelocity(unitID, 0, -100, 0)
-	Spring.MoveCtrl.SetRelativeVelocity(unitID, 0, 0, 10)
-	Spring.MoveCtrl.SetGravity(unitID, -3.78 * GRAVITY)
-	local x, y, z = Spring.GetUnitPosition(unitID)
-	local HOVER_HEIGHT = 200
-	while y - TY > 150 + HOVER_HEIGHT do
-		x, y, z = Spring.GetUnitPosition(unitID)
-		local newAngle = math.atan2(x - TX, z - TZ)
-		Spring.MoveCtrl.SetRotation(unitID, 0, newAngle + math.pi, 0)
-		--Spring.Echo(math.deg(newAngle), math.deg(newAngle + math.pi))
-		if (y - TY) < 4 * HOVER_HEIGHT and stage == 0 then
-			stage = 1
-			StartThread(fx)
-		elseif (y - TY) < 3 * HOVER_HEIGHT and stage == 1 then
-			stage = 2
-		end
-		Sleep(100)
-	end
+	FlyLeg{x = gateX, y = gateY, z = gateZ, vx = dirX * 13, vy = -2, vz = dirZ * 13,
+		frames = 250, pitch = math.rad(-6), tilt = math.rad(18), follow = true, clearance = 200,
+		onFrame = function(s)
+			if s > 0.7 and stage == 0 then
+				stage = 1
+			elseif s > 0.85 and stage == 1 then
+				stage = 2
+			end
+		end}
 	local DZID = GG.teamDropZones[teamID]
 	env = Spring.UnitScript.GetScriptEnv(DZID)
 	if env then env.ClearTheDeck(true) end
 	PlaySound("dropship_rumble")
-	-- Descent complete, move over the target
-	StartThread(LandingGearDown)
-	Turn(body, x_axis, 0, math.rad(10)) --was 3.5
-	Spring.MoveCtrl.SetVelocity(unitID, 0, 0, 0)
-	Spring.MoveCtrl.SetGravity(unitID, 0)
-	local dist = GetUnitDistanceToPoint(unitID, TX, 0, TZ, false) -- 2D distance
-	while dist > 10 do
-		dist = GetUnitDistanceToPoint(unitID, TX, 0, TZ, false)
-		--Spring.Echo("dist", dist)
-		Spring.MoveCtrl.SetRelativeVelocity(unitID, 0, 0, math.max(dist/200, 4)) -- was 50
-		Sleep(30)
-	end
+	-- Long, heavy flare to a near stop over the target
+	FlyLeg{x = TX, y = TY + 60, z = TZ, vy = -1, frames = 255, pitch = math.rad(-2), tilt = math.rad(9), clearance = 110,
+		onFrame = function(s)
+			if s > 0.6 and not gearDown then
+				gearDown = true
+				StartThread(LandingGearDown)
+			end
+		end}
 	-- only proceed if the beacon is still ours --and is secure
 	if Spring.GetUnitTeam(beaconID) == Spring.GetUnitTeam(unitID) then --and Spring.GetUnitRulesParam(beaconID, "secure") == 1 then
 		-- We're over the target area, reduce height!
 		PlaySound("dropship_rumble")
 		stage = 3
-		local vertSpeed = 4
-		local wantedHeight = GY
-		local dist = select(2, Spring.GetUnitPosition(unitID)) - GY
-		while (dist > 0) do
-			Spring.MoveCtrl.SetRelativeVelocity(unitID, 0, -math.max(2, vertSpeed * dist/300), 0)
-			Sleep(10)
-			dist = select(2, Spring.GetUnitPosition(unitID)) - wantedHeight
-		end
+		FlyLeg{x = TX, y = GY, z = TZ, vy = -0.7, frames = 75}
 		-- We're in place. Halt and lower the cargo!
-		Spring.MoveCtrl.SetRelativeVelocity(unitID, 0, 0, 0)
+		FlightStop()
 		PlaySound("dropship_rumble")
 		TouchDown() -- not called by engine as not falling under gravity
 		UnloadCargo()
