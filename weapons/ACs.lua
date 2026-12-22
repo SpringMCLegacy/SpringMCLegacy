@@ -237,6 +237,7 @@ local AC10 = AC_Class:New{
 		heatgenerated		= 1.2,--3/sec
 		cegflare			= "AC10_MUZZLEFLASH",
 		ammotype			= "ac10",
+		scarscale			= 1.5, -- 66% of the class 0.5 scar (650 AoE -> 214 scar)
     },
 }
 
@@ -295,6 +296,7 @@ local AC20 = AC_Class:New{
 		cegflare			= "AC20_MUZZLEFLASH",
 		ammotype			= "ac20",
 		shockwave			= true,
+		scarscale			= 1.5, -- 66% of the class 0.5 scar (650 AoE -> 214 scar)
     },
 }
 

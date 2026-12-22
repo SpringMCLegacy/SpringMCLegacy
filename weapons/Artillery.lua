@@ -30,7 +30,7 @@ local Artillery_Class = Weapon:New{
 		weaponclass			= "projectile",
 		ammotype			= "sniper",
 		shockwave			= true,
-		scarscale			= 0.5, -- ground scar at half the AoE diameter (weapondefs_post)
+		scarscale			= 0.25, -- ground scar at half the AoE diameter (weapondefs_post)
     },
 }
 
@@ -60,11 +60,15 @@ local Mortar = Artillery_Class:New{
 		weaponclass			= "projectile",
 		ammotype			= "mortar",
 		shockwave			= false,
+		scarscale			= 0.1, -- 66% of the class 0.5 scar (650 AoE -> 214 scar)
     },
 }
 
 local Sniper = Artillery_Class:New{
 	name                    = "Sniper Cannon",
+		customparams = {
+		scarscale			= 0.2, -- 66% of the class 0.5 scar (650 AoE -> 214 scar)
+    },
 }
 
 local Thumper = Artillery_Class:New{
@@ -82,6 +86,7 @@ local Thumper = Artillery_Class:New{
 	},
 		customparams = {
 		heatgenerated		= 6,
+		scarscale			= 0.16, -- 66% of the class 0.5 scar (650 AoE -> 214 scar)
     },
 }
 
@@ -100,6 +105,7 @@ local LongTom = Artillery_Class:New{
 	},
 		customparams = {
 		heatgenerated		= 10,
+		scarscale			= 0.25, -- 66% of the class 0.5 scar (650 AoE -> 214 scar)
     },
 }
 
