@@ -51,6 +51,8 @@ local MCLUI = {}
 
 RmlUi.LoadFontFace("fonts/HandelGothic.ttf", false)            -- "Handel Gothic"
 RmlUi.LoadFontFace("LuaUI/Fonts/bt_oldstyle.ttf", false)       -- "Battletech Oldstyle"
+RmlUi.LoadFontFace("fonts/Anta-Regular.ttf", false)            -- "Anta"
+RmlUi.LoadFontFace("fonts/Numans-Regular.ttf", false)          -- "Numans"
 
 RmlUi.SetMouseCursorAlias("default", "cursornormal")
 

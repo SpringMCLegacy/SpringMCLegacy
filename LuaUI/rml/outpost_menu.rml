@@ -1,0 +1,180 @@
+<rml>
+<head>
+	<title>MC:L Outpost Menu</title>
+	<link type="text/rcss" href="mcl.rcss"/>
+	<style>
+		/* Button over an outpost point or outpost (left/top set by the widget): same look
+		   as the Unit Deck's (green) current lance tab */
+		.deploy {
+			position: absolute;
+			width: 170dp; height: 32dp;
+			margin-left: -85dp; margin-top: -16dp;
+			image-color: #00ff00ff;
+			color: #ffffff;
+			font-family: Anta;
+			font-weight: normal;
+			font-size: 16dp;
+			font-effect: outline(2dp #000000);
+			decorator: ninepatch(mcl-btn-bk-outer, mcl-btn-bk-inner, 10dp);
+		}
+		.deploy .fg { decorator: ninepatch(mcl-btn-fg-outer, mcl-btn-fg-inner, 10dp); }
+		/* DEPLOYING / CANCELLED: grey and dead to the mouse */
+		body .deploy.mcl-btn.busy, body .deploy.mcl-btn.busy:hover, body .deploy.mcl-btn.busy:active { image-color: #707070ff; }
+		body .deploy.mcl-btn.busy:hover .fg { image-color: #ffffff00; }
+		.deploy .caption {
+			position: absolute;
+			left: 0; right: 0; top: 50%;
+			text-align: center;
+			white-space: nowrap;
+			transform: translateY(-50%);
+		}
+
+		/* The window: icons, details below. Same sizes as MENUS in the widget. Outposts
+		   4 x 3, turrets 5 x 3 (heavies on their own row), upgrades are a list */
+		#menu {
+			position: absolute;
+			width: 380dp; height: 380dp;
+			pointer-events: auto;
+			image-color: #666666ff;
+		}
+		#grid {
+			position: absolute;
+			left: 10dp; top: 12dp;
+			width: 360dp; height: 270dp;
+		}
+		#menu.turrets { width: 470dp; }
+		#menu.turrets #grid { width: 450dp; }
+		#menu.upgrades { width: 420dp; } /* the widget sets the height: ROW_H per upgrade */
+		#menu.upgrades #grid, #menu.upgrades #info { display: none; }
+
+		/* Upgrades: rows as in the Unit Card's perk window, same colours */
+		#list { display: none; position: absolute; left: 10dp; right: 10dp; top: 10dp; bottom: 10dp; }
+		#menu.upgrades #list { display: block; }
+		#list-title {
+			height: 28dp;
+			padding-left: 2dp;
+			font-family: Anta;
+			font-weight: normal;
+			font-size: 16dp;
+			white-space: nowrap;
+		}
+		.row {
+			display: block;
+			height: 80dp;
+			margin-bottom: 10dp;
+			text-align: left;
+			font-family: Numans;
+			font-weight: normal;
+			font-size: 12dp;
+			image-color: #00b300ff;
+			color: #ffffff;
+			decorator: ninepatch(mcl-btn-bk-outer, mcl-btn-bk-inner, 10dp);
+		}
+		.row .fg { decorator: ninepatch(mcl-btn-fg-outer, mcl-btn-fg-inner, 10dp); }
+		.row.locked { image-color: #1e1e1eff; color: #909090; }
+		.row.done   { image-color: #005200ff; }
+		/* only an upgrade that can be bought now lights up under the mouse */
+		body .row.mcl-btn.locked:hover, body .row.mcl-btn.locked:active { image-color: #1e1e1eff; }
+		body .row.mcl-btn.done:hover, body .row.mcl-btn.done:active     { image-color: #005200ff; }
+		body .row.mcl-btn.locked:hover .fg, body .row.mcl-btn.done:hover .fg { image-color: #ffffff00; }
+		.row .pic  { position: absolute; left: 8dp; top: 14dp; width: 52dp; height: 52dp; }
+		.row.locked .pic { image-color: #707070ff; }
+		.row .name { position: absolute; left: 70dp; top: 6dp; font-family: Anta; font-size: 16dp; white-space: nowrap; }
+		.row .cost { position: absolute; right: 10dp; top: 8dp; white-space: nowrap; }
+		.row .tip  { position: absolute; left: 70dp; right: 10dp; top: 27dp; font-size: 11dp; }
+		/* this upgrade unlocks the next one: points at it across the gap */
+		.row .leads {
+			position: absolute;
+			left: 50%; bottom: -8dp;
+			width: 16dp; height: 9dp;
+			margin-left: -8dp;
+			decorator: image(skin/triangle_down.png);
+			image-color: #ffffffff;
+			pointer-events: none;
+		}
+		.row.locked .leads { image-color: #909090ff; }
+		.tile {
+			position: relative;
+			float: left;
+			width: 90dp; height: 90dp;
+			pointer-events: auto;
+		}
+		.tile .icon {
+			position: absolute;
+			left: 4dp; top: 4dp;
+			width: 82dp; height: 82dp;
+			image-color: #c8c8c8ff;
+		}
+		.tile:hover .icon { image-color: #ffffffff; left: 0; top: 0; width: 90dp; height: 90dp; }
+		.tile.locked .icon { image-color: #505050ff; }
+		.tile.newrow { clear: left; }
+
+		#info {
+			position: absolute;
+			left: 10dp; right: 10dp; top: 287dp; bottom: 10dp;
+			image-color: #404040ff;
+		}
+		/* both frames are drawn white: same tint as #menu = same brightness */
+		#info .mcl-scroll-border { image-color: #666666ff; }
+		#info-name {
+			position: absolute;
+			left: 10dp; top: 7dp;
+			font-family: Anta;
+			font-weight: normal;
+			font-size: 16dp; /* the longest name must clear the cost */
+			white-space: nowrap;
+		}
+		#info-cost {
+			position: absolute;
+			right: 10dp; top: 9dp;
+			font-family: Numans;
+			font-weight: normal;
+			font-size: 12dp;
+			white-space: nowrap;
+			color: #00e000;
+		}
+		#info-cost.locked { color: #ff4030; }
+		#info-tip {
+			position: absolute;
+			left: 10dp; right: 10dp; top: 32dp;
+			font-family: Numans;
+			font-weight: normal;
+			font-size: 12dp;
+			white-space: pre-line;
+			color: #d8d8d8;
+		}
+	</style>
+</head>
+<body data-model="mcl_outpost_menu">
+	<div class="mcl-btn deploy" data-for="b : buttons" data-if="b.show &amp;&amp; !open" data-class-busy="b.busy"
+		data-style-left="b.x + 'px'" data-style-top="b.y + 'px'"
+		data-event-click="open_menu(it_index)"><div class="fg"></div><div class="caption">{{b.text}}</div></div>
+
+	<div id="menu" class="mcl-window" data-if="open" data-class-turrets="kind == 'turrets'" data-class-upgrades="kind == 'upgrades'">
+		<div id="grid">
+			<div class="tile" data-for="o : items" data-if="o.show"
+				data-class-locked="o.locked" data-class-newrow="o.newrow"
+				data-event-mouseover="hover(it_index)" data-event-mouseout="unhover(it_index)"
+				data-event-click="order(it_index)"><img class="icon" data-attr-src="o.src"></img></div>
+		</div>
+		<div id="list">
+			<div id="list-title">Upgrade outpost</div>
+			<div class="mcl-btn row" data-for="o : items" data-if="o.show"
+				data-class-locked="o.locked" data-class-done="o.done" data-event-click="order(it_index)">
+				<div class="fg"></div>
+				<img class="pic" data-attr-src="o.src"></img>
+				<div class="name">{{o.name}}</div>
+				<div class="cost">{{o.cost}}</div>
+				<div class="tip">{{o.tip}}</div>
+				<div class="leads" data-if="o.leads"></div>
+			</div>
+		</div>
+		<div id="info" class="mcl-scroll">
+			<div id="info-name">{{info_name}}</div>
+			<div id="info-cost" data-class-locked="info_locked">{{info_cost}}</div>
+			<div id="info-tip">{{info_tip}}</div>
+			<div class="mcl-scroll-border"></div>
+		</div>
+	</div>
+</body>
+</rml>

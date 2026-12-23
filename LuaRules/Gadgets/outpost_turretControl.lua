@@ -121,6 +121,7 @@ function UpdateTurretSlots(unitID, teamID, delta)
 	--Spring.Echo("UpdateTurretSlots", unitID, teamID, delta)
 	if not unitID or unitID and Spring.GetUnitIsDead(unitID) then return false end
 	remainingSlots[unitID] = (remainingSlots[unitID] or 0) + delta 
+	Spring.SetUnitRulesParam(unitID, "turret_slots", remainingSlots[unitID]) -- for the outpost menu widget
 	if delta > 0 then -- regaining slots, check for linklost
 		local x, _, z = Spring.GetUnitPosition(unitID)
 		LinkCheck(x, z, unitID, teamID)

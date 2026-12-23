@@ -34,6 +34,9 @@ GG.Beacons = {}
 local BEACON_POINT_ID = UnitDefNames["beacon_point"].id
 
 local COLOURS = GG.GameConstants.colours
+
+-- "outpost_state" rules param of a beacon point, for the outpost menu widget
+local OUTPOST_FREE, OUTPOST_DEPLOYING, OUTPOST_CANCELLED, OUTPOST_LANDED = 0, 1, 2, 3
 -- Variables
 local outpostDefs = {} -- outpostDefs[unitDefID] = {cmdDesc = {cmdDescTable}, cost = cost}
 GG.outpostDefs = outpostDefs -- make available to game_dropships for running AssociateOutpost
@@ -61,9 +64,11 @@ local function BeaconPoints(beaconID, teamID, x, y, z, radius, numPoints, spotNu
 		Spring.SetUnitBlocking(outpostPointID, false, false, false) -- blocking, solid objects, projectiles
 		outpostPointBeaconIDs[outpostPointID] = beaconID
 		beaconOutpostPointIDs[beaconID][i+1] = outpostPointID
+		SetUnitRulesParam(outpostPointID, "parent_beacon", beaconID) -- for the outpost menu widget
 		if unitsToSpawn[i+1] then
 			local outpostID = Spring.CreateUnit(unitsToSpawn[i+1], x + dx, y, z + dz, "s", teamID)
 			outpostIDs[outpostPointID] = outpostID
+			SetUnitRulesParam(outpostPointID, "outpost_state", OUTPOST_LANDED)
 		end
 	end
 end
@@ -130,6 +135,7 @@ end
 
 local function ToggleOutpostOptions(unitID, on)
 	if not Spring.ValidUnitID(unitID) then return end
+	SetUnitRulesParam(unitID, "outpost_state", on and OUTPOST_FREE or OUTPOST_DEPLOYING)
 	for outpostDefID, outpostInfo in pairs(outpostDefs) do
 		EditUnitCmdDesc(unitID, FindUnitCmdDesc(unitID, outpostInfo.cmdDesc.id), {disabled = not on})
 	end
@@ -148,6 +154,16 @@ local function AssociateOutpost(beaconID, targetID, cargoID)
 	end
 end
 GG.AssociateOutpost = AssociateOutpost
+
+-- Called by the delivering dropship once it has put the outpost down (landed) or
+-- given up. A cancelled point goes back to free when the outpost is refunded.
+local function OutpostDeliveryResult(outpostID, landed)
+	local outpostPointID = outpostPointIDs[outpostID]
+	if outpostPointID and outpostIDs[outpostPointID] == outpostID then -- not captured meanwhile
+		SetUnitRulesParam(outpostPointID, "outpost_state", landed and OUTPOST_LANDED or OUTPOST_CANCELLED)
+	end
+end
+GG.OutpostDeliveryResult = OutpostDeliveryResult
 
 local C = "\n\n\n" .. COLOURS.cbills .. "C          "
 

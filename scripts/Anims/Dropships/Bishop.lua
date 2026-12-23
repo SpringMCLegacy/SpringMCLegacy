@@ -343,6 +343,9 @@ function Drop()
 	else
 		bugOut = true
 	end
+	if bugOut and not CargoLost() then
+		GG.OutpostDeliveryResult(cargoID, false)
+	end
 	-- Take off!
 	TakeOff(bugOut)
 end
@@ -375,6 +378,7 @@ function UnloadCargo()
 		end
 		Spring.UnitScript.DropUnit(cargoID)
 		cargo[1] = nil
+		GG.OutpostDeliveryResult(cargoID, true)
 		Spring.SetUnitBlocking(cargoID, true, true, true, true, true, true, true)
 		-- Let the cargo know it is unloaded
 		env = Spring.UnitScript.GetScriptEnv(cargoID)

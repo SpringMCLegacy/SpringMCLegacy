@@ -1,0 +1,592 @@
+function widget:GetInfo()
+	return {
+		name      = "MCL Outpost Menu",
+		desc      = "Buttons over outpost points and outposts, and the windows they open (#240)",
+		author    = "SpringMCLegacy",
+		date      = "2026-12-22",
+		license   = "GNU GPL v2",
+		layer     = 5,
+		enabled   = true,
+	}
+end
+
+-- Everything on offer, its order and its affordability come from the unit's own
+-- command descriptions, and picking something gives that same command, so the
+-- regular gadget rules apply.
+--
+-- DEPLOY OUTPOST: on a selected outpost point, or on every empty point of a selected
+-- beacon. It is grey while an ordered outpost is on its way (DEPLOYING) or its
+-- dropship gave up (CANCELLED), following the "outpost_state" rules param that
+-- game_outposts.lua keeps on the point.
+--
+-- SET DROPZONE: on a selected beacon that isn't the Dropzone. No window, it gives the
+-- beacon's own Dropzone order (outpost_dropZone.lua checks it and says if it can't).
+--
+-- On a selected outpost: one button per menu in OUTPOST_MENUS that it has something
+-- for. To give outposts another menu, add it to MENUS and OUTPOST_MENUS.
+--   UPGRADE OUTPOST: any outpost with upgrades (perk_defs.lua) it doesn't have yet.
+--   DEPLOY TURRETS: Turret Control Node. Picking a turret starts the normal placement.
+--   Heavy turrets are always listed, locked until that node has the upgrade.
+--
+-- The buttons make way while a window is open or a building is being placed, and only
+-- show with the camera within BUTTON_RANGE of the distance where units turn to icons.
+--
+-- A beacon and its outpost slots (points without a landed outpost) select as one.
+
+local RML_FILE   = "LuaUI/rml/outpost_menu.rml"
+local MODEL_NAME = "mcl_outpost_menu"
+local ICON_DIR   = "/LuaUI/rml/skin/outposts/" -- premultiplied, cut to the hexagon
+
+local BEACON_ID       = UnitDefNames["beacon"].id
+local BEACON_POINT_ID = UnitDefNames["beacon_point"].id
+
+local BUTTON_RANGE   = 0.66 -- of the outpost points' icon distance
+local ICON_MULT      = VFS.Include("Gamedata/icontypes.lua", nil, VFS.ZIP).beaconpoint.distance
+local BUTTON_SPACING = 38   -- dp between the middles of two stacked buttons
+local REFRESH_TIME   = 0.25 -- s, affordability check while the window is open
+local ORDER_GRACE    = 0.5  -- s, show DEPLOYING while the order itself goes through
+local PLACE_TIMEOUT  = 1    -- s, how long to wait for the build command after a selection change
+
+local FREE, DEPLOYING, CANCELLED, LANDED = 0, 1, 2, 3 -- outpost_state, as in game_outposts.lua
+local BUTTON_TEXT = { [FREE] = "DEPLOY OUTPOST", [DEPLOYING] = "DEPLOYING", [CANCELLED] = "CANCELLED" }
+
+-- upgrades (by action) with a picture of their own; the rest show their outpost
+local UPGRADE_PICS = {
+	perkairconassault   = "/unitpics/Dropship_Avenger.png",
+	perkmechbay_2       = "/unitpics/J27.png",
+	perkturretcontrol_2 = "/unitpics/HTurret_Sniper.png",
+}
+
+local OUTPOST_DEFS = {} -- unitDefIDs of every outpost, in a fixed order
+for unitDefID, ud in pairs(UnitDefs) do
+	if ud.customParams.baseclass == "outpost" then OUTPOST_DEFS[#OUTPOST_DEFS + 1] = unitDefID end
+end
+table.sort(OUTPOST_DEFS)
+
+local spGetUnitRulesParam = Spring.GetUnitRulesParam
+local spGetUnitTeam       = Spring.GetUnitTeam
+
+local MCLUI, document, model
+local buttons = {}     -- [button] = {unitID, kind or action, busy, text, offset}
+local maxButtons = 0   -- model arrays never shrink
+local maxItems = 0
+local lastButtonKey, lastItemKey
+local openUnit         -- unitID the window is open for
+local openKind         -- its key in MENUS
+local entries = {}     -- [tile] = {cmdID, name, tip, cost, locked, done, src, newrow}
+local hovered
+local refreshTimer = 0
+local ordered = {}     -- [pointID] = clock time of our order
+local upgradesLeft = {} -- [outpostID] = {time, bool}
+local lastSelected = {} -- [beaconID or pointID] = true, as of the last LinkSelection
+local placing          -- {cmdID, deadline}: build command to activate
+local mouseWasDown = false
+
+local function Set(key, value)
+	if model[key] ~= value then model[key] = value end
+end
+
+local function Commas(n)
+	local s = string.format("%d", math.floor(n + 0.5))
+	local count
+	repeat
+		s, count = s:gsub("^(%d+)(%d%d%d)", "%1,%2")
+	until count == 0
+	return s
+end
+
+--------------------------------------------------------------------------------
+-- What each window offers
+--------------------------------------------------------------------------------
+
+local function UnitPic(ud)
+	local pic = ud.buildpicname
+	return "/unitpics/" .. ((pic and pic ~= "") and pic or (ud.name .. ".png"))
+end
+
+local function OutpostEntries(pointID)
+	local list = {}
+	for _, desc in ipairs(Spring.GetUnitCmdDescs(pointID) or {}) do
+		local name = desc.action == "outpost" and desc.texture and desc.texture:match("([%w_]+)%.png$")
+		local ud = name and UnitDefNames[name]
+		if ud then
+			list[#list + 1] = { cmdID = desc.id, name = ud.humanName, tip = ud.tooltip, cost = ud.metalCost,
+				locked = desc.disabled and true or false, src = ICON_DIR .. name .. ".png" }
+		end
+	end
+	return list
+end
+
+local function TurretEntries(nodeID)
+	local list = {}
+	local free = spGetUnitRulesParam(nodeID, "turret_slots") or 0
+	for _, desc in ipairs(Spring.GetUnitCmdDescs(nodeID) or {}) do
+		local ud = desc.id < 0 and UnitDefs[-desc.id]
+		if ud and ud.customParams.baseclass == "turret" then
+			local slots = tonumber(ud.customParams.slotcost) or 1
+			-- outpost_turretControl.lua hides the heavies until the node is upgraded
+			local tip
+			if desc.hidden then
+				tip = "Requires the Heavy Turrets upgrade."
+			elseif slots > free then
+				tip = "Not enough free control slots."
+			end
+			tip = string.format("Uses %d control slot%s, %d free.%s", slots, slots == 1 and "" or "s", free, tip and ("\n" .. tip) or "")
+			list[#list + 1] = { cmdID = desc.id, name = ud.tooltip, tip = tip, cost = ud.metalCost, slots = slots,
+				locked = (desc.disabled or desc.hidden or slots > free) and true or false, src = UnitPic(ud) }
+		end
+	end
+	table.sort(list, function(a, b)
+		if a.slots ~= b.slots then return a.slots < b.slots end
+		if a.cost ~= b.cost then return a.cost < b.cost end
+		return a.name < b.name
+	end)
+	for i = 2, #list do
+		list[i].newrow = list[i].slots ~= list[i - 1].slots
+	end
+	return list
+end
+
+local function UpgradeEntries(outpostID)
+	local all, byName = {}, {}
+	local outpostPic = UnitPic(UnitDefs[Spring.GetUnitDefID(outpostID)])
+	for _, desc in ipairs(Spring.GetUnitCmdDescs(outpostID) or {}) do
+		if desc.action and desc.action:find("^perk") then
+			-- unit_perks.lua puts the state in the name, the requirement and price in the tooltip
+			local name = desc.name:gsub("%s+", " "):gsub("^ ", "")
+			local done = name:find("(Installed)", 1, true) ~= nil
+			name = name:gsub("%s*%(.*$", ""):gsub(" $", "")
+			local tip = desc.tooltip:match("^[^\n]*")
+			local requires = desc.tooltip:match("%[ Requires%s*(.-)%s*%]")
+			if requires and not done then tip = tip:gsub("%.?%s*$", "") .. ". Requires " .. requires .. "." end
+			local e = { cmdID = desc.id, name = name, tip = tip, cost = tonumber(desc.tooltip:match("cost: (%d+)")) or 0,
+				done = done, locked = not done and desc.disabled and true or false,
+				src = UPGRADE_PICS[desc.action] or outpostPic, requires = requires and requires:gsub("%s", "") }
+			all[#all + 1] = e
+			byName[name:gsub("%s", "")] = e
+		end
+	end
+	-- "leads" draws the triangle, for real prerequisites only. An upgrade that needs one
+	-- this outpost can't get is switched off in perk_defs.lua, so it is left out.
+	local list = {}
+	for _, e in ipairs(all) do
+		local prerequisite = e.requires and byName[e.requires]
+		if prerequisite then prerequisite.leads = true end
+		if prerequisite or not e.requires then list[#list + 1] = e end
+	end
+	return list
+end
+
+local function HasUpgradesLeft(outpostID)
+	local now = os.clock()
+	local cached = upgradesLeft[outpostID]
+	if not cached or now - cached.time > REFRESH_TIME then
+		cached = { time = now, left = false }
+		for _, e in ipairs(UpgradeEntries(outpostID)) do cached.left = cached.left or not e.done end
+		upgradesLeft[outpostID] = cached
+	end
+	return cached.left
+end
+
+local function HasTurretSlots(outpostID) -- set once a Turret Control Node has unpacked
+	return spGetUnitRulesParam(outpostID, "turret_slots") ~= nil
+end
+
+-- w, h: dp, same as #menu in outpost_menu.rml. No h = a list, ROW_H per entry.
+-- entries(unitID): what the window offers. For outposts also button, its caption, and
+-- available(unitID), whether to show it.
+local LIST_H, ROW_H = 38, 90
+local MENUS = {
+	outposts = { w = 380, h = 380, entries = OutpostEntries, title = "Deploy outpost", tip = "Point at an outpost to see what it does." },
+	turrets  = { w = 470, h = 380, button = "DEPLOY TURRETS", available = HasTurretSlots, entries = TurretEntries, title = "Deploy turrets", tip = "Point at a turret to see its details." },
+	upgrades = { w = 420, button = "UPGRADE OUTPOST", available = HasUpgradesLeft, entries = UpgradeEntries },
+}
+local OUTPOST_MENUS = { "upgrades", "turrets" } -- top to bottom
+
+--------------------------------------------------------------------------------
+-- Buttons
+--------------------------------------------------------------------------------
+
+local function GetState(pointID)
+	local state = spGetUnitRulesParam(pointID, "outpost_state") or FREE
+	if state == FREE and ordered[pointID] and os.clock() - ordered[pointID] < ORDER_GRACE then
+		return DEPLOYING
+	end
+	return state
+end
+
+local function IsMine(unitID)
+	return spGetUnitTeam(unitID) == Spring.GetMyTeamID() and not Spring.GetUnitIsDead(unitID)
+end
+
+-- a unit's place on screen, in RmlUi pixels (y down): buttons and window centre on it
+local function ScreenPos(unitID)
+	local x, y, z = Spring.GetUnitPosition(unitID)
+	if not x then return end
+	local _, vsy = Spring.GetViewGeometry()
+	local sx, sy, sz = Spring.WorldToScreenCoords(x, y, z)
+	return math.floor(sx + 0.5), math.floor(vsy - sy + 0.5), sz
+end
+
+-- centred on the unit, kept on screen
+local function PlaceMenu()
+	local bx, by = ScreenPos(openUnit)
+	if not bx then return end
+	local vsx, vsy = Spring.GetViewGeometry()
+	local dp = MCLUI.context.dp_ratio
+	local w, h = MENUS[openKind].w * dp, (MENUS[openKind].h or LIST_H + ROW_H * #entries) * dp
+	local menu = document:GetElementById("menu")
+	menu.style.height = string.format("%dpx", h)
+	menu.style.left = string.format("%dpx", math.max(0, math.min(vsx - w, bx - w / 2)))
+	menu.style.top = string.format("%dpx", math.max(0, math.min(vsy - h, by - h / 2)))
+end
+
+-- the engine draws a unit as an icon beyond UnitIconDist * sqrt(750) * its icon's distance
+-- (slots are measured from their beacon, so its buttons all show and hide together)
+local function InRange(unitID)
+	local range = BUTTON_RANGE * Spring.GetConfigInt("UnitIconDist", 200) * math.sqrt(750) * ICON_MULT
+	local x, y, z = Spring.GetUnitPosition(spGetUnitRulesParam(unitID, "parent_beacon") or unitID)
+	if not x then return false end
+	local cx, cy, cz = Spring.GetCameraPosition()
+	return (x - cx) ^ 2 + (y - cy) ^ 2 + (z - cz) ^ 2 < range * range
+end
+
+-- Selecting a beacon or any of its slots selects them all; shift or ctrl clicking one
+-- out of the selection drops them all.
+local function LinkSelection()
+	local selected = Spring.GetSelectedUnitsSorted()
+	local now, groups = {}, {}
+	for _, beaconID in ipairs(selected[BEACON_ID] or {}) do
+		now[beaconID] = true
+		groups[beaconID] = {}
+	end
+	for _, pointID in ipairs(selected[BEACON_POINT_ID] or {}) do
+		now[pointID] = true
+		local beaconID = spGetUnitRulesParam(pointID, "parent_beacon")
+		if beaconID then groups[beaconID] = {} end
+	end
+	if not next(now) or Spring.GetSpectatingState() then
+		lastSelected = now
+		return
+	end
+	local function AddMember(group, unitID)
+		if group and IsMine(unitID) and not Spring.GetUnitNoSelect(unitID) then group[#group + 1] = unitID end
+	end
+	for beaconID, group in pairs(groups) do AddMember(group, beaconID) end
+	for _, pointID in ipairs(Spring.GetTeamUnitsByDefs(Spring.GetMyTeamID(), BEACON_POINT_ID) or {}) do
+		if GetState(pointID) ~= LANDED then AddMember(groups[spGetUnitRulesParam(pointID, "parent_beacon")], pointID) end
+	end
+	local _, ctrl, _, shift = Spring.GetModKeyState()
+	local add, drop = {}, {}
+	for _, group in pairs(groups) do
+		local missing, lost, gained = {}, false, false
+		for _, unitID in ipairs(group) do
+			if not now[unitID] then
+				missing[#missing + 1] = unitID
+				lost = lost or lastSelected[unitID]
+			elseif not lastSelected[unitID] then
+				gained = true
+			end
+		end
+		if #missing > 0 then
+			local remove = (ctrl or shift) and lost and not gained
+			for _, unitID in ipairs(remove and group or missing) do
+				if remove then drop[unitID] = true else add[#add + 1] = unitID end
+				now[unitID] = not remove or nil
+			end
+		end
+	end
+	if next(drop) then
+		local keep = {}
+		for _, unitID in ipairs(Spring.GetSelectedUnits()) do
+			if not drop[unitID] then keep[#keep + 1] = unitID end
+		end
+		Spring.SelectUnitArray(keep)
+	end
+	if #add > 0 then Spring.SelectUnitArray(add, true) end
+	lastSelected = now
+end
+
+local function FindButtons()
+	local found = {}
+	if Spring.GetSpectatingState() then return found end
+	local selected = Spring.GetSelectedUnitsSorted()
+	local seen = {}
+	local function AddPoint(pointID)
+		if seen[pointID] or not IsMine(pointID) then return end
+		local state = GetState(pointID)
+		if state == LANDED then return end
+		seen[pointID] = true
+		found[#found + 1] = { unitID = pointID, kind = "outposts", busy = state ~= FREE, text = BUTTON_TEXT[state] or "", offset = 0 }
+	end
+	for _, pointID in ipairs(selected[BEACON_POINT_ID] or {}) do AddPoint(pointID) end
+	if selected[BEACON_ID] then
+		local isSelected = {}
+		for _, beaconID in ipairs(selected[BEACON_ID]) do isSelected[beaconID] = true end
+		for _, pointID in ipairs(Spring.GetTeamUnitsByDefs(Spring.GetMyTeamID(), BEACON_POINT_ID) or {}) do
+			if isSelected[spGetUnitRulesParam(pointID, "parent_beacon")] then AddPoint(pointID) end
+		end
+		for _, beaconID in ipairs(selected[BEACON_ID]) do
+			-- outpost_dropZone.lua makes the beacon under a Dropzone unselectable
+			if IsMine(beaconID) and not Spring.GetUnitNoSelect(beaconID) then
+				found[#found + 1] = { unitID = beaconID, action = "dropzone", busy = false, text = "SET DROPZONE", offset = 0 }
+			end
+		end
+	end
+	for _, unitDefID in ipairs(OUTPOST_DEFS) do
+		for _, outpostID in ipairs(selected[unitDefID] or {}) do
+			if IsMine(outpostID) and not Spring.GetUnitTransporter(outpostID) then -- not on the dropship any more
+				local first = #found + 1
+				for _, kind in ipairs(OUTPOST_MENUS) do
+					if MENUS[kind].available(outpostID) then
+						found[#found + 1] = { unitID = outpostID, kind = kind, busy = false, text = MENUS[kind].button, offset = 0 }
+					end
+				end
+				for i = first, #found do found[i].offset = i - (first + #found) / 2 end -- stacked around the outpost
+			end
+		end
+	end
+	return found
+end
+
+local function UpdateButtons()
+	buttons = FindButtons()
+	local vsx, vsy = Spring.GetViewGeometry()
+	local spacing = BUTTON_SPACING * MCLUI.context.dp_ratio
+	local _, activeCmd = Spring.GetActiveCommand()
+	local building = placing or (activeCmd and activeCmd < 0) -- keep the ground free for the placement click
+	local rows, key = {}, {}
+	maxButtons = math.max(maxButtons, #buttons)
+	for i = 1, maxButtons do
+		local row = { show = false, x = 0, y = 0, busy = false, text = "" }
+		local b = buttons[i]
+		if b and not building and InRange(b.unitID) then
+			local x, y, sz = ScreenPos(b.unitID)
+			if x and sz < 1 and x > 0 and x < vsx and y > 0 and y < vsy then
+				row = { show = true, x = x, y = math.floor(y + b.offset * spacing + 0.5), busy = b.busy, text = b.text }
+			end
+		end
+		rows[i] = row
+		key[i] = row.show and (row.x .. "," .. row.y .. row.text) or "-"
+	end
+	key = table.concat(key, " ")
+	if key ~= lastButtonKey then
+		lastButtonKey = key
+		model.buttons = rows
+	end
+end
+
+--------------------------------------------------------------------------------
+-- Window
+--------------------------------------------------------------------------------
+
+local function CostText(e)
+	return e.done and "Installed" or ("C-Bills: " .. Commas(e.cost))
+end
+
+local function ShowInfo()
+	local e = hovered and entries[hovered]
+	local menu = MENUS[openKind]
+	Set("info_name", e and e.name or (menu and menu.title) or "")
+	Set("info_tip", e and e.tip or (menu and menu.tip) or "")
+	Set("info_cost", e and CostText(e) or "")
+	Set("info_locked", (e and e.locked) or false)
+end
+
+-- true if there is anything on offer
+local function RefreshEntries()
+	entries = MENUS[openKind].entries(openUnit)
+	if #entries == 0 then return false end
+	local rows, key = {}, {}
+	maxItems = math.max(maxItems, #entries)
+	for i = 1, maxItems do
+		local e = entries[i]
+		rows[i] = { show = e ~= nil, src = e and e.src or (ICON_DIR .. "outpost_uplink.png"),
+			name = e and e.name or "", tip = e and e.tip or "", cost = e and CostText(e) or "",
+			locked = e and e.locked or false, done = e and e.done or false, leads = e and e.leads or false, newrow = e and e.newrow or false }
+		key[i] = e and (e.cmdID .. (e.locked and "L" or "") .. (e.done and "D" or "")) or "-"
+	end
+	key = table.concat(key, " ")
+	if key ~= lastItemKey then
+		lastItemKey = key
+		model.items = rows
+	end
+	ShowInfo()
+	return true
+end
+
+local function CloseMenu()
+	openUnit, openKind = nil, nil
+	hovered = nil
+	Set("open", false)
+end
+
+local function PressButton(button)
+	local b = buttons[button]
+	if MCLUI.IsMoveMode() or not b or b.busy or not IsMine(b.unitID) then return end
+	if b.action then -- no window, straight to the unit's command with that action
+		for _, desc in ipairs(Spring.GetUnitCmdDescs(b.unitID) or {}) do
+			if desc.action == b.action then
+				Spring.GiveOrderToUnit(b.unitID, desc.id, {}, {})
+				return
+			end
+		end
+		return
+	end
+	openUnit, openKind = b.unitID, b.kind
+	hovered = nil
+	if not RefreshEntries() then
+		CloseMenu()
+		return
+	end
+	Set("kind", openKind)
+	PlaceMenu()
+	refreshTimer = 0
+	Set("open", true)
+	document:PullToFront()
+end
+
+local function Order(tile)
+	local e = entries[tile]
+	if MCLUI.IsMoveMode() or not openUnit or not e or e.locked or e.done then return end
+	if openKind == "turrets" then
+		-- the build command goes to every selected node, so narrow it to this one
+		if Spring.GetSelectedUnitsCount() > 1 then Spring.SelectUnitArray({ openUnit }) end
+		placing = { cmdID = e.cmdID, deadline = os.clock() + PLACE_TIMEOUT }
+	else
+		Spring.GiveOrderToUnit(openUnit, e.cmdID, {}, {})
+		if openKind == "outposts" then ordered[openUnit] = os.clock() end
+	end
+	CloseMenu()
+end
+
+-- the command list follows a selection change a moment later, so keep trying briefly
+local function StartPlacing()
+	local index = Spring.GetSelectedUnitsCount() == 1 and Spring.GetCmdDescIndex(placing.cmdID)
+	if index and Spring.SetActiveCommand(index) or os.clock() > placing.deadline then
+		placing = nil
+	end
+end
+
+-- a press on any MCL panel: close unless it is on the window
+local function PanelPress(x, y)
+	if not openUnit then return end
+	local el = document:GetElementById("menu")
+	if x >= el.absolute_left and x <= el.absolute_left + el.offset_width
+	and y >= el.absolute_top and y <= el.absolute_top + el.offset_height then
+		return
+	end
+	CloseMenu()
+end
+
+--------------------------------------------------------------------------------
+-- Call-ins
+--------------------------------------------------------------------------------
+
+function widget:Initialize()
+	MCLUI = VFS.Include("LuaUI/rml/mcl_rml.lua", nil, VFS.ZIP)
+	if not MCLUI then
+		Spring.Echo("[MCL Outpost Menu] RmlUi is not available")
+		widgetHandler:RemoveWidget()
+		return
+	end
+	document, model = MCLUI.LoadDocument(RML_FILE, {
+		name = MODEL_NAME,
+		data = {
+			open = false,
+			kind = "outposts",
+			buttons = {},
+			items = {},
+			info_name = "", info_tip = "", info_cost = "", info_locked = false,
+			open_menu = function(event, index) PressButton((tonumber(index) or -1) + 1) end,
+			order = function(event, index) Order((tonumber(index) or -1) + 1) end,
+			hover = function(event, index)
+				hovered = (tonumber(index) or -1) + 1
+				ShowInfo()
+			end,
+			unhover = function(event, index)
+				if hovered == (tonumber(index) or -1) + 1 then
+					hovered = nil
+					ShowInfo()
+				end
+			end,
+		},
+	})
+	if not document then
+		widgetHandler:RemoveWidget()
+		return
+	end
+	MCLUI.OnPanelPress("outpost_menu", PanelPress)
+end
+
+function widget:Update(dt)
+	if not document then return end
+	MCLUI.Poll()
+
+	-- presses that reach the engine were not on a panel, so they are outside
+	local _, _, left, middle, right = Spring.GetMouseState()
+	local down = left or middle or right
+	if down and not mouseWasDown and openUnit then CloseMenu() end
+	mouseWasDown = down
+
+	LinkSelection()
+	if placing then StartPlacing() end
+	UpdateButtons()
+
+	if openUnit then
+		-- deselected, captured, already taken or fully upgraded: nothing left to buy here
+		local valid = false
+		for _, b in ipairs(buttons) do
+			valid = valid or (b.unitID == openUnit and b.kind == openKind and not b.busy)
+		end
+		refreshTimer = refreshTimer + dt
+		if not valid then
+			CloseMenu()
+			return
+		end
+		PlaceMenu() -- follow the unit when the camera moves
+		if refreshTimer >= REFRESH_TIME then
+			refreshTimer = 0
+			RefreshEntries()
+		end
+	end
+end
+
+-- An outpost bought from the engine's order menu goes to every selected point. With the
+-- slots of a beacon selected together that would buy one for each, so send it to one.
+function widget:CommandNotify(cmdID)
+	local selectedPoints = Spring.GetSelectedUnitsSorted()[BEACON_POINT_ID]
+	if not selectedPoints or #selectedPoints < 2 then return false end
+	local isOutpost = false
+	for _, desc in ipairs(Spring.GetUnitCmdDescs(selectedPoints[1]) or {}) do
+		isOutpost = isOutpost or (desc.id == cmdID and desc.action == "outpost")
+	end
+	if not isOutpost then return false end
+	for _, pointID in ipairs(selectedPoints) do
+		if IsMine(pointID) and GetState(pointID) == FREE then
+			Spring.GiveOrderToUnit(pointID, cmdID, {}, {})
+			ordered[pointID] = os.clock()
+			break
+		end
+	end
+	return true
+end
+
+function widget:UnitDestroyed(unitID)
+	upgradesLeft[unitID] = nil
+	ordered[unitID] = nil
+end
+
+function widget:ViewResize()
+	if MCLUI then MCLUI.UpdateScale() end
+	if openUnit then CloseMenu() end
+end
+
+function widget:Shutdown()
+	if MCLUI then
+		MCLUI.OnPanelPress("outpost_menu", nil)
+		MCLUI.CloseDocument(document, model and MODEL_NAME)
+	end
+	document = nil
+	model = nil
+end
