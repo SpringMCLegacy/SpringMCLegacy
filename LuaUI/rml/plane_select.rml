@@ -3,6 +3,8 @@
 	<title>MC:L Aircraft Selection Buttons</title>
 	<link type="text/rcss" href="mcl.rcss"/>
 	<style>
+		body { font-family: Numans; font-weight: normal; }
+
 		/* Aerofighter deck (Aidan 2026-12-20): the single-row Unit Deck look, a
 		   bit smaller, with an AEROFIGHTER tab. It grows and shrinks with the
 		   number of aircraft (the widget sets its width) and stays centred at the
@@ -19,7 +21,7 @@
 			width: 140dp;
 			height: 30dp;
 			font-size: 13dp;
-			font-family: "Battletech Oldstyle";
+			font-family: Anta;
 			font-weight: normal;
 			font-effect: outline(2dp #000000);
 			color: #ffffff;

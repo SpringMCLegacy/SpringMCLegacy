@@ -3,6 +3,8 @@
 	<title>MCL Shooter Weapon Groups</title>
 	<link type="text/rcss" href="mcl.rcss"/>
 	<style>
+		body { font-family: Numans; font-weight: normal; }
+
 		/* Sits in the strip above the Unit Card weapon list: the widget moves it
 		   onto the card's #wg-slot every frame. These numbers are only the
 		   fallback spot when the card is not showing. */

@@ -3,6 +3,8 @@
 	<title>MC:L Unit Card</title>
 	<link type="text/rcss" href="mcl.rcss"/>
 	<style>
+		body { font-family: Numans; font-weight: normal; }
+
 		@spritesheet mcl-infocard-screen {
 			src: skin/infocard_screen.png;
 			mcl-screen-outer: 0px 0px 128px 128px;
@@ -18,7 +20,7 @@
 			width: 15%;
 			height: 35%;
 			image-color: #666666ff;
-			font-family: "Battletech Oldstyle"; /* same face as the ticket/timer/resource HUD */
+			font-family: Anta;
 			font-weight: normal;
 			pointer-events: auto;
 			/* every inner size is in em of this, so the widget scales the whole
@@ -178,13 +180,14 @@
 			decorator: image(skin/hex_full.png);
 			image-color: #ffb31aff;
 		}
-		.perk-tip   { position: absolute; left: 0; top: 1.5em; font-size: 1.1em; font-family: FreeSans; font-weight: bold; }
+		.perk-tip   { position: absolute; left: 0; top: 1.5em; font-size: 1.1em; font-family: Numans; }
 		.sub {
 			position: absolute;
 			image-color: #666666ff;
 		}
 
 		#name {
+			font-family: "Battletech Oldstyle"; /* the only Battletech text left on the card; FitName measures this face */
 			position: absolute;
 			left: 5%;
 			margin-left: -0.7em; /* 7px further left (Aidan 2026-12-20) */

@@ -64,7 +64,7 @@ local function UnitPic(unitDefId)
 	return pic
 end
 
-local lanceNames	= {"Alpha", "Bravo", "Charlie", "S"}
+local lanceNames	= {"ALPHA", "BRAVO", "CHARLIE", "S"}
 --adding reverse lookup
 for k,v in pairs(lanceNames)do
 	lanceNames[v]=k
@@ -75,7 +75,15 @@ for i = 1, 4 do
 	lances[i] = {}
 end
 
--- unit IDs shown in the 4 tiles of the current lance
+-- 2026-12-23 (Aidan): tab 5 (A / AERO) shows the aerofighters. They are not a
+-- lance: gui_plane_autoselect.lua keeps the list and handles the tile clicks
+-- (WG.MCLAeroDeck), so lances[5] stays empty.
+local AERO = 5
+lances[AERO] = {}
+local MAX_TILES = 15 -- same as MAX_ICONS there; more than 4 scroll sideways
+local aeroCount = 0
+
+-- unit IDs shown in the tiles of the current lance
 local unitIdCache = {}
 
 -------------------------------------------------------------------------------------
@@ -83,6 +91,7 @@ local unitIdCache = {}
 -------------------------------------------------------------------------------------
 local function LanceAvailable(lance)
 	if lance == 4 then return sLance end
+	if lance == AERO then return aeroCount > 0 end
 	return maxLance >= lance
 end
 
@@ -92,7 +101,7 @@ end
 local function RefreshTabs()
 	if not model then return end
 	local states = {}
-	for lance = 1, 4 do
+	for lance = 1, AERO do
 		local available = LanceAvailable(lance)
 		if lance == currentLance then
 			states[lance] = available and "current" or "viewlocked"
@@ -105,8 +114,15 @@ local function RefreshTabs()
 end
 
 local function SelectLance(counter)
+	if counter ~= currentLance then
+		local strip = document and document:GetElementById("strip")
+		if strip then strip.scroll_left = 0 end
+		if WG.MCLAeroDeck then WG.MCLAeroDeck.Hover(nil) end
+	end
 	currentLance = counter
-	if LanceAvailable(counter) then
+	if counter == AERO then
+		if aeroCount > 0 and WG.MCLAeroDeck then WG.MCLAeroDeck.SelectAll() end
+	elseif LanceAvailable(counter) then
 		spSendCommands("group" .. currentLance)
 		Spring.SelectUnitArray(lances[currentLance])
 	end
@@ -178,12 +194,42 @@ local function SetSupportLance(yesOrNo)
 	RefreshTabs()
 end
 
+local GREEN = "#00ff00ff"
 local function EmptyTiles()
 	local tiles = {}
-	for i = 1, 4 do
-		tiles[i] = { present = false, name = "", hp_pct = 0, hp_text = "", pic = noUnit, transported = false }
+	for i = 1, MAX_TILES do
+		tiles[i] = { present = false, name = "", hp_show = true, hp_pct = 0, hp_text = "", hp_color = GREEN, pic = noUnit, transported = false,
+			fuel_show = false, fuel = "", count_show = false, count = "",
+			left = "0%", top = "0%", width = "48%", height = "48%" }
 	end
 	return tiles
+end
+
+-- Place count tiles on the strip and return its width. Up to 4 fill the deck
+-- as 2 x 2 or 4 x 1; the rest carry on in extra columns to the right, and the
+-- strip scrolls sideways (#strip in unit_deck.rml).
+local function LayoutTiles(tiles, count, row)
+	local visible = row and 4 or 2
+	local cols = visible
+	if count > 4 then
+		cols = row and count or 2 + math.ceil((count - 4) / 2)
+	end
+	for i = 1, count do
+		local col, line = i - 1, 0
+		if not row then
+			if i <= 4 then
+				col, line = (i - 1) % 2, math.floor((i - 1) / 2)
+			else
+				col, line = 2 + math.floor((i - 5) / 2), (i - 5) % 2
+			end
+		end
+		local tile = tiles[i]
+		tile.left = string.format("%.3f%%", (col + 0.02) * 100 / cols)
+		tile.width = string.format("%.3f%%", 96 / cols)
+		tile.top = (line == 0) and "2%" or "50%"
+		tile.height = row and "96%" or "48%"
+	end
+	return string.format("%.3f%%", cols * 100 / visible)
 end
 
 -- Two rows of two <-> one row of four. The deck keeps its bottom-right corner
@@ -338,7 +384,9 @@ function widget:Initialize()
 	document, model = MCLUI.LoadDocument(RML_FILE, {
 		name = MODEL_NAME,
 		data = {
-			tab_state = {"current", "locked", "locked", "locked"},
+			tab_state = {"current", "locked", "locked", "locked", "locked"},
+			aero = false, -- the aerofighter tab is open
+			strip_width = "100%",
 			locked = false,
 			tiles = EmptyTiles(),
 			single_row = savedPositions.deck_row == true,
@@ -353,6 +401,7 @@ function widget:Initialize()
 				spSendCommands("viewselection")
 			end,
 			select_unit = function(event, index)
+				if currentLance == AERO then return end -- see aero_press/aero_release
 				local unitID = unitIdCache[(tonumber(index) or 0) + 1]
 				if not unitID or MCLUI.IsMoveMode() or DragRecent() or not LanceAvailable(currentLance) then return end
 				-- a mech riding in a dropship is selected through its transport
@@ -365,6 +414,21 @@ function widget:Initialize()
 				spSendCommands("viewselection")
 				spSendCommands("track")
 			end,
+			-- aerofighter tiles: left selects (Shift adds), middle also moves the camera
+			aero_press = function(event, index)
+				if currentLance ~= AERO or not WG.MCLAeroDeck then return end
+				WG.MCLAeroDeck.Press(index, event.parameters.button)
+			end,
+			aero_release = function(event, index)
+				if currentLance ~= AERO or not WG.MCLAeroDeck or MCLUI.IsMoveMode() then return end
+				WG.MCLAeroDeck.Release(index, event.parameters.button)
+			end,
+			aero_hover = function(event, index)
+				if currentLance == AERO and WG.MCLAeroDeck then WG.MCLAeroDeck.Hover(index) end
+			end,
+			aero_unhover = function(event, index)
+				if WG.MCLAeroDeck then WG.MCLAeroDeck.Unhover(index) end
+			end,
 		},
 	})
 	if not document then
@@ -373,6 +437,16 @@ function widget:Initialize()
 	end
 	MCLUI.MakeDraggable(document:GetElementById("deck"), savedPositions, "deck")
 	SetupTileDrag()
+	-- the mouse wheel scrolls the tiles sideways when there are more than fit
+	local strip = document:GetElementById("strip")
+	if strip then
+		strip:AddEventListener("mousescroll", function(event)
+			local p = event.parameters
+			local delta = (p.wheel_delta_y or 0) + (p.wheel_delta_x or 0)
+			event:StopPropagation()
+			strip.scroll_left = strip.scroll_left + delta * strip.client_width * 0.25
+		end, false)
+	end
 	RefreshTabs()
 end
 
@@ -407,17 +481,50 @@ end
 -------------------------------------------------------------------------------------
 local lastTilesKey
 
+local function ShowTiles(tiles, count, key)
+	key = currentLance .. "|" .. tostring(model.single_row) .. "|" .. key
+	if key == lastTilesKey then return end
+	lastTilesKey = key
+	model.strip_width = LayoutTiles(tiles, count, model.single_row)
+	model.tiles = tiles
+	model.aero = currentLance == AERO
+end
+
+local function UpdateAeros()
+	local icons, count, key = {}, 0, ""
+	if WG.MCLAeroDeck then icons, count, key = WG.MCLAeroDeck.Get() end
+	count = math.min(count, MAX_TILES)
+	if (count > 0) ~= (aeroCount > 0) then
+		aeroCount = count
+		RefreshTabs() -- the tab is red while there are no aircraft
+	end
+	aeroCount = count
+	if currentLance ~= AERO then return end
+	if count == 0 and WG.MCLAeroDeck then WG.MCLAeroDeck.Hover(nil) end
+	local tiles = EmptyTiles()
+	for i = 1, count do
+		local icon, tile = icons[i], tiles[i]
+		tile.present = true
+		tile.name = icon.name
+		tile.pic = icon.pic ~= "" and icon.pic or noUnit
+		tile.hp_show, tile.hp_pct, tile.hp_text, tile.hp_color = icon.hp_show, icon.hp_pct, icon.hp_text, icon.hp_color
+		tile.fuel_show, tile.fuel = icon.fuel_show, icon.fuel
+		tile.count_show, tile.count = icon.count_show, icon.count
+	end
+	ShowTiles(tiles, count, key)
+end
+
 local function updateLance()
 	local groupUnits = lances[currentLance] -- spGetGroupUnits(currentLance)
 	local tiles = EmptyTiles()
 	local keyParts = {}
-	for unitNumber = 1, 4 do
+	for unitNumber = 1, MAX_TILES do
 		unitIdCache[unitNumber] = nil
 	end
 	
 	-- update all the units in the lance, ensure they have some health
 	for unitNumber,unitId in ipairs(groupUnits)do
-		if unitNumber <  5 then
+		if unitNumber <= MAX_TILES then
 			local unitDefId		= spGetUnitDefID(unitId)
 			local currentDef 	= UnitDefs[unitDefId]
 			
@@ -446,11 +553,7 @@ local function updateLance()
 	end
 
 	-- only touch the document when something shown actually changed
-	local key = currentLance .. "|" .. table.concat(keyParts, ",")
-	if key ~= lastTilesKey then
-		lastTilesKey = key
-		model.tiles = tiles
-	end
+	ShowTiles(tiles, math.min(#groupUnits, MAX_TILES), table.concat(keyParts, ","))
 end
 
 -------------------------------------------------------------------------------------
@@ -459,7 +562,8 @@ end
 function widget:Update()
 	if not model then return end
 	MCLUI.Poll()
-	updateLance()
+	UpdateAeros()
+	if currentLance ~= AERO then updateLance() end
 end
 
 function widget:PlayerChanged()
