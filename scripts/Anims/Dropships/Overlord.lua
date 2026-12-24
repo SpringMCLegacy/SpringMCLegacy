@@ -87,7 +87,7 @@ V_START = -60
 V_BURNSTART = -40
 V_BURNEND = -1
 CONVERSION = 30 * 30 / 130
-include ("anims/dropships/common.lua")
+include ("anims/dropshipspheroid.lua")
 
 -- CARGO CODE
 local link, pad, main_door, door_struts, vtol_pad = piece ("link", "pad", "main_door", "door_struts", "vtol_pad")

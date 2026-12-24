@@ -1,3 +1,5 @@
+-- Include AeroDyne movement
+include ("anims/dropshipaerodyne.lua")
 -- Unit-specific pieces only declared here, generic dropship pieces in main script
 local body = piece ("body")
 local cargoDoor1, cargoDoor2 = piece("cargodoor1", "cargodoor2")
