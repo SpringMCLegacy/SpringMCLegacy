@@ -177,6 +177,27 @@ function gadget:GamePreload()
 		teamTargets[t] = {}
 	end
 	GG.AI_TEAMS = AI_TEAMS
+	-- modoption ai_untextured off: only order mechs whose texture is made. Checks the texture the model itself names, as
+	-- some chassis share one (Hunchback IIC uses the Hunchback's) and some untextured mechs do have a wreck model.
+	-- This can't move to unitdefs_post.lua: VFS.LoadFile there cuts binary files off at the first zero byte.
+	local allowUntextured = tostring(modOptions and modOptions.ai_untextured)
+	local texturedOnly = allowUntextured == "0" or allowUntextured == "false"
+	local S3O_TEX1_OFFSET = 44 -- where the s3o header keeps the file offset of the first texture's name
+	local modelTextured = {} -- modelTextured[modelpath] = true/false
+	local untexturedMechs = {} -- untexturedMechs[sideShortName] = {mechDefID1, ...} left out of sideMechs
+	local function HasTexture(modelPath)
+		if modelTextured[modelPath] == nil then
+			local texture
+			local data = VFS.LoadFile(modelPath, VFS.ZIP)
+			if data and #data >= S3O_TEX1_OFFSET + 4 then
+				local b1, b2, b3, b4 = data:byte(S3O_TEX1_OFFSET + 1, S3O_TEX1_OFFSET + 4)
+				local offset = b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
+				texture = offset > 0 and data:match("^%Z+", offset + 1)
+			end
+			modelTextured[modelPath] = texture and VFS.FileExists("unittextures/" .. texture, VFS.ZIP) or false
+		end
+		return modelTextured[modelPath]
+	end
 	for unitDefID, unitDef in pairs(UnitDefs) do
 		local side = unitDef.name:sub(1,2)
 		-- identify all jump mechs by faction
@@ -185,7 +206,10 @@ function gadget:GamePreload()
 			table.insert(sideJumpers[side], unitDefID)
 			--Spring.Echo("Adding jumper mech", unitDef.name, "to", side)
 		end
-		if unitDef.customParams.baseclass == "mech" then
+		if unitDef.customParams.baseclass == "mech" and texturedOnly and not HasTexture(unitDef.modelpath) then
+			if not untexturedMechs[side] then untexturedMechs[side] = {} end
+			table.insert(untexturedMechs[side], unitDefID)
+		elseif unitDef.customParams.baseclass == "mech" then
 			if not sideMechs[side] then sideMechs[side] = {} end
 			table.insert(sideMechs[side], unitDefID)
 			-- identify all assault mechs by faction
@@ -194,6 +218,12 @@ function gadget:GamePreload()
 				table.insert(sideAssaults[side], unitDefID)
 				--Spring.Echo("Adding assault mech", unitDef.name, "to", side)
 			end
+		end
+	end
+	for side, mechTable in pairs(untexturedMechs) do
+		if not sideMechs[side] then -- better untextured mechs than none at all
+			Spring.Echo("SmartBot: no textured mechs found for " .. side .. ", using untextured ones")
+			sideMechs[side] = mechTable
 		end
 	end
 	for side, mechTable in pairs(sideMechs) do

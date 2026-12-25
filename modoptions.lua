@@ -314,6 +314,13 @@ local options = {
 		max		= 200,
 		step	= 10,
 	},
+	{
+		key		= "ai_untextured",
+		name	= "Allow SmartBot to use untextured Mechs",
+		desc	= "If off, the SmartBot only orders Mechs that have finished textures. Players can still order any Mech.",
+		type	= "bool",
+		def		= true,
+	},
 	----------------------------------------------------------------------------
 	{
 		key    = '4devtools',
