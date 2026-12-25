@@ -41,6 +41,7 @@ local CruiseMissile = Weapon:New{
 		cegflare			= "CRUISE_MISSILE_LAUNCH",
 		projectilelups		= {"cruiseMotor"}, -- flame and smoke trail
 		shockwave			= true,
+		scarscale			= 0.5, -- ground scar at half the AoE diameter (weapondefs_post)
     },
 }
 

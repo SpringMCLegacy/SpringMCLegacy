@@ -39,6 +39,7 @@ local ArrowIV = Weapon:New{
 		ammotype			= "arrow",
 		shockwave			= true,
 		minrange			= 720,
+		scarscale			= 0.3, -- ground scar at half the AoE diameter (weapondefs_post)
     },
 }
 
