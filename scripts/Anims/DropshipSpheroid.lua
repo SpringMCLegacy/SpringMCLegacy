@@ -154,7 +154,8 @@ function TouchDown()
 		end
 		local victims = Spring.GetUnitsInCylinder(TX, TZ, 180)
 		for i, victimID in pairs(victims) do
-			if victimID ~= unitID and not GG.InvincibleUnit(Spring.GetUnitDefID(victimID)) and not Spring.GetUnitTransporter(victimID) then
+			-- squash enemies only, never our own side
+			if victimID ~= unitID and not Spring.AreTeamsAllied(Spring.GetUnitTeam(unitID), Spring.GetUnitTeam(victimID)) and not GG.InvincibleUnit(Spring.GetUnitDefID(victimID)) and not Spring.GetUnitTransporter(victimID) then
 				Spring.DestroyUnit(victimID, true, false)
 			end
 		end
