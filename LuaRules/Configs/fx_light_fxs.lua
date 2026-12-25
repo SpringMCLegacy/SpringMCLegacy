@@ -9,6 +9,7 @@
 local FIRE = { 1.0, 0.72, 0.38 }
 local HOT  = { 1.0, 0.80, 0.52 }
 local BLUE = { 0.45, 0.65, 1.0 }
+local PLASMA = { 0.16, 0.44, 1.0 }
 
 return {
 	-- The flash as a weapon fires, by its muzzle effect (customparams.cegflare). gap: frames before
@@ -50,6 +51,33 @@ return {
 		lbx_cluster = { light = 0.13, radius = 65, height = 90, color = FIRE, flash = true, shared = true },
 		ppc   = { light = 0.75, radius = 130, color = BLUE },
 		gauss = { light = 0.25, radius = 80,  color = { 0.65, 0.78, 1.0 } },
+	},
+
+	-- Plasma round the shots of PPCs, by weapon name: a small cousin of the orbital strike's pillar.
+	--   radius, length      of the glow; half of the length is ahead of the shot, half behind
+	--   brightness          lower is more see-through
+	--   light               how much stronger than shots.ppc it lights the ground
+	plasma = {
+		lightppc    = { color = PLASMA, radius = 22.5, length = 90,  brightness = 0.38, light = 0.8 },
+		ppc         = { color = PLASMA, radius = 30, length = 125, brightness = 0.42, light = 1 },
+		snubnoseppc = { color = PLASMA, radius = 30, length = 100, brightness = 0.42, light = 1 },
+		heavyppc    = { color = PLASMA, radius = 37.5, length = 140, brightness = 0.45, light = 1.1 },
+		erppc       = { color = PLASMA, radius = 47.5, length = 185, brightness = 0.88, light = 1.2 },
+		cerppc      = { color = PLASMA, radius = 50, length = 195, brightness = 0.93, light = 1.25 },
+		quaderppc   = { color = PLASMA, radius = 47.5, length = 185, brightness = 0.88, light = 1.2 },
+	},
+
+	-- The muzzle flare of PPCs, by weapon name: twisting strands of the plasma round the shot,
+	-- left behind in the air. width: of a strand's core at first, it thins out; turns: along its length;
+	-- spin: radians a frame
+	flares = {
+		lightppc    = { color = PLASMA, radius = 3.7, length = 77.1, strands = 2, turns = 1, width = 1.21, spin = 0.12, life = 18, brightness = 0.9 },
+		ppc         = { color = PLASMA, radius = 5.13, length = 111, strands = 2, turns = 1.25, width = 1.61, spin = 0.12, life = 22, brightness = 1 },
+		snubnoseppc = { color = PLASMA, radius = 6.26, length = 83.8, strands = 2, turns = 1, width = 1.81, spin = 0.12, life = 20, brightness = 1 },
+		heavyppc    = { color = PLASMA, radius = 6.83, length = 127, strands = 2, turns = 1.25, width = 2.08, spin = 0.12, life = 26, brightness = 1.1 },
+		erppc       = { color = PLASMA, radius = 6.26, length = 157, strands = 2, turns = 1.5, width = 1.94, spin = 0.12, life = 25, brightness = 1.45 },
+		cerppc      = { color = PLASMA, radius = 6.55, length = 164, strands = 2, turns = 1.5, width = 2.01, spin = 0.12, life = 26, brightness = 1.55 },
+		quaderppc   = { color = PLASMA, radius = 5.98, length = 134, strands = 2, turns = 1.5, width = 1.74, spin = 0.12, life = 16, brightness = 1.35 },
 	},
 
 	-- Engines and jump jets, by effect name (LuaRules/Configs/fx_emit_fxs.lua). The light follows the

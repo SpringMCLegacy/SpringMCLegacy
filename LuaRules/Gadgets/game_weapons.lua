@@ -853,14 +853,18 @@ function gadget:UnitPreDamaged(unitID, unitDefID, unitTeam, damage, paralyzer, w
 			local x,y,z = GetProjectilePosition(projectileID)
 			if x then -- can be nil sometimes?
 				local ox, oy, oz = unpack(ppcEmits[projectileID])
-				local params = {
-					["pos"]={ox,oy+5,oz}, 
-					["end"] = {x,y,z}, 
-					["owner"] = attackerID,
-					["ttl"] = 1,
-				}
-				for i = 1, 6 do
-					DelayCall(SpawnProjectile, {WeaponDefNames["ppc_fx"].id, params}, (i-1) * 2)
+				if weaponDef.name ~= "nppc" and GG.LightningFX then -- drawn by fx_explosions_gl4.lua
+					GG.LightningFX(weaponDef.customParams.explosionfx, ox, oy+5, oz, x, y, z)
+				else
+					local params = {
+						["pos"]={ox,oy+5,oz}, 
+						["end"] = {x,y,z}, 
+						["owner"] = attackerID,
+						["ttl"] = 1,
+					}
+					for i = 1, 6 do
+						DelayCall(SpawnProjectile, {WeaponDefNames["ppc_fx"].id, params}, (i-1) * 2)
+					end
 				end
 				GG.PlaySoundAtUnit(unitID, "sounds/weapons/ppc_connect.wav", 5, x - ox, y - oy, z - oz, "sfx")
 			end

@@ -57,8 +57,9 @@ if (gadgetHandler:IsSyncedCode()) then
 		end
 	end
 	if explosionFX[weaponID] then
-		local ox, oy, oz
-		if ownerID and fxConfigs[wd.customParams.explosionfx].beam then ox, oy, oz = Spring.GetUnitPosition(ownerID) end
+		local ox, oy, oz -- where it came from
+		local fx = fxConfigs[wd.customParams.explosionfx]
+		if ownerID and (fx.beam or fx.burst) then ox, oy, oz = Spring.GetUnitPosition(ownerID) end
 		SendToUnsynced("fx_explosion", wd.customParams.explosionfx, px, py, pz, ownerID or -1, weaponID, ox, oy, oz)
 	end
 	if not shockwaveWeapons[weaponID] then return false end
@@ -84,6 +85,11 @@ if (gadgetHandler:IsSyncedCode()) then
     SendToUnsynced("fx_explosion", name, x, y, z)
   end
 
+  -- lightning from a shooter to what it hit; name: an effect with a bolt
+  function GG.LightningFX(name, x1, y1, z1, x2, y2, z2)
+    SendToUnsynced("fx_lightning", name, x1, y1, z1, x2, y2, z2)
+  end
+
 else
 -- UNSYNCED
   local function SpawnShockwave(_,px,py,pz, growth, life, strength, desintergrator)
@@ -94,6 +100,7 @@ else
     end
   end
 
+  local fxConfigs = include("LuaRules/Configs/fx_explosion_fxs.lua")
   local beams = {} -- weaponDefID -> is a beam, which hits again every frame
   local function SpawnExplosion(_, name, px, py, pz, ownerID, weaponID, ox, oy, oz)
     if not GG.FXExplosions then return end
@@ -102,20 +109,35 @@ else
       if beams[weaponID] == nil then beams[weaponID] = WeaponDefs[weaponID].type == "BeamLaser" end
       key = beams[weaponID] and (ownerID * 4096 + weaponID) or nil
     end
-    if ox then -- a beam from above that burns on
+    if ox and fxConfigs[name].beam then -- a beam from above that burns on
       GG.FXExplosions.Burn(name, key or ownerID * 4096 + weaponID, px, py, pz, ox, oy, oz)
+    elseif ox then
+      GG.FXExplosions.Add(name, px, py, pz, key, px - ox, py - oy, pz - oz)
     else
       GG.FXExplosions.Add(name, px, py, pz, key)
     end
   end
 
+  -- seen by whoever can see one of its ends
+  local function SpawnLightning(_, name, x1, y1, z1, x2, y2, z2)
+    if not GG.FXExplosions then return end
+    local _, fullView = Spring.GetSpectatingState()
+    local allyTeam = Spring.GetLocalAllyTeamID()
+    local function Seen(x, y, z)
+      return Spring.IsPosInLos(x, y, z, allyTeam) or Spring.IsPosInAirLos(x, y, z, allyTeam)
+    end
+    if fullView or Seen(x1, y1, z1) or Seen(x2, y2, z2) then GG.FXExplosions.Arc(name, x1, y1, z1, x2, y2, z2) end
+  end
+
   function gadget:Initialize()
+    gadgetHandler:AddSyncAction("fx_lightning", SpawnLightning)
     gadgetHandler:AddSyncAction("fx_explosion", SpawnExplosion)
     gadgetHandler:AddSyncAction("fx_shockwave", SpawnShockwave)
   end
 
   function gadget:Shutdown()
     gadgetHandler:RemoveSyncAction("fx_explosion")
+    gadgetHandler:RemoveSyncAction("fx_lightning")
     gadgetHandler:RemoveSyncAction("fx_shockwave")
   end
 

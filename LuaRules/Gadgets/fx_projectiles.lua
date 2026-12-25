@@ -39,10 +39,12 @@ end
 -- Light from weapons (values in the config, drawn by fx_explosions_gl4.lua)
 local lights = include("LuaRules/Configs/fx_light_fxs.lua")
 local flashes = {}  -- weaponDefID -> flash at the muzzle
+local flares = {}   -- weaponDefID -> corkscrew of plasma at the muzzle
 local falling = {}  -- weaponDefID -> glow of a round from orbit
 for id, wd in pairs(WeaponDefs) do
 	local cp = wd.customParams or {}
 	falling[id] = lights.falling[wd.name]
+	flares[id] = lights.flares[wd.name]
 	-- bomblets and shotgun pellets replace the round that was fired: that one flashed already
 	local split = wd.name:find("_cluster") or wd.name:find("_guided") or cp.weaponclass == "lbx_cluster"
 	if cp.cegflare and not split and not falling[id] and wd.name ~= "nl45" then
@@ -74,7 +76,7 @@ local function MuzzleFlash(proID, ownerID, weaponID)
 	if last and frame - last >= 0 and frame - last < flash.gap then return end
 	lastFlash[key] = frame
 	local x, y, z = Spring.GetProjectilePosition(proID)
-	if x then SendToUnsynced("fxProjectiles_Flash", weaponID, x, y, z) end
+	if x then SendToUnsynced("fxProjectiles_Flash", weaponID, x, y, z, ownerID or -1, Spring.GetProjectileVelocity(proID)) end
 end
 
 function gadget:ProjectileCreated(proID, proOwnerID, weaponID)
@@ -198,7 +200,7 @@ local function LightColor(wd)
   return r / top, g / top, b / top
 end
 
-local flying = {} -- weaponDefID -> {kind =, r =, g =, b =, radius =, height =, shared =} of what glows in flight
+local flying = {} -- weaponDefID -> {kind =, r =, g =, b =, radius =, height =, shared =, plasma =} of what glows in flight
 for id, wd in pairs(WeaponDefs) do
   local cp = wd.customParams or {}
   local fx, kind
@@ -216,13 +218,15 @@ for id, wd in pairs(WeaponDefs) do
     local r, g, b
     if fx.color then r, g, b = fx.color[1], fx.color[2], fx.color[3] else r, g, b = LightColor(wd) end
     local light = fx.light
+    local plasma = lights.plasma[wd.name]
+    if plasma then light = light * plasma.light end
     if fx.flash then light = light * ((lights.flashes[(cp.cegflare or ""):lower()] or {}).light or 1) end
     flying[id] = { kind = kind, r = r * light, g = g * light, b = b * light, radius = fx.radius,
-      height = fx.height, shared = kind == "missile" or fx.shared }
+      height = fx.height, shared = kind == "missile" or fx.shared, plasma = plasma }
   end
 end
 
-local function Flash(_, weaponID, x, y, z)
+local function Flash(_, weaponID, x, y, z, ownerID, dx, dy, dz)
   local fx = flashes[weaponID]
   if not (GG.FXExplosions and fx) then return end
   local _, fullView = Spring.GetSpectatingState()
@@ -231,6 +235,11 @@ local function Flash(_, weaponID, x, y, z)
   local r, g, b
   if fx.color then r, g, b = fx.color[1], fx.color[2], fx.color[3] else r, g, b = LightColor(WeaponDefs[weaponID]) end
   GG.FXExplosions.Flash(x, y, z, r * fx.light, g * fx.light, b * fx.light, fx.radius, fx.life)
+  if flares[weaponID] and dx then
+    local vx, vy, vz
+    if ownerID >= 0 then vx, vy, vz = Spring.GetUnitVelocity(ownerID) end
+    GG.FXExplosions.Corkscrew(flares[weaponID], x, y, z, dx, dy, dz, vx, vy, vz)
+  end
 end
 
 local function Falling(_, proID, weaponID, x, y, z, vx, vy, vz)
@@ -239,12 +248,14 @@ end
 
 -- Once per game frame, after everything has moved: collects the lights of what is in view.
 local lastFrame = -1
+local plasmaShots = {} -- proID -> where it was first seen {x, y, z}
 function gadget:DrawGenesis()
   local frame = Spring.GetGameFrame()
   if frame == lastFrame or not GG.FXExplosions then return end
   lastFrame = frame
   local Row = GG.FXExplosions.LightRow
   local rows, low, salvo, beams = {}, {}, {}, {}
+  local plasma, shots = {}, {}
   for _, proID in ipairs(Spring.GetVisibleProjectiles(-1, true, true, false) or {}) do
     local defID = Spring.GetProjectileDefID(proID)
     local fx = defID and flying[defID]
@@ -273,6 +284,13 @@ function gadget:DrawGenesis()
         end
       else
         rows[#rows + 1] = Row(x, y, z, fx.r, fx.g, fx.b, fx.radius, 0, vx, vy, vz, true)
+        if fx.plasma then
+          local p = plasmaShots[proID] or { x, y, z }
+          shots[proID] = p
+          -- behind it no longer than the way it has come, so it doesn't stick out behind the gun
+          local way = math.sqrt((x - p[1]) ^ 2 + (y - p[2]) ^ 2 + (z - p[3]) ^ 2)
+          plasma[#plasma + 1] = GG.FXExplosions.PlasmaRow(fx.plasma, x, y, z, vx, vy, vz, way + 10, (proID * 0.381) % 1)
+        end
       end
     end
   end
@@ -284,7 +302,8 @@ function gadget:DrawGenesis()
     rows[#rows + 1] = Row(m[4] - m[7] * 0.3, m[5] - m[8] * 0.3, m[6] - m[9] * 0.3, fx.r * k, fx.g * k, fx.b * k, fx.radius, 0, m[7], m[8], m[9], true)
   end
   if GG.FXJets then GG.FXJets.CollectLights(rows, Row) end -- engines and jump jets
-  GG.FXExplosions.SetLights(rows, {})
+  plasmaShots = shots
+  GG.FXExplosions.SetLights(rows, plasma)
 end
 
 function gadget:Initialize()

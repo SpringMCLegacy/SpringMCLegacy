@@ -17,11 +17,18 @@
 --               4 frames along its cut: color, width (radius of the white core), glow (radius of the light
 --               round the column), glare (radius of the glare at the impact), brightness, light,
 --               lightRadius, start (effect as it lands), shockwave (its speed)
+--   arcs        lightning crawling out of the hit: count, length, width of the core, life, brightness
+--   bolt        lightning from the shooter to a unit it hits: width of the core, stray (how far it strays
+--               from a straight line), strikes (frames it flashes), light, lightRadius
+--   burst       a ball of plasma that comes apart, with a ring blasted out across the line of fire and
+--               rings (how many) more round it: radius, life, width of a ring's core, brightness
+--   shockwave   ripples the view: its speed
 --   pops        smaller blasts that follow: name, count, delay {from, to}, spread, rise
 --------------------------------------------------------------------------------
 
 local FIRE   = { 1.00, 0.70, 0.40 }
 local ORANGE = { 1.00, 0.60, 0.29 }
+local PLASMA = { 0.16, 0.44, 1.00 }
 local FUSION = { 0.72, 0.86, 1.00 }
 
 local function Blast(t)
@@ -108,6 +115,16 @@ local fxs = {
 for _, name in ipairs({ "ppc_light", "ppc", "ppc_heavy" }) do
 	fxs[name].light, fxs[name].lightLife, fxs[name].sparkColor = 2.0, 14, { 0.6, 0.85, 1.4 }
 end
+fxs.ppc_light.burst = { radius = 16, life = 16, rings = 0, width = 0.8, brightness = 1, color = PLASMA }
+fxs.ppc.burst       = { radius = 23, life = 20, rings = 0, width = 1.1, brightness = 1.1, color = PLASMA }
+fxs.ppc_heavy.burst = { radius = 32, life = 24, rings = 1, width = 1.5, brightness = 1.2, color = PLASMA }
+fxs.ppc_light.shockwave, fxs.ppc.shockwave, fxs.ppc_heavy.shockwave = 2.0, 2.8, 3.8
+fxs.ppc_light.arcs = { count = 3, length = 11, width = 0.25, life = 7,  brightness = 0.5 }
+fxs.ppc.arcs       = { count = 4, length = 16, width = 0.30, life = 9,  brightness = 0.5 }
+fxs.ppc_heavy.arcs = { count = 6, length = 22, width = 0.35, life = 12, brightness = 0.5 }
+fxs.ppc_light.bolt = { width = 0.7, stray = 13, strikes = 11, light = 0.30, lightRadius = 90 }
+fxs.ppc.bolt       = { width = 1.0, stray = 17, strikes = 14, light = 0.38, lightRadius = 120 }
+fxs.ppc_heavy.bolt = { width = 1.3, stray = 21, strikes = 17, light = 0.46, lightRadius = 150 }
 
 fxs.nppc.light, fxs.nppc.lightLife, fxs.nppc.ring = 3, 40, 180 -- the orbital strike also runs dust along the ground
 

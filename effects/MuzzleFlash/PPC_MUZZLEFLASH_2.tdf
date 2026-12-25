@@ -1,25 +1,5 @@
-[PPC_MUZZLEFLASH_2] //THANKS TO ME
+[PPC_MUZZLEFLASH_2]
 {
-   [BitmapMuzzleFlame]
-   {
-   class = CBitmapMuzzleFlame;
-
-   [properties]
-         {
-            dir = dir;
-            colorMap= 1.0 1.0 1.0 0.01   1.0 1.0 1.0 0.01   0 0 0 0.01;
-             size=3;
-             length=15;
-             sizeGrowth=1.5;
-             ttl=15;
-             frontOffset=0.05;
-             sideTexture=ppcmuzzle2;
-             frontTexture=empty;
-         }
-   water=1;
-   air=1;
-   underwater=1;
-   ground=1;
-   count=1;
-   }
+	// The flare is drawn by LuaRules/Includes/fx_explosions_gl4.lua (Corkscrew), set up in flares of
+	// LuaRules/Configs/fx_light_fxs.lua. This stays because the weapons and the flash light name it.
 }
