@@ -1,82 +1,107 @@
 [dropship_main_engine_stage2]
 {
-	usedefaultexplosions=0;	
+	// Rocket trail of the dropships: one puff. LuaRules/Gadgets/fx_emitSfx.lua lays these evenly
+	// along the path of a burning main engine, at the nozzle; the puff is thrown down the flame
+	// and thickens on the way. d, the damage, is the trail size and dir runs along the flame.
+	usedefaultexplosions=0;
 	alwaysvisible=1;
-[exhale]
+	[smoke] // the thick trail that is left hanging
 	{
 		class=CSimpleParticleSystem;
 		[properties]
 		{
-		alwaysvisible=1;
-		sizeGrowth=2;
-		sizeMod=1.0;
-		pos=0, 1, 0; 
-		gravity=0, 0.1, 0;
-		
-
-		Texture=smoke;
-		airdrag=0.87;
-		colorMap=0.7 0.5 0.2 0.1 0.15 0.15 0.15 0.2 0.0 0.0 0.0 0.01;
-
-		particleLifeSpread=15; 
-		particleSpeedSpread=5;  
-		particleSizeSpread=1;   
-		
-		particleLife=15;
-		numParticles=4; 
-		particleSpeed=90; 
-		particleSize=20;
-		
-		
-		emitVector=0, 1, 0; 
-		emitRot=180;
-		emitRotSpread=10; 
-		directional=0; 
-		
-
+			alwaysvisible=1;
+			Texture=GenericSmokeCloud;
+			emitVector=dir;
+			emitRot=0;
+			directional=0;
+			numParticles=1;
+			rotParams=-1 r2, 0, -180 r360;
+			colorMap=0.108 0.092 0.076 0.108   0.265 0.239 0.215 0.288   0.302 0.292 0.287 0.360   0.288 0.288 0.295 0.360   0.274 0.274 0.280 0.342   0.253 0.253 0.260 0.317   0.230 0.230 0.236 0.288   0.202 0.202 0.207 0.252   0.173 0.173 0.177 0.216   0.144 0.144 0.148 0.180   0.115 0.115 0.118 0.144   0.086 0.086 0.089 0.108   0.058 0.058 0.059 0.072   0.029 0.029 0.030 0.036   0 0 0 0;
+			pos=0, 0, 0;
+			gravity=0, 0.012, 0;
+			airdrag=0.9;
+			emitRotSpread=7;
+			particleLife=110;
+			particleLifeSpread=80;
+			particleSpeed=0 d0.08;
+			particleSpeedSpread=0 d0.2;
+			particleSize=0 d0.5;
+			particleSizeSpread=0 d0.75;
+			sizeGrowth=0 d0.045 r0.5;
+			sizeMod=0.985;
 		}
-	air=1;
-	water=1;
-	ground=1;
-	count=1;
+		air=1;
+		water=1;
+		ground=1;
+		count=1;
 	}
-
-[exhale2]
+	[freshsmoke] // lit smoke streaming down the flame, joins the nozzle to the trail
 	{
 		class=CSimpleParticleSystem;
 		[properties]
 		{
-		alwaysvisible=1;
-		sizeGrowth=2;
-		sizeMod=1.0;
-		pos=0, 1, 0; 
-		gravity=0, 0.1, 0;
-		
-
-		Texture=smoke;
-		airdrag=0.87;
-		colorMap=0.6 0.35 0.2 0.1 0.1 0.1 0.1 0.2 0.0 0.0 0.0 0.01;
-
-		particleLifeSpread=200; 
-		particleSpeedSpread=10;  
-		particleSizeSpread=1;   
-		
-		particleLife=10;
-		numParticles=4; 
-		particleSpeed=120; 
-		particleSize=25;
-		
-		
-		emitVector=0, 1, 0; 
-		emitRot=180;
-		emitRotSpread=13; 
-		directional=0; 
-		
-
+			alwaysvisible=1;
+			Texture=GenericSmokeCloud;
+			emitVector=dir;
+			emitRot=0;
+			directional=0;
+			numParticles=1;
+			rotParams=-1 r2, 0, -180 r360;
+			colorMap=0.16 0.14 0.13 0.08   0.36 0.32 0.29 0.26   0.32 0.28 0.26 0.28   0.17 0.16 0.15 0.16   0 0 0 0;
+			pos=0, 0, 0;
+			gravity=0, 0, 0;
+			airdrag=0.92;
+			emitRotSpread=4;
+			particleLife=18;
+			particleLifeSpread=12;
+			particleSpeed=0 d0.2;
+			particleSpeedSpread=0 d0.3;
+			particleSize=0 d0.38;
+			particleSizeSpread=0 d0.25;
+			sizeGrowth=0 d0.03;
 		}
-	air=1;
-	water=1;
-	ground=1;
-	count=1;
+		air=1;
+		water=1;
+		ground=1;
+		count=1;
+	}
+}
+
+[dropship_light_trail]
+{
+	// The Bishop's: a thin, faint streak from each engine, closer to the Arrow IV's than to the
+	// trail above. Laid the same way.
+	usedefaultexplosions=0;
+	alwaysvisible=1;
+	[smoke]
+	{
+		class=CSimpleParticleSystem;
+		[properties]
+		{
+			alwaysvisible=1;
+			Texture=GenericSmokeCloud;
+			emitVector=dir;
+			emitRot=0;
+			directional=0;
+			numParticles=1;
+			rotParams=-1 r2, 0, -180 r360;
+			colorMap=0.022 0.018 0.013 0.022   0.087 0.073 0.060 0.105   0.097 0.089 0.082 0.150   0.076 0.073 0.072 0.135   0.063 0.061 0.060 0.112   0.046 0.045 0.044 0.083   0.029 0.028 0.028 0.052   0.015 0.015 0.014 0.027   0 0 0 0;
+			pos=0, 0, 0;
+			gravity=0, 0.01, 0;
+			airdrag=0.9;
+			emitRotSpread=6;
+			particleLife=30;
+			particleLifeSpread=24;
+			particleSpeed=0 d0.25;
+			particleSpeedSpread=0 d0.4;
+			particleSize=0 d0.45;
+			particleSizeSpread=0 d0.75;
+			sizeGrowth=0 d0.035 r0.08;
+		}
+		air=1;
+		water=1;
+		ground=1;
+		count=1;
 	}
 }

@@ -62,129 +62,25 @@ end
 --[[function LandingGearUp()
 end]]
 
-local fxStages = {
-
+ENGINES = {
+	main = {
+		{pieces = {hExhausts[1]}, effect = "dropship_main_engine", width = 10, length = 180, wash = 0.4, trailSize = 2.4},
+		{pieces = {hExhausts[2]}, effect = "dropship_main_engine", width = 7, length = 140, wash = 0, trailSize = 2.4},
+	},
+	lift = {
+		{pieces = vExhaustLarges, effect = "dropship_lift_engine", width = 8, length = 80},
+		{pieces = vExhausts, effect = "dropship_lift_engine", width = 6, length = 65, wash = 0.2},
+	},
 }
-
-function fx()
-	Signal(fx)
-	SetSignalMask(fx)
-
-	if stage == 0 then
-		GG.EmitLupsSfx(unitID, "dropship_hull_heat", body, {repeatEffect = 3})
-		GG.EmitLupsSfx(unitID, "dropship_hull_heat", body, {repeatEffect = 3, delay = 10})
-		GG.EmitLupsSfx(unitID, "dropship_hull_heat", body, {repeatEffect = 2, delay = 20})
-		for _, exhaust in ipairs(hExhausts) do
-			GG.EmitLupsSfx(unitID, "dropship_horizontal_jitter_strong", exhaust)
-			GG.EmitLupsSfx(unitID, "dropship_horizontal_jitter_strong", exhaust, {delay = 20})
-			GG.EmitLupsSfx(unitID, "dropship_horizontal_jitter_strong", exhaust, {delay = 40})
-			GG.EmitLupsSfx(unitID, "dropship_vertical_exhaust",  exhaust, {id = "hExhaustsJets", repeatEffect = true, width = 30, length = 150})
-		end
-		for _, exhaust in ipairs(vExhaustLarges) do
-			GG.EmitLupsSfx(unitID, "dropship_vertical_exhaust", exhaust, {id = "vExhaustsLargesJets", width = 65, length = 115})
-		end
-		for _, exhaust in ipairs(vExhausts) do
-			GG.EmitLupsSfx(unitID, "dropship_vertical_exhaust", exhaust, {id = "vExhaustsJets", width = 50, length = 95})
-		end
-	end
-	while stage == 0 do
-		Sleep(30)
-	end
-	if stage == 1 then
-		GG.RemoveLupsSfx(unitID, "vExhaustsJets")
-		GG.RemoveLupsSfx(unitID, "vExhaustsLargesJets")
-		GG.RemoveLupsSfx(unitID, "hExhaustsJets")
-		for _, exhaust in ipairs(hExhausts) do
-			GG.EmitLupsSfx(unitID, "dropship_horizontal_jitter_weak", exhaust)
-			GG.EmitLupsSfx(unitID, "dropship_horizontal_jitter_weak", exhaust, {delay = 20})
-			GG.EmitLupsSfx(unitID, "dropship_horizontal_jitter_weak", exhaust, {delay = 40})
-			GG.BlendJet(99, unitID, exhaust, "hExhaustsJets", 7, 30)
-		end
-		for _, exhaust in ipairs(vExhaustLarges) do
-			GG.EmitLupsSfx(unitID, "dropship_vertical_exhaust", exhaust, {id = "vExhaustsLargesJets", replace = true, width = 40, length = 90})
-		end
-		for _, exhaust in ipairs(vExhausts) do
-			GG.EmitLupsSfx(unitID, "dropship_vertical_exhaust", exhaust, {id = "vExhaustsJets", width = 25, length = 70})
-		end
-	end
-	while stage == 1 do
-		Sleep(30)
-	end
-	if stage == 2 then
-		GG.RemoveLupsSfx(unitID, "vExhaustsJets")
-		for _, exhaust in ipairs(hExhausts) do
-			GG.BlendJet(99, unitID, exhaust, "vExhaustsJets")
-		end
-	end
-	while stage == 2 do
-		Sleep(30)
-	end
-	if stage == 3 then
-		--[[for _, exhaust in ipairs(hExhausts) do
-			GG.EmitLupsSfx(unitID, "dropship_vertical_exhaust",  exhaust, {id = "hExhaustsJets", repeatEffect = true, width = 7, length = 30})
-		end]]
-		GG.RemoveLupsSfx(unitID, "vExhaustsJets")
-		GG.RemoveLupsSfx(unitID, "vExhaustsLargesJets")
-		for _, exhaust in ipairs(vExhausts) do
-			GG.EmitLupsSfx(unitID, "dropship_vertical_exhaust", exhaust, {id = "vExhaustsJets"})
-		end
-		GG.EmitLupsSfx(unitID, "exhaust_ground_winds", body, {repeatEffect = 4, delay = 125})
-		GG.EmitLupsSfx(unitID, "exhaust_ground_winds", body, {repeatEffect = 4, delay = 125 + 80})
-	end
-	while stage == 3 do
-		--SpawnCEG("dropship_heavy_dust", TX, TY, TZ)
-		Sleep(30)
-	end
-	if stage == 4 then
-		GG.RemoveLupsSfx(unitID, "hExhaustsJets")
-		GG.RemoveLupsSfx(unitID, "vExhaustsJets")
-		GG.RemoveLupsSfx(unitID, "vExhaustsLargeJets")
-		for _, exhaust in ipairs(hExhausts) do
-			GG.EmitLupsSfx(unitID, "dropship_horizontal_jitter_strong", exhaust)
-			GG.EmitLupsSfx(unitID, "dropship_horizontal_jitter_strong", exhaust, {delay = 20})
-			GG.EmitLupsSfx(unitID, "dropship_horizontal_jitter_strong", exhaust, {delay = 40})
-		end
-		local time = 114
-		for t = 0, (time/3) do
-			local i = t / (time/3)
-			for _, exhaust in ipairs(hExhausts) do
-				if (i == 1) then
-					GG.EmitLupsSfx(unitID, "dropship_vertical_exhaust", exhaust, {id = "hExhaustsJets", repeatEffect = true, delay = t*3, width = 110, length = 350})
-				elseif (i > 0.33) then
-					GG.EmitLupsSfx(unitID, "dropship_vertical_exhaust", exhaust, {id = "hExhaustsJets", life = 2, delay = t*3, width = i * 110, length = i * 350})
-					GG.EmitLupsSfx(unitID, "dropship_vertical_exhaust", exhaust, {id = "hExhaustsJets", life = 1, delay = t*3+2, width = i * 100, length = i * 300})
-				else
-					GG.EmitLupsSfx(unitID, "dropship_vertical_exhaust", exhaust, {id = "hExhaustsJets", life = 1, delay = t*3,   width = i * 110, length = i * 350})
-					GG.EmitLupsSfx(unitID, "dropship_vertical_exhaust", exhaust, {id = "hExhaustsJets", life = 2, delay = t*3+1, width = i * 80, length = i * 190})
-				end
-			end
-		end
-		for _, exhaust in ipairs(vExhaustLarges) do
-			GG.EmitLupsSfx(unitID, "dropship_vertical_exhaust", exhaust, {id = "vExhaustsLargesJets", length = 80, width = 45})
-		end
-		for i, exhaust in ipairs(vExhausts) do
-			if (i % 2 == 1) then
-				GG.EmitLupsSfx(unitID, "dropship_vertical_exhaust", exhaust, {id = "vExhaustsJets", length = 85, width = 55})
-			else
-				GG.EmitLupsSfx(unitID, "dropship_vertical_exhaust", exhaust, {id = "vExhaustsJets"})
-			end
-		end
-	end
-	while stage == 4 do
-		Sleep(30)
-	end
-	if stage == 5 then
-		GG.RemoveLupsSfx(unitID, "vExhaustsLargesJets")
-		GG.RemoveLupsSfx(unitID, "vExhaustsJets")
-	end
-	while stage == 5 do
-		for _, exhaust in ipairs(hExhausts) do
-			EmitSfx(exhaust, SFX.CEG)
-			--EmitSfx(exhaust, SFX.CEG + 3)
-		end
-		Sleep(30)
-	end	
-end
+HAZE_PIECES = hExhausts
+ENGINE_STAGES = {
+	[0] = {main = {0, 1}, lift = {0, 1}, heat = body, haze = "strong"}, -- entry: cold until the braking burn
+	[1] = {main = {0.12, 1}, lift = {0.1, 1}, haze = "weak"},
+	[2] = {main = {0.12, 1}, lift = {0.2, 1}},
+	[3] = {main = {0.12, 0.6}, lift = {0.4, 1}, winds = body}, -- hovering over the pad
+	[4] = {main = {0.5, 0.85}, lift = {0, 0.8}, haze = "strong"},
+	[5] = {main = 1}, -- burn to orbit
+}
 
 function TakeOff()
 	if stage > 3 or departing then return end -- in case we are told to BugOut, ignore it if already exiting
@@ -229,7 +125,6 @@ end
 function Drop()
 	Signal(Drop)
 	SetSignalMask(Drop)
-	StartThread(fx)
 	-- setup fx pieces
 	for _, exhaust in ipairs(vExhaustLarges) do
 		Turn(exhaust, x_axis, math.rad(89))

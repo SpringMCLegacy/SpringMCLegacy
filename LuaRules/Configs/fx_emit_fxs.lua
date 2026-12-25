@@ -127,6 +127,7 @@ local effects = {
 			size = 8,
 		},
 	},
+	-- turret and battle armour jets
 	dropship_vertical_exhaust = {
 		class = "AirJet",
 		options = {
@@ -139,6 +140,39 @@ local effects = {
 			texture3      = ":c:bitmaps/GPL/lups/shot.tga",       --// jitter shape
 			repeatEffect  = false,
 		}
+	},
+	-- Dropship rocket engines, run by GG.SetJetThrottle (scripts/Dropship.lua sets the size per
+	-- nozzle: width = nozzle radius, length = flame at full throttle). trail: CEG laid from the
+	-- nozzle above 45% throttle (a ship can name another, or false), trailSize: its puffs in nozzle
+	-- radii; wash: how often the flame raises dust off the ground (0 to 1).
+	dropship_main_engine = {
+		class = "AirJet",
+		options = {
+			rocket = true,
+			emitVector = {0, 0, 1},
+			width = 11,
+			length = 200,
+			color = {0.3, 0.55, 1.0},
+			tailColor = {0.95, 0.42, 0.12},
+			diamonds = 6,
+			repeatEffect = true,
+			trail = "dropship_main_engine_stage2",
+			wash = 0.8,
+		},
+	},
+	dropship_lift_engine = {
+		class = "AirJet",
+		options = {
+			rocket = true,
+			emitVector = {0, 0, 1},
+			width = 7,
+			length = 70,
+			color = {0.25, 0.5, 1.0},
+			tailColor = {0.35, 0.4, 0.75},
+			diamonds = 3,
+			repeatEffect = true,
+			wash = 0.25,
+		},
 	},
 	exhaust_ground_winds = {
 		class = "JitterParticles2",

@@ -3,7 +3,7 @@
 -- Velocity is set every frame towards the next point on the path, so motion stays smooth and
 -- one leg always starts with the velocity the last one ended with.
 FRAME = 33 -- ms, one sim frame
-flight = {yaw = 0, pitch = 0, roll = 0, vx = 0, vy = 0, vz = 0}
+flight = {yaw = 0, pitch = 0, roll = 0, vx = 0, vy = 0, vz = 0, ax = 0, ay = 0, az = 0} -- a: smoothed acceleration, for the engines
 
 function Smooth(s)
 	s = math.max(0, math.min(1, s))
@@ -13,6 +13,7 @@ end
 function FlightStart(bodyPiece, x, y, z, yaw, pitch, vx, vy, vz)
 	flight.body, flight.yaw, flight.pitch, flight.roll = bodyPiece, yaw, pitch, 0
 	flight.vx, flight.vy, flight.vz = vx, vy, vz
+	flight.ax, flight.ay, flight.az = 0, 0, 0
 	flight.turn = nil
 	Spring.MoveCtrl.Enable(unitID)
 	Spring.MoveCtrl.SetPosition(unitID, x, y, z)
@@ -31,6 +32,7 @@ end
 
 function FlightStop()
 	flight.vx, flight.vy, flight.vz = 0, 0, 0
+	flight.ax, flight.ay, flight.az = 0, 0, 0
 	Spring.MoveCtrl.SetVelocity(unitID, 0, 0, 0)
 end
 
@@ -45,6 +47,9 @@ local function FlightStep(vx, vy, vz, pitch, roll, ease)
 	end
 	flight.pitch = flight.pitch + (pitch - flight.pitch) * ease
 	flight.roll = flight.roll + (roll - flight.roll) * ease
+	flight.ax = flight.ax + (vx - flight.vx - flight.ax) * 0.2
+	flight.ay = flight.ay + (vy - flight.vy - flight.ay) * 0.2
+	flight.az = flight.az + (vz - flight.vz - flight.az) * 0.2
 	flight.vx, flight.vy, flight.vz = vx, vy, vz
 	Spring.MoveCtrl.SetVelocity(unitID, vx, vy, vz)
 	Spring.MoveCtrl.SetRotation(unitID, 0, flight.yaw, 0)
@@ -133,4 +138,21 @@ function FlyToOrbit(frames, topSpeed, burnAt, onBurn)
 		local vz = vz0 + (fwd * math.cos(flight.yaw) - vz0) * blend
 		FlightStep(vx, vy, vz, pitch0 * (1 - blend) - nose, 0, 0.12)
 	end
+end
+
+-- ENGINE THROTTLE, used by the engines in Dropship.lua
+local FULL_THRUST, FULL_LIFT = 0.8, 0.5 -- acceleration at full throttle, elmos per frame per frame
+local HOVER_ACCEL = 120 / 900
+local WING_SPEED = 14 -- wings carry the ship from here up, elmos per frame
+
+-- throttle needed along the nose and along the belly for what the ship is doing right now
+function ThrustNeeded()
+	local sinY, cosY = math.sin(flight.yaw), math.cos(flight.yaw)
+	local sinP, cosP = math.sin(flight.pitch), math.cos(flight.pitch) -- negative pitch is nose up
+	local wings = math.min(1, (flight.vx * flight.vx + flight.vz * flight.vz) / (WING_SPEED * WING_SPEED))
+	local forward = flight.ax * sinY + flight.az * cosY
+	local rise = flight.ay + HOVER_ACCEL * (1 - wings)
+	local main = forward * cosP - rise * sinP
+	local lift = forward * sinP + rise * cosP
+	return math.sqrt(math.max(0, main) / FULL_THRUST), math.sqrt(math.max(0, lift) / FULL_LIFT)
 end

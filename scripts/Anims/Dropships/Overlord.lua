@@ -88,6 +88,10 @@ V_BURNSTART = -40
 V_BURNEND = -1
 CONVERSION = 30 * 30 / 130
 include ("anims/dropshipspheroid.lua")
+ENGINES = {
+	main = {{pieces = vExhaustLarges, effect = "dropship_main_engine", width = 29, length = 420, wash = 0.9, nozzleOffset = -24, trailSize = 3.8}},
+	lift = {{pieces = vExhausts, effect = "dropship_lift_engine", width = 11, length = 170, wash = 0.1}},
+}
 
 -- CARGO CODE
 local link, pad, main_door, door_struts, vtol_pad = piece ("link", "pad", "main_door", "door_struts", "vtol_pad")

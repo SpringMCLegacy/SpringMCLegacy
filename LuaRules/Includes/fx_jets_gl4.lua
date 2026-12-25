@@ -7,8 +7,7 @@
 -- Every jet is one instance in a single instanced draw. The piece transform comes
 -- from the engine's unit transform buffer on the GPU, so Lua does no per-frame
 -- work for a jet. Each instance carries its first and last visible game frame,
--- which keeps the LUPS "delay", "life" and "repeatEffect" options (and so the
--- many short, delayed jets GG.BlendJet builds thrust ramps from) working without
+-- which keeps the LUPS "delay", "life" and "repeatEffect" options working without
 -- Lua timers: the shader hides a jet outside its window, Lua only removes
 -- expired instances now and then.
 --
@@ -16,8 +15,15 @@
 -- wobble and white core. Instancing approach after BAR's gfx_airjets_gl4.lua
 -- (GoogleFrog, jK, Floris, Beherith, GPL v2).
 --
--- Not done yet (LUPS AirJet drew these): the screen distortion pass (comes with
--- the GL4 distortion renderer) and water reflections.
+-- Rocket engines (options with rocket = true, the dropships) are drawn by the same
+-- instances but shaped in the shader: white core with shock diamonds, a turbulent
+-- sheath that cools into tailColor, a halo at the nozzle (so an engine seen end-on
+-- still glows) and light on the ground below. They have a throttle that the shader
+-- ramps between game frames (Jets.SetThrottle), so one instance lasts from ignition
+-- to shutdown. Plumes spread out in thin air and splash when they reach the ground.
+-- For rockets width is the nozzle radius and length the flame at full throttle.
+--
+-- Not done (LUPS AirJet drew these): water reflections.
 --------------------------------------------------------------------------------
 
 local Jets = {}
@@ -40,6 +46,10 @@ local DEFAULTS = { -- LUPS AirJet.Default, the parts the GL4 jet uses
 	jitterLengthScale = 3,
 	texture2   = ":c:bitmaps/GPL/Lups/jet.bmp",
 	life       = math.huge,
+	-- rocket = true only
+	tailColor    = {0.9, 0.4, 0.12},
+	diamonds     = 6,  -- shock diamonds along the flame
+	nozzleOffset = 0,  -- moves the flame along the emit vector, for pieces that are off the nozzle
 }
 
 local NOISE_TEXTURE = "bitmaps/GPL/Lups/perlin_noise.jpg"
@@ -77,12 +87,17 @@ local vsSrc = [[
 #line 10000
 
 layout (location = 0) in vec4 position_xy_uv; // x: across (-1..1), y: along (0 nozzle .. -1 tail), uv
+                                              // y 2..3: nozzle halo, 4..5: ground light (rockets only)
 layout (location = 1) in vec4 sizeTime;       // width (half), length, first frame, end frame
 layout (location = 2) in vec4 emitDist;       // emit vector (piece space), distortion
 layout (location = 3) in vec4 colorAnim;      // rgb, animSpeed
 layout (location = 4) in uint pieceIndex;     // 0-based piece, 65535 = unit origin
 layout (location = 5) in uvec4 instData;      // filled by the engine: transform offset, unit uniform index
 layout (location = 6) in vec4 jetParams;      // x: mask index, y/z: shimmer width/length scale, w: shimmer mask
+layout (location = 7) in vec4 throttle;       // from, to, first frame and length of the ramp
+layout (location = 8) in vec4 rocketTail;     // tail colour, shock diamonds; w < 0: not a rocket
+
+uniform sampler2D heightMap;
 
 //__DEFINES__
 //__ENGINEUNIFORMBUFFERDEFS__
@@ -118,16 +133,33 @@ out DataVS {
 	vec3 jetColor;
 	flat float distortion;
 	flat int maskIdx;
+	flat int kind;      // 0 LUPS jet, 1 rocket flame, 2 nozzle halo, 3 ground light
+	flat vec4 plume;    // throttle, thin air (0..1), ground splash (0..1), length / radius
+	flat vec4 tail;     // tail colour, shock diamonds
+	flat vec2 look;     // random offset, halo or ground light strength
 };
 
 void main()
 {
 	float frame = timeInfo.x;
+	bool rocket = rocketTail.w >= 0.0;
+	kind = rocket ? 1 : 0;
+	if (position_xy_uv.y > 1.5) kind = (position_xy_uv.y > 3.5) ? 3 : 2;
+	plume = vec4(0.0);
+	tail = rocketTail;
+	look = vec2(0.0);
 	bool alive = (frame >= sizeTime.z) && (frame < sizeTime.w);
 	bool drawn = (uni[instData.y].composite & 0x00000001u) != 0u;
 	#if SHIMMER == 1
 		if (emitDist.w <= 0.0) alive = false; // no heat shimmer on this jet
 	#endif
+	float power = 1.0;
+	if (rocket) {
+		power = mix(throttle.x, throttle.y, clamp((frame + timeInfo.w - throttle.z) / max(throttle.w, 1.0), 0.0, 1.0));
+		if (power < 0.01) alive = false;
+	} else if (kind != 0) {
+		alive = false; // halo and ground light are for rockets
+	}
 	if (!alive || !drawn) {
 		gl_Position = vec4(2.0, 2.0, 2.0, 1.0); // outside the clip volume: no fragments
 		return;
@@ -158,6 +190,58 @@ void main()
 	vec3 widthAxis = cross(toCam, jetAxis);
 	float wl = length(widthAxis);
 	widthAxis = (wl > 0.0001) ? widthAxis / wl : vec3(0.0);
+
+	#if SHIMMER == 0
+	if (rocket) {
+		nozzle += jetAxis * jetParams.y;
+		toCam = cameraViewInv[3].xyz - nozzle;
+		float seed = fract(float(instData.x) * 0.137 + float(pieceIndex) * 0.381);
+		float ground = max(textureLod(heightMap, heightmapUVatWorldPos(nozzle.xz), 0.0).x, 0.0); // or the sea
+		float height = max(nozzle.y - ground, 0.0);
+		float thin = smoothstep(1500.0, 9000.0, height);
+		float flicker = 1.0 + 0.035 * sin(timeInfo.z * 61.0 + seed * 40.0) + 0.025 * sin(timeInfo.z * 97.0 + seed * 90.0);
+		float radius = sizeTime.x * (0.75 + 0.25 * power);
+		float len = sizeTime.y * (0.18 + 0.82 * power) * flicker * (1.0 + 0.5 * thin);
+		float down = -jetAxis.y;
+		float reach = (down > 0.25) ? height / down : 1e6; // along the flame to the ground
+		float splash = clamp(1.0 - reach / len, 0.0, 1.0);
+		plume = vec4(power, thin, splash, len / radius);
+		look.x = seed;
+		texCoords = position_xy_uv.zwzw;
+		jetColor = colorAnim.rgb;
+		distortion = 0.0;
+		maskIdx = 0;
+
+		vec3 pos;
+		if (kind == 1) {
+			float spread = ROCKET_QUAD * (1.0 + thin);
+			float along = -position_xy_uv.y;
+			texCoords.xy = vec2(position_xy_uv.x * spread, along); // across in nozzle radii
+			pos = nozzle + position_xy_uv.x * radius * spread * widthAxis + along * len * jetAxis;
+		} else if (kind == 2) {
+			// brightest when looking up the nozzle
+			look.y = 0.3 + 0.7 * smoothstep(0.2, 1.0, dot(normalize(toCam), jetAxis));
+			float r = radius * (2.5 + 2.0 * power);
+			texCoords.xy = vec2(position_xy_uv.x, (position_xy_uv.y - 2.5) * 2.0);
+			pos = nozzle + jetAxis * radius * 0.5
+				+ (cameraViewInv[0].xyz * texCoords.x + cameraViewInv[1].xyz * texCoords.y) * r;
+		} else {
+			look.y = power * (1.0 - smoothstep(len * 0.6, len * 2.2, reach));
+			if (look.y <= 0.01) {
+				gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+				return;
+			}
+			vec3 hit = nozzle + jetAxis * reach;
+			float r = radius * (4.0 + 6.0 * splash) + 0.25 * min(reach, len);
+			texCoords.xy = vec2(position_xy_uv.x, (position_xy_uv.y - 4.5) * 2.0);
+			pos = vec3(hit.x + texCoords.x * r, 0.0, hit.z + texCoords.y * r);
+			pos.y = max(textureLod(heightMap, heightmapUVatWorldPos(pos.xz), 0.0).x, 0.0);
+			pos += normalize(cameraViewInv[3].xyz - pos) * 8.0; // lift it off the terrain
+		}
+		gl_Position = cameraViewProj * vec4(pos, 1.0);
+		return;
+	}
+	#endif
 
 	vec2 size = sizeTime.xy;
 	#if SHIMMER == 1
@@ -211,9 +295,47 @@ in DataVS {
 	vec3 jetColor;
 	flat float distortion;
 	flat int maskIdx;
+	flat int kind;
+	flat vec4 plume;
+	flat vec4 tail;
+	flat vec2 look;
 };
 
 out vec4 fragColor;
+
+// x: across in nozzle radii, v: 0 nozzle .. 1 tail
+vec3 RocketFlame(float x, float v)
+{
+	float power = plume.x, thin = plume.y, splash = plume.z;
+	float t = timeInfo.z;
+	float y = v * plume.w; // along in nozzle radii
+
+	// turbulence carried down the flame, growing away from the nozzle
+	// (the noise does not tile, so across the flame it stays clear of the texture edge)
+	float n1 = texture(noiseMap, vec2(x * 0.020 + 0.2 + 0.6 * look.x, y * 0.012 - t * 1.3)).x - 0.5;
+	float n2 = texture(noiseMap, vec2(x * 0.055 + 0.45 + 0.1 * look.x, y * 0.034 - t * 2.3)).y - 0.5;
+	float turb = n1 * 1.4 + n2 * 0.9;
+	float ragged = smoothstep(0.02, 0.6, v);
+	float sx = abs(x + turb * 1.1 * ragged);
+	float sv = clamp(v + turb * 0.35 * ragged, 0.0, 1.0);
+
+	// sheath: swells out of the nozzle, more in thin air, then burns out towards the tail
+	float edge = 1.0 + (0.55 + 1.6 * thin) * (1.0 - exp(-7.0 * v)) + splash * 1.2 * smoothstep(0.5, 1.0, v / max(1.0 - splash, 0.05));
+	float r = sx / edge;
+	float sheath = exp(-2.0 * r * r) * pow(1.0 - sv, 1.25) * smoothstep(0.0, 0.015, v);
+
+	// core, pinched between shock diamonds that wash out in thin air and at low power
+	float shocks = (1.0 - thin) * smoothstep(0.15, 0.6, power) * exp(-3.0 * v);
+	float cell = cos(6.2832 * (v * tail.w * 1.6 - 0.25));
+	float cw = 0.66 * (1.0 - 0.45 * v) * (1.0 + 0.8 * thin) * (1.0 - 0.42 * shocks * cell);
+	float c = abs(x + turb * 0.25 * ragged) / max(cw, 0.05);
+	float core = exp(-2.2 * c * c) * (1.0 - smoothstep(0.05, 0.70, sv)) * (1.0 - 0.55 * thin);
+	core *= 0.72 + 0.75 * shocks * cell;
+
+	vec3 cool = mix(jetColor, tail.rgb, smoothstep(0.10, 0.50, sv)) * mix(0.55, 1.0, max(power, 1.0 - sv));
+	vec3 col = cool * sheath * 0.95 + mix(jetColor, vec3(1.0), 0.8) * core * 0.95;
+	return col * (0.45 + 0.55 * power) * (1.0 - 0.35 * thin);
+}
 
 float MaskAt(vec2 uv) {
 	if (maskIdx == 1) return texture(mask1, uv).r;
@@ -224,6 +346,26 @@ float MaskAt(vec2 uv) {
 
 void main(void)
 {
+	if (kind == 1) {
+		fragColor = vec4(RocketFlame(texCoords.x, texCoords.y), 1.0);
+		return;
+	}
+	if (kind == 2) { // nozzle halo
+		float d = length(texCoords.xy);
+		float glow = pow(max(1.0 - d, 0.0), 2.5);
+		float hot = pow(max(1.0 - d * 2.2, 0.0), 1.5);
+		fragColor = vec4((jetColor * glow * 0.8 + vec3(hot * 0.8)) * look.y * (0.25 + 0.75 * plume.x), 1.0);
+		return;
+	}
+	if (kind == 3) { // light and splashed flame on the ground
+		float d = length(texCoords.xy);
+		float n = texture(noiseMap, texCoords.xy * 0.18 / max(d, 0.15) - vec2(0.0, timeInfo.z * 0.9) + look.x).x;
+		float light = pow(max(1.0 - d, 0.0), 2.0) * 0.35;
+		float fire = pow(max(1.0 - d * (1.1 + 0.9 * n), 0.0), 1.5) * plume.z;
+		fragColor = vec4((mix(tail.rgb, jetColor, 0.35) * light + mix(tail.rgb, vec3(1.0), 0.3) * fire * 0.7) * look.y, 1.0);
+		return;
+	}
+
 	// same maths as the LUPS AirJet fragment shader
 	vec2 displacement = texCoords.pq;
 	vec2 txCoord = texCoords.st;
@@ -259,6 +401,10 @@ in DataVS {
 	vec3 jetColor;
 	flat float distortion;
 	flat int maskIdx;
+	flat int kind;
+	flat vec4 plume;
+	flat vec4 tail;
+	flat vec2 look;
 };
 
 out vec4 fragColor;
@@ -289,7 +435,7 @@ local quadVBO
 local jetTable
 local IVT -- gl.InstanceVBOTable
 
-local jets = {}      -- key -> {unitID = , endFrame = , shimmer = }
+local jets = {}      -- key -> {unitID = , endFrame = , shimmer = , data = instance values (rockets)}
 local shimmerCount = 0 -- jets with a distortion (heat shimmer) part
 local shimmerShader
 local unitJets = {}  -- unitID -> {key = true}
@@ -311,8 +457,8 @@ function Jets.Init()
 	local LuaShader = gl.LuaShader
 	local engineDefs = LuaShader.GetEngineUniformBufferDefs()
 	local useQuat = (Engine.FeatureSupport and Engine.FeatureSupport.transformsInGL4) and "1" or "0"
-	local defines = LuaShader.CreateShaderDefinesString({ USEQUATERNIONS = useQuat, SHIMMER = 0 })
-	local shimmerDefines = LuaShader.CreateShaderDefinesString({ USEQUATERNIONS = useQuat, SHIMMER = 1 })
+	local defines = LuaShader.CreateShaderDefinesString({ USEQUATERNIONS = useQuat, SHIMMER = 0, ROCKET_QUAD = "3.6" })
+	local shimmerDefines = LuaShader.CreateShaderDefinesString({ USEQUATERNIONS = useQuat, SHIMMER = 1, ROCKET_QUAD = "3.6" })
 	local quatDefs = (useQuat == "1") and LuaShader.GetQuaternionDefs() or ""
 	local function Fill(src, defs)
 		src = src:gsub("//__ENGINEUNIFORMBUFFERDEFS__", function() return engineDefs end)
@@ -329,6 +475,7 @@ function Jets.Init()
 			mask1 = 2,
 			mask2 = 3,
 			mask3 = 4,
+			heightMap = 6,
 		},
 	}, "MCL Jets GL4")
 	if not jetShader:Initialize() then
@@ -360,7 +507,8 @@ function Jets.Init()
 		spEcho("fx_jets_gl4: failed to create the quad VBO, jets disabled")
 		return false
 	end
-	quadVBO:Define(6, { { id = 0, name = "position_xy_uv", size = 4 } })
+	-- then the same two triangles again for the rocket nozzle halo (y 2..3) and ground light (y 4..5)
+	quadVBO:Define(18, { { id = 0, name = "position_xy_uv", size = 4 } })
 	quadVBO:Upload({
 		-1,  0, 1, 1,
 		-1, -1, 1, 0,
@@ -368,6 +516,20 @@ function Jets.Init()
 		 1, -1, 0, 0,
 		 1,  0, 0, 1,
 		-1,  0, 1, 1,
+
+		-1,  2, 0, 0,
+		-1,  3, 0, 1,
+		 1,  3, 1, 1,
+		 1,  3, 1, 1,
+		 1,  2, 1, 0,
+		-1,  2, 0, 0,
+
+		-1,  4, 0, 0,
+		-1,  5, 0, 1,
+		 1,  5, 1, 1,
+		 1,  5, 1, 1,
+		 1,  4, 1, 0,
+		-1,  4, 0, 0,
 	})
 
 	local layout = {
@@ -377,13 +539,15 @@ function Jets.Init()
 		{ id = 4, name = "pieceIndex", type = GL.UNSIGNED_INT, size = 1 },
 		{ id = 5, name = "instData", type = GL.UNSIGNED_INT, size = 4 },
 		{ id = 6, name = "jetParams", size = 4 },
+		{ id = 7, name = "throttle", size = 4 },
+		{ id = 8, name = "rocketTail", size = 4 },
 	}
 	jetTable = IVT.makeInstanceVBOTable(layout, 256, "MCL jets GL4", 5)
 	if not jetTable then
 		spEcho("fx_jets_gl4: failed to create the instance table, jets disabled")
 		return false
 	end
-	jetTable.numVertices = 6
+	jetTable.numVertices = 18
 	jetTable.primitiveType = GL.TRIANGLES
 	jetTable.vertexVBO = quadVBO -- so a resize rebuilds the VAO with the quad attached
 	jetTable.VAO = IVT.makeVAOandAttach(quadVBO, jetTable.instanceVBO)
@@ -442,17 +606,51 @@ function Jets.Add(unitID, pieceNum, opts)
 	instanceData[19] = Opt(opts, "jitterWidthScale")
 	instanceData[20] = Opt(opts, "jitterLengthScale")
 	instanceData[21] = MaskIndexFor(opts.texture3 or opts.texture2)
+	local tail = Opt(opts, "tailColor")
+	instanceData[22] = opts.throttle or 1 -- throttle ramp: from, to, first frame, frames
+	instanceData[23] = instanceData[22]
+	instanceData[24] = start
+	instanceData[25] = 1
+	instanceData[26] = tail[1]
+	instanceData[27] = tail[2]
+	instanceData[28] = tail[3]
+	instanceData[29] = opts.rocket and Opt(opts, "diamonds") or -1
+	if opts.rocket then
+		instanceData[8] = 0 -- the dropships carry their own shimmer effects
+		instanceData[19] = Opt(opts, "nozzleOffset")
+	end
 
 	nextKey = nextKey + 1
 	local key = nextKey
 	IVT.pushElementInstance(jetTable, instanceData, key, true, false, unitID)
 	local shimmer = instanceData[8] > 0
-	jets[key] = { unitID = unitID, endFrame = endFrame, shimmer = shimmer }
+	local data
+	if opts.rocket then
+		data = {}
+		for i = 1, #instanceData do data[i] = instanceData[i] end
+	end
+	jets[key] = { unitID = unitID, endFrame = endFrame, shimmer = shimmer, data = data }
 	if shimmer then shimmerCount = shimmerCount + 1 end
 	local uj = unitJets[unitID]
 	if not uj then uj = {}; unitJets[unitID] = uj end
 	uj[key] = true
 	return key
+end
+
+-- Runs a rocket jet from its present throttle to target (0..1) over a number of frames.
+-- At 0 the engine is out and the jet goes away. Returns false if the jet is gone.
+function Jets.SetThrottle(key, target, frames)
+	local jet = jets[key]
+	if not (jet and jet.data) or not spValidUnitID(jet.unitID) then return false end
+	local d = jet.data
+	local frame = spGetGameFrame()
+	frames = math.max(frames or 1, 1)
+	local s = math.max(0, math.min(1, (frame - d[24]) / d[25]))
+	d[22] = d[22] + (d[23] - d[22]) * s
+	d[23], d[24], d[25] = target, frame, frames
+	jet.endFrame = (target > 0) and INFINITE or (frame + frames)
+	IVT.pushElementInstance(jetTable, d, key, true, false, jet.unitID)
+	return true
 end
 
 function Jets.Remove(key)
@@ -527,9 +725,11 @@ function Jets.Draw()
 	for i = 1, MAX_MASKS do
 		gl.Texture(i, masks[i] or masks[1])
 	end
+	gl.Texture(6, "$heightmap")
 	jetShader:Activate()
 	IVT.drawInstanceVBO(jetTable)
 	jetShader:Deactivate()
+	gl.Texture(6, false)
 	for i = 0, MAX_MASKS do
 		gl.Texture(i, false)
 	end

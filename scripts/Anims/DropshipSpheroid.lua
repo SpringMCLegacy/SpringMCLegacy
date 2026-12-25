@@ -1,127 +1,58 @@
 -- includes need a comment on first line apparantly?
-local fxStages = {
-	[1] = {
-		{1, "dropship_hull_heat", {count = 70, pos = {0,0,0}, repeatEffect = 4}},
-		{1, "dropship_hull_heat", {count = 90, pos = {0,0,0}, repeatEffect = 3, delay = 10}},
-		{1, "dropship_hull_heat", {count = 90, pos = {0,0,0}, repeatEffect = 3, delay = 20}},
-		{vExhausts, "dropship_vertical_exhaust",  {id = "smallExhaustJets", repeatEffect = true, width = 30, length = 150}},
-		{vExhaustLarges, "dropship_vertical_exhaust",  {id = "largeExhaustJet", repeatEffect = true, width = 190, length = 250}},
-	},
-	[2] = {
-		--{1, "engine_sound"},
-	},
-	[3] = {
-		{"remove", "largeExhaustJet"},
-		{"remove", "smallExhaustJets"},
-	},
-	[4] = {
-		{"remove", "smallExhaustJets"},
-		{1, "valve_release", {pos = { 80,100, 80}, emitVector = { 1,0, 1}} },
-		{1, "valve_release", {pos = {-80,100, 80}, emitVector = {-1,0, 1}} },
-		{1, "valve_release", {pos = { 80,100,-80}, emitVector = { 1,0,-1}} },
-		{1, "valve_release", {pos = {-80,100,-80}, emitVector = {-1,0,-1}} },
-		{1, "valve_sound"},
-		{1, "land_sound"},
-		{1, "exhaust_ground_winds", {pos = {0,0,0}, repeatEffect = false}},
-		{1, "exhaust_ground_winds", {pos = {0,0,0}, repeatEffect = false, delay = 80}},
-	},
-	[5] = {
-		{1, "exhaust_ground_winds", {pos = {0,0,0}, repeatEffect = false}},
-		{1, "exhaust_ground_winds", {pos = {0,0,0}, repeatEffect = false, delay = 80}},
-		{exhaustlarge, "plume", {worldpos=true}},
-		{exhaustlarge, "plume", {worldpos=true}},
-		{exhaustlarge, "plume", {worldpos=true}},
-		{exhaustlarge, "plume", {worldpos=true}},
-		{exhaustlarge, "plume", {worldpos=true}},
-	},
-}
-
-function fx()
-	-- Free fall
-	PlaySound("dropship_entry")
-	if stage == 1 then
-		GG.EmitLupsSfxArray(unitID, fxStages[stage])
-	end
-	while stage == 1 do
-		Sleep(32)
-	end
-	-- Rocket Burn
-	if stage == 2 then
-		GG.EmitLupsSfxArray(unitID, fxStages[stage])
-		local time = 114
-		for t = 0, (time/3) do
-			local i = t / (time/3)
-			for _, exhaust in ipairs(vExhausts) do
-				if (i == 1) then
-					GG.EmitLupsSfx(unitID, "dropship_vertical_exhaust", exhaust, {id = "smallExhaustJets", repeatEffect = true, delay = t*3, width = 110, length = 350})
-				elseif (i > 0.33) then
-					GG.EmitLupsSfx(unitID, "dropship_vertical_exhaust", exhaust, {id = "smallExhaustJets", life = 2, delay = t*3, width = i * 110, length = i * 350})
-					GG.EmitLupsSfx(unitID, "dropship_vertical_exhaust", exhaust, {id = "smallExhaustJets", life = 1, delay = t*3+2, width = i * 100, length = i * 300})
-				else
-					GG.EmitLupsSfx(unitID, "dropship_vertical_exhaust", exhaust, {id = "smallExhaustJets", life = 1, delay = t*3,   width = i * 110, length = i * 350})
-					GG.EmitLupsSfx(unitID, "dropship_vertical_exhaust", exhaust, {id = "smallExhaustJets", life = 2, delay = t*3+1, width = i * 80, length = i * 190})
-				end
-			end
-		end
-	end
-	while stage == 2 do
-		if up then
-			EmitSfx(vExhaustLarges[1], CEG + 1)
-			EmitSfx(vExhaustLarges[1], CEG + 3)
-			GG.EmitSfxName(unitID, vExhaustLarges[1], "dropship_main_engine_stage2")
-			GG.EmitSfxName(unitID, vExhaustLarges[1], "heavy_jet_trail")
-		end
-		Sleep(32)
-	end
-	-- Final descent
-	if stage == 3 then
-		GG.EmitLupsSfxArray(unitID, fxStages[stage])
-		for _, exhaust in ipairs(vExhausts) do
-			GG.BlendJet(99, unitID, exhaust, "smallExhaustJets")
-		end
-	end
-	while stage == 3 do
-		Sleep(32)
-	end
-	if stage == 4 then
-		GG.EmitLupsSfxArray(unitID, fxStages[stage])
-
-		local REST = 10
-		local RETURN = 6
-		local hull = piece("hull")
-		Move(hull, y_axis, -REST, 2 * REST)
-		for i = 1, info.numGears do
-			Move(gears[i].joint, y_axis, REST, 2 * REST)
-		end
-		WaitForMove(gears[info.numGears].joint, y_axis)
-		Move(hull, y_axis, -RETURN, RETURN)
-		for i = 1, info.numGears do
-			Move(gears[i].joint, y_axis, RETURN, RETURN)
-		end
-		WaitForMove(gears[info.numGears].joint, y_axis)
-		StartThread(UnloadCargo)
-	end
-	if stage == 5 then -- blast off
-		PlaySound("dropship_liftoff")
-		GG.EmitLupsSfxArray(unitID, fxStages[stage])
-		for _, exhaust in ipairs(vExhausts) do
-			GG.BlendJet(33, unitID, exhaust, "smallExhaustJets", 20, 30)
-		end
-
-		GG.RemoveGrassCircle(TX, TZ, 230)
-		GG.SpawnDecal("decal_drop", TX, TZ)
-		up = true
-	end
-	while stage == 5 do
-		for _, exhaust in ipairs(vExhaustLarges) do
-			EmitSfx(exhaust, CEG + 2)
-			EmitSfx(exhaust, CEG + 3)
-			GG.EmitSfxName(unitID, exhaust, "dropship_main_engine_stage2")
-			GG.EmitSfxName(unitID, exhaust, "heavy_jet_trail")
-		end
-		Sleep(32)
-	end
+-- ENGINES is set by Union.lua and Overlord.lua, they fly on MoveCtrl gravity so the throttles are fixed per stage
+local function GroundWinds()
+	GG.EmitLupsSfx(unitID, "exhaust_ground_winds", 1, {pos = {0,0,0}, repeatEffect = false})
+	GG.EmitLupsSfx(unitID, "exhaust_ground_winds", 1, {pos = {0,0,0}, repeatEffect = false, delay = 80})
 end
+
+local function FreeFall()
+	PlaySound("dropship_entry")
+	GG.EmitLupsSfx(unitID, "dropship_hull_heat", 1, {count = 70, pos = {0,0,0}, repeatEffect = 4})
+	GG.EmitLupsSfx(unitID, "dropship_hull_heat", 1, {count = 90, pos = {0,0,0}, repeatEffect = 3, delay = 10})
+	GG.EmitLupsSfx(unitID, "dropship_hull_heat", 1, {count = 90, pos = {0,0,0}, repeatEffect = 3, delay = 20})
+end
+
+local function Landed()
+	for _, x in ipairs{1, -1} do
+		for _, z in ipairs{1, -1} do
+			GG.EmitLupsSfx(unitID, "valve_release", 1, {pos = {x * 80, 100, z * 80}, emitVector = {x, 0, z}})
+		end
+	end
+	GG.EmitLupsSfx(unitID, "valve_sound", 1)
+	GG.EmitLupsSfx(unitID, "land_sound", 1)
+	GroundWinds()
+
+	local REST = 10
+	local RETURN = 6
+	local hull = piece("hull")
+	Move(hull, y_axis, -REST, 2 * REST)
+	for i = 1, info.numGears do
+		Move(gears[i].joint, y_axis, REST, 2 * REST)
+	end
+	WaitForMove(gears[info.numGears].joint, y_axis)
+	Move(hull, y_axis, -RETURN, RETURN)
+	for i = 1, info.numGears do
+		Move(gears[i].joint, y_axis, RETURN, RETURN)
+	end
+	WaitForMove(gears[info.numGears].joint, y_axis)
+	StartThread(UnloadCargo)
+end
+
+local function BlastOff()
+	PlaySound("dropship_entry")
+	PlaySound("dropship_liftoff")
+	GroundWinds()
+	GG.RemoveGrassCircle(TX, TZ, 230)
+	GG.SpawnDecal("decal_drop", TX, TZ)
+end
+
+ENGINE_STAGES = {
+	[1] = {fx = FreeFall}, -- engines out
+	[2] = {main = 1, lift = 0.8}, -- suicide burn, and the climb to orbit
+	[3] = {main = 0.3, lift = 0.55}, -- letting down
+	[4] = {fx = Landed}, -- engines out
+	[5] = {main = 1, lift = 1, fx = BlastOff},
+}
 
 function WeaponCanFire(weaponID)
 	-- same for both now there is no sniper cannon
@@ -166,12 +97,12 @@ end
 function TakeOff(bugout)
 	GG.PlaySoundForTeam(teamID, "bb_dropship_departing", 1)
 	stage = 5 --3
-	StartThread(fx)
+	if landed then Sleep(700) end -- hold down whilst the engines light
 	Spring.MoveCtrl.Enable(unitID)
 	Spring.MoveCtrl.SetGravity(unitID, -1 * GRAVITY)
 	Sleep(2500)
 	stage = 2
-	StartThread(fx) -- need to restart here as we're going back up a step
+	PlaySound("dropship_entry")
 	StartThread(LandingGearUp)
 	local DZID = GG.teamDropZones[teamID]
 	env = Spring.UnitScript.GetScriptEnv(DZID)
@@ -208,7 +139,6 @@ function Drop()
 	local SPEED = 0
 	
 	stage = 1
-	StartThread(fx)
 	
 	-- Wait whilst we fall
 	local _, y, _ = Spring.GetUnitPosition(unitID)

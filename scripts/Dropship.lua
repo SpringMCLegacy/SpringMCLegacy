@@ -75,7 +75,6 @@ UZ = -math.sin(ANGLE) * RADIAL_DIST
 -- Variables
 stage = 0
 noFiring = false
-up = false
 touchDown = false
 beaconID = nil
 callerID = nil
@@ -99,6 +98,107 @@ function LoadCargo(cargoID, callerUnitID, callerBeaconID)
 		if env.EnCrate then
 			Spring.UnitScript.CallAsUnit(cargoID, env.EnCrate)
 		end
+	end
+end
+
+-- ENGINES
+-- Each ship's file fills in ENGINES and ENGINE_STAGES, fx() below runs them.
+-- ENGINES[group] = list of {pieces = , effect = , width = nozzle radius, length = flame at full throttle, ...}
+-- Groups: main (push forwards), lift (push up), tilt (on nacelles that swing between the two, see TiltEngines).
+-- ENGINE_STAGES[stage] = {main = , lift = , tilt = , heat = , haze = , winds = , fx = }
+--   main, lift, tilt: throttle 0 to 1, or {min, max} to follow the thrust the flight path needs
+--   heat: hull heat, haze: "strong" or "weak" shimmer behind HAZE_PIECES, winds: shimmer blown along the ground
+--   fx: anything else to do when the stage starts
+ENGINES = {}
+ENGINE_STAGES = {}
+HAZE_PIECES = {}
+local ENGINE_STEP = 4 -- frames between throttle changes
+local SPOOL_UP, SPOOL_DOWN, SPOOL_CUT = 0.13, 0.13, 0.34 -- most the throttle can change per step
+local throttles = {} -- group -> throttle now
+local engineTilt, engineTiltGoal = 0, 0
+enginesCut = false
+
+function Haze(strength)
+	for _, exhaust in ipairs(HAZE_PIECES) do
+		for delay = 0, 40, 20 do
+			GG.EmitLupsSfx(unitID, "dropship_horizontal_jitter_" .. strength, exhaust, {id = "exhaustHaze", delay = delay})
+		end
+	end
+end
+
+-- shut everything down, on the ground
+function CutEngines()
+	enginesCut = true
+	GG.RemoveLupsSfx(unitID, "exhaustHaze")
+end
+
+function StartEngines()
+	enginesCut = false
+	Haze("weak")
+end
+
+-- the nacelles are swinging to vertical (1) or to horizontal (0)
+function TiltEngines(vertical)
+	engineTiltGoal = vertical
+end
+
+-- throttle needed for what the ship is doing right now, DropshipAeroDyne.lua replaces this
+-- the others fly on MoveCtrl gravity and use fixed throttles
+function ThrustNeeded()
+	return 0, 0
+end
+
+local function RunEngines()
+	local limits = ENGINE_STAGES[stage] or {}
+	local needed = {}
+	needed.main, needed.lift = ThrustNeeded()
+	engineTilt = engineTilt + math.max(-0.09, math.min(0.09, engineTiltGoal - engineTilt)) -- as long as the nacelles take
+	needed.tilt = needed.main + (needed.lift - needed.main) * engineTilt
+	local off = enginesCut or crashing
+	for group, nozzles in pairs(ENGINES) do
+		local now = throttles[group] or 0
+		local limit = limits[group] or 0
+		local goal = type(limit) == "table" and math.max(limit[1], math.min(limit[2], needed[group])) or limit
+		if off or not limits[group] then goal = 0 end
+		local change = math.max((off or goal == 0) and -SPOOL_CUT or -SPOOL_DOWN, math.min(SPOOL_UP, goal - now))
+		-- leave tiny corrections alone, unless they are the last step to full or to out
+		if math.abs(change) > 0.02 or (change ~= 0 and (goal == 0 or goal == 1)) then
+			now = now + change
+			throttles[group] = now
+			for _, nozzle in ipairs(nozzles) do
+				for _, exhaust in ipairs(nozzle.pieces) do
+					GG.SetJetThrottle(unitID, nozzle.effect, exhaust, now, ENGINE_STEP, nozzle)
+				end
+			end
+		end
+	end
+end
+
+function fx()
+	Signal(fx)
+	SetSignalMask(fx)
+	local lastStage
+	local step = 0
+	while true do
+		if stage ~= lastStage then
+			lastStage = stage
+			local new = ENGINE_STAGES[stage] or {}
+			if new.heat then
+				GG.EmitLupsSfx(unitID, "dropship_hull_heat", new.heat, {repeatEffect = 3})
+				GG.EmitLupsSfx(unitID, "dropship_hull_heat", new.heat, {repeatEffect = 3, delay = 10})
+				GG.EmitLupsSfx(unitID, "dropship_hull_heat", new.heat, {repeatEffect = 2, delay = 20})
+			end
+			if new.haze then Haze(new.haze) end
+			if new.winds then
+				GG.EmitLupsSfx(unitID, "exhaust_ground_winds", new.winds, {repeatEffect = 4, delay = 125})
+				GG.EmitLupsSfx(unitID, "exhaust_ground_winds", new.winds, {repeatEffect = 4, delay = 125 + 80})
+			end
+			if new.fx then StartThread(new.fx) end
+			step = 0
+		end
+		if step == 0 then RunEngines() end
+		step = (step + 1) % ENGINE_STEP
+		Sleep(33) -- one sim frame
 	end
 end
 

@@ -18,24 +18,6 @@ local bufferSize = 0
 
 -- SYNCED
 
-local function BlendJet(time, unitID, piecenum, ID, minWidth, minLength)
-	minWidth = minWidth or 20
-	minLength = minLength or 60
-	for t = 0, (time/3) do
-		local i = 1 - t / (time/3)
-		if (i == 0) then
-			GG.EmitLupsSfx(unitID, "dropship_vertical_exhaust", piecenum, {id = ID, repeatEffect = true, delay = t*3, width = minWidth, length = minLength})
-		elseif (i > 0.33) then
-			GG.EmitLupsSfx(unitID, "dropship_vertical_exhaust", piecenum, {id = ID, life = 3, delay = t*3, width = minWidth + i * 60, length = minLength + i * 190})
-		else
-			GG.EmitLupsSfx(unitID, "dropship_vertical_exhaust", piecenum, {id = ID, life = 1, delay = t*3,   width = minWidth + i * 60, length = minLength + i * 190})
-			GG.EmitLupsSfx(unitID, "dropship_vertical_exhaust", piecenum, {id = ID, life = 2, delay = t*3+1, width = minWidth + i * 40, length = minLength + i * 90})
-		end
-	end
-end
-GG.BlendJet = BlendJet
-
-	
 local function ECMBubble(unitID, piecenum, radius)
 	--Spring.Echo("Add ECM bubble radius", radius, "to unit", unitID)
 	GG.EmitLupsSfx(unitID, "ecmbubble", piecenum, {size = radius or 500})
@@ -140,6 +122,127 @@ local function RemoveLupsSfx(unitID, fxNameID)
 end
 GG.RemoveLupsSfx = RemoveLupsSfx
 
+--------------------------------------------------------------------------------
+-- Rocket engines (effects with rocket = true). GG.SetJetThrottle lights an engine, runs it
+-- up or down over a number of frames, or puts it out at 0. The flame is one GL4 jet that
+-- lives from ignition to shutdown. Its smoke is laid here every frame, evenly along the
+-- path the end of the flame took since the last frame, so the trail has no gaps at any
+-- speed; where the flame reaches the ground it kicks up dust (steam over water) instead.
+--------------------------------------------------------------------------------
+
+local engines = {} -- list of {unitID, pieceNum, effect, radius, length, from, to, start, frames, ...}
+local spGetUnitPieceMatrix = Spring.GetUnitPieceMatrix
+local spGetGroundHeight    = Spring.GetGroundHeight
+local TRAIL_THROTTLE = 0.45 -- no smoke trail below this
+local MAX_PUFFS = 5         -- per engine and frame
+
+local function EngineThrottle(e, frame)
+	return e.from + (e.to - e.from) * math.max(0, math.min(1, (frame - e.start) / e.frames))
+end
+
+local function SetJetThrottle(unitID, effectName, pieceNum, throttle, frames, options)
+	local o = syncedEffects[effectName].options
+	options = options or {}
+	frames = math.max(frames or 1, 1)
+	local frame = Spring.GetGameFrame()
+	local engine
+	for i = 1, #engines do
+		local e = engines[i]
+		if e.unitID == unitID and e.pieceNum == pieceNum then engine = e break end
+	end
+	if not engine then
+		if throttle <= 0 then return end -- already out
+		engine = {unitID = unitID, pieceNum = pieceNum, from = 0, to = 0, start = frame, frames = 1, puffs = 0, dust = 0}
+		engines[#engines + 1] = engine
+	end
+	engine.radius = options.width or o.width
+	engine.length = (options.length or o.length)
+	engine.offset = options.nozzleOffset or o.nozzleOffset or 0
+	engine.trail = options.trail ~= false and (options.trail or o.trail)
+	engine.trailSize = options.trailSize or 1
+	engine.trailGap = 0.45 -- between puffs, in puff sizes
+	engine.trailThrottle = TRAIL_THROTTLE
+	engine.blown = true
+	engine.wash = options.wash or o.wash or 0
+	engine.washSize = 1
+	engine.from = EngineThrottle(engine, frame)
+	engine.to, engine.start, engine.frames = throttle, frame, frames
+	bufferSize = bufferSize + 1
+	unsyncedBuffer[bufferSize] = {"fx_throttle", unitID, effectName, pieceNum, throttle, frames, options}
+end
+GG.SetJetThrottle = SetJetThrottle
+
+-- What an exhaust leaves behind: dust where the flame hits the ground, or a trail along the
+-- path since the last frame. x, y, z is the nozzle and dx, dy, dz where the flame points.
+local function LayExhaust(e, throttle, x, y, z, dx, dy, dz)
+	-- The smoke starts at the nozzle: laid at the end of the flame it leaves a gap behind the
+	-- engine and swings wide in a turn. The trail CEGs start thin, so the flame shows through.
+	local reach = e.offset + e.radius * 1.5
+	local ex, ey, ez = x + dx * reach, y + dy * reach, z + dz * reach
+	local ground = math.max(spGetGroundHeight(ex, ez), 0)
+	local size = e.radius * (0.6 + 0.4 * throttle)
+	if e.wash > 0 and dy < -0.25 and throttle > 0.1 then
+		-- how hard the flame blows on the ground, from 1.6 flame lengths up
+		local blow = throttle * (1 - (y - ground) / -dy / (e.length * 1.6))
+		if blow > 0 then
+			e.dust = e.dust + math.min(blow, 0.5) * e.wash
+			if e.dust >= 1 then
+				e.dust = e.dust - 1
+				local down = (y - ground) / -dy
+				spSpawnCEG("dropship_main_engine_stage3", x + dx * down, ground + 2, z + dz * down, 0, 1, 0, 0, size * e.washSize)
+			end
+		end
+	end
+	-- Dropship smoke is blown down the flame (missiles leave theirs hanging), so it needs the
+	-- flame clear of the ground; until then the dust above stands in for it.
+	local clear = e.blown and e.length * (0.2 + 0.6 * throttle) * dy or 0
+	if e.trail and throttle > e.trailThrottle and ey + clear > ground + size then
+		local lx, ly, lz = e.lastX or ex, e.lastY or ey, e.lastZ or ez
+		local sx, sy, sz = ex - lx, ey - ly, ez - lz
+		local dist = math.sqrt(sx * sx + sy * sy + sz * sz)
+		local puff = size * e.trailSize
+		local jitter = 0
+		if e.blown then
+			puff = math.max(puff, dist / (MAX_PUFFS * e.trailGap)) -- a fast ship stretches its smoke, not the gaps
+			jitter = puff * 0.35 -- evenly laid puffs read as a string of beads
+		end
+		local new = math.min(math.max(dist / (puff * e.trailGap), 0.4), MAX_PUFFS)
+		local first = 1 - e.puffs -- share of a puff still to go before the next one
+		e.puffs = e.puffs + new
+		while e.puffs >= 1 do
+			e.puffs = e.puffs - 1
+			local s = math.min(first / new, 1)
+			first = first + 1
+			local jx, jy, jz = 0, 0, 0
+			if jitter > 0 then
+				jx, jy, jz = (math.random() * 2 - 1) * jitter, (math.random() * 2 - 1) * jitter, (math.random() * 2 - 1) * jitter
+			end
+			spSpawnCEG(e.trail, lx + sx * s + jx, ly + sy * s + jy, lz + sz * s + jz, dx, dy, dz, 0, puff)
+		end
+		e.lastX, e.lastY, e.lastZ = ex, ey, ez
+	else
+		e.lastX, e.lastY, e.lastZ, e.puffs = nil, nil, nil, 0
+	end
+end
+
+local function RunEngines(frame)
+	local i = 1
+	while i <= #engines do
+		local e = engines[i]
+		local throttle = EngineThrottle(e, frame)
+		local x, y, z = spGetUnitPiecePosDir(e.unitID, e.pieceNum)
+		if not x or (e.to <= 0 and throttle <= 0) then
+			engines[i] = engines[#engines]
+			engines[#engines] = nil
+		else
+			i = i + 1
+			-- the flame runs along the piece's z axis (not every exhaust piece's emit direction does)
+			local m = {spGetUnitPieceMatrix(e.unitID, e.pieceNum)}
+			LayExhaust(e, throttle, x, y, z, ToWorld(e.unitID, {-m[9], m[10], m[11]})) -- model x is minus the unit's right
+		end
+	end
+end
+
 
 local function EmitLupsSfxArray(unitID, effects)
 	for i=1,#effects do
@@ -163,6 +266,7 @@ GG.EmitLupsSfxArray = EmitLupsSfxArray
 
 function gadget:GameFrame(n)
 	if cegJobs[1] then RunCEGJobs(n) end
+	if engines[1] then RunEngines(n) end
 	_G.unsyncedBuffer = unsyncedBuffer
 	SendToUnsynced("fx_updatefx")
 	_G.unsyncedBuffer = nil
@@ -175,13 +279,14 @@ else
 -- UNSYNCED
 
 -- Everything that used to be LUPS draws through the GL4 renderers in LuaRules/Includes/:
---   fx_jets_gl4.lua       AirJet (dropship thrusters, aero exhausts) + their heat shimmer
+--   fx_jets_gl4.lua       AirJet (aero exhausts) + their heat shimmer, dropship rocket engines
 --   fx_distortion_gl4.lua JitterParticles2 (heat haze, ground wash, vents, overheat), explosion
 --                         shockwaves (fx_shockwaves.lua), flamer heat (fx_projectiles.lua); GG.FXDistortion
 --   fx_ribbons_gl4.lua    Ribbon (contrails, fin trails, missile / PPC / AMS trails); GG.FXRibbons
 --   fx_shields_gl4.lua    ShieldSphere + its ShieldJitter warp (ECM bubbles)
 -- SimpleParticles2 are CEGs (synced part above), Sound plays here. The script API keeps its
--- old names (GG.EmitLupsSfx, GG.RemoveLupsSfx, GG.EmitLupsSfxArray, GG.BlendJet).
+-- old names (GG.EmitLupsSfx, GG.RemoveLupsSfx, GG.EmitLupsSfxArray). GG.SetJetThrottle runs
+-- rocket engines.
 
 local effects = include("LuaRules/Configs/fx_emit_fxs.lua")
 local unitFXDefs = include("LuaRules/Configs/fx_unit_fxs.lua")
@@ -196,6 +301,7 @@ local shieldsReady = false
 
 local namedJets = {} -- unitID -> fx id -> GL4 jet keys
 local namedDist = {} -- unitID -> fx id -> GL4 distortion handles
+local engineJets = {} -- unitID -> pieceNum -> GL4 jet key of a rocket engine
 
 -- unitDefID -> list of {fx = , piece = } from fx_unit_fxs.lua
 local unitDefFXs = {}
@@ -344,6 +450,18 @@ local function RemoveLupsSfx(unitID, fxNameID)
 	end
 end
 
+local function SetJetThrottle(unitID, effectName, pieceNum, throttle, frames, options)
+	if not jetsReady then return end
+	local pieces = engineJets[unitID]
+	if not pieces then pieces = {}; engineJets[unitID] = pieces end
+	if not (pieces[pieceNum] and Jets.SetThrottle(pieces[pieceNum], throttle, frames)) and throttle > 0 then
+		local opts = {throttle = 0}
+		if options then scopytable(options, opts) end
+		pieces[pieceNum] = EmitLupsSfx(unitID, effectName, pieceNum, opts)
+		if pieces[pieceNum] then Jets.SetThrottle(pieces[pieceNum], throttle, frames) end
+	end
+end
+
 --------------------------------------------------------------------------------
 -- Effects a unit carries for its whole life (fx_unit_fxs.lua): aero exhausts,
 -- wingtip contrails, dropship fin trails. With GL4 jets, "onActive" jets are switched
@@ -436,6 +554,7 @@ function gadget:UnitDestroyed(unitID)
 	if distReady then Distortion.RemoveUnit(unitID) end
 	namedJets[unitID] = nil
 	namedDist[unitID] = nil
+	engineJets[unitID] = nil
 end
 
 --------------------------------------------------------------------------------
@@ -447,6 +566,8 @@ local function UpdateLupsSfx()
 			EmitLupsSfx(select(2, sunpack(callInfo)))
 		elseif callInfo[1] == "fx_removesfx" then
 			RemoveLupsSfx(select(2, sunpack(callInfo)))
+		elseif callInfo[1] == "fx_throttle" then
+			SetJetThrottle(select(2, sunpack(callInfo)))
 		end
 	end
 	-- runs every game frame (synced sends the buffer each frame, even when empty)
