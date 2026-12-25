@@ -3,7 +3,7 @@
 function gadget:GetInfo()
 	return {
 		name = "Projectile FX",
-		desc = "Attaches GL4 FX (trails, heat haze) to projectiles with customparams.projectilelups",
+		desc = "Attaches GL4 FX (trails, heat haze) to projectiles with customparams.projectilelups; light from weapons fire",
 		author = "KingRaptor (L.J. Lim)",
 		date = "2013-06-28",
 		license = "GNU GPL, v2 or later",
@@ -36,6 +36,20 @@ for id, wd in pairs(WeaponDefs) do
 	end
 end
 
+-- Light from weapons (values in the config, drawn by fx_explosions_gl4.lua)
+local lights = include("LuaRules/Configs/fx_light_fxs.lua")
+local flashes = {}  -- weaponDefID -> flash at the muzzle
+local falling = {}  -- weaponDefID -> glow of a round from orbit
+for id, wd in pairs(WeaponDefs) do
+	local cp = wd.customParams or {}
+	falling[id] = lights.falling[wd.name]
+	-- bomblets and shotgun pellets replace the round that was fired: that one flashed already
+	local split = wd.name:find("_cluster") or wd.name:find("_guided") or cp.weaponclass == "lbx_cluster"
+	if cp.cegflare and not split and not falling[id] and wd.name ~= "nl45" then
+		flashes[id] = lights.flashes[cp.cegflare:lower()]
+	end
+end
+
 --------------------------------------------------------------------------------
 --------------------------------------------------------------------------------
 if (gadgetHandler:IsSyncedCode()) then
@@ -44,8 +58,29 @@ if (gadgetHandler:IsSyncedCode()) then
 -- SYNCED
 --------------------------------------------------------------------------------
 local projectiles = {}
+local orbital = {}   -- proID -> weaponDefID of a round falling from orbit
+local lastShot = {}  -- owner and weapon -> frame of its last shot
+local lastFlash = {} -- owner and weapon -> frame of its last flash
+
+local function MuzzleFlash(proID, ownerID, weaponID)
+	local flash = flashes[weaponID]
+	if not flash then return end
+	local frame = Spring.GetGameFrame()
+	local key = (ownerID or 0) * 4096 + weaponID
+	-- a beam is a new projectile every frame: it flashes only when it starts
+	local since = WeaponDefs[weaponID].type == "BeamLaser" and lastShot or lastFlash
+	local last = since[key]
+	lastShot[key] = frame
+	if last and frame - last >= 0 and frame - last < flash.gap then return end
+	lastFlash[key] = frame
+	local x, y, z = Spring.GetProjectilePosition(proID)
+	if x then SendToUnsynced("fxProjectiles_Flash", weaponID, x, y, z) end
+end
 
 function gadget:ProjectileCreated(proID, proOwnerID, weaponID)
+	if not weaponID then return end -- a piece of a wreck
+	MuzzleFlash(proID, proOwnerID, weaponID)
+	if falling[weaponID] then orbital[proID] = weaponID end
 	--Spring.Echo("PC", proID, proOwnerID, weaponID)
 	if weaponsWithFX[weaponID] then
 		projectiles[proID] = true
@@ -57,7 +92,27 @@ function gadget:ProjectileCreated(proID, proOwnerID, weaponID)
 	end
 end	
 
+-- Rounds from orbit are far above anyone's sight for most of their fall, so their place is sent.
+function gadget:GameFrame(frame)
+	for proID, weaponID in pairs(orbital) do
+		local x, y, z = Spring.GetProjectilePosition(proID)
+		if x then
+			local vx, vy, vz = Spring.GetProjectileVelocity(proID)
+			-- it moves on after this, but the engine draws it on its way from here to there
+			SendToUnsynced("fxProjectiles_Falling", proID, weaponID, x, y, z, vx, vy, vz)
+		else
+			orbital[proID] = nil
+		end
+	end
+	if frame % 900 == 0 then
+		for key, last in pairs(lastShot) do
+			if frame - last > 60 then lastShot[key], lastFlash[key] = nil, nil end
+		end
+	end
+end
+
 function gadget:ProjectileDestroyed(proID)
+	orbital[proID] = nil
 	if projectiles[proID] then
 		SendToUnsynced("fxProjectiles_RemoveProjectile", proID)
 		projectiles[proID] = nil
@@ -67,6 +122,9 @@ end
 function gadget:Initialize()
 	for weaponID in pairs(weaponsWithFX) do -- all cached defs with projectilelups
 		Script.SetWatchWeapon(weaponID, true)
+	end
+	for weaponID in pairs(WeaponDefs) do
+		if flashes[weaponID] or falling[weaponID] then Script.SetWatchProjectile(weaponID, true) end
 	end
 end
 
@@ -126,8 +184,113 @@ end
 
 
 
+--------------------------------------------------------------------------------
+-- Light from weapons
+--------------------------------------------------------------------------------
+
+-- the weapon's colour with the white taken out of it, as a light has it
+local function LightColor(wd)
+  local v = wd.visuals or {}
+  local r, g, b = v.colorR or 1, v.colorG or 1, v.colorB or 1
+  local grey = math.min(r, g, b) * 0.6
+  r, g, b = r - grey, g - grey, b - grey
+  local top = math.max(r, g, b, 0.01)
+  return r / top, g / top, b / top
+end
+
+local flying = {} -- weaponDefID -> {kind =, r =, g =, b =, radius =, height =, shared =} of what glows in flight
+for id, wd in pairs(WeaponDefs) do
+  local cp = wd.customParams or {}
+  local fx, kind
+  if wd.type == "BeamLaser" and wd.name ~= "nl45" and wd.name ~= "sight" and wd.name ~= "tag" then -- the orbital laser has its own light
+    local v = wd.visuals or {}
+    local thick = math.max(0.75, math.min(3, v.thickness or 1))
+    kind, fx = "beam", { light = lights.beam.light * (0.5 + 0.5 * thick), radius = lights.beam.radius * (0.6 + 0.5 * thick) }
+  elseif wd.type == "MissileLauncher" or wd.type == "StarburstLauncher" then
+    kind, fx = "missile", wd.type == "StarburstLauncher" and lights.cruisemissile
+      or cp.weaponclass == "arrowiv" and not wd.name:find("_cluster") and lights.arrowiv or lights.missile
+  elseif not falling[id] then
+    kind, fx = "shot", lights.shots[cp.weaponclass or ""]
+  end
+  if fx then
+    local r, g, b
+    if fx.color then r, g, b = fx.color[1], fx.color[2], fx.color[3] else r, g, b = LightColor(wd) end
+    local light = fx.light
+    if fx.flash then light = light * ((lights.flashes[(cp.cegflare or ""):lower()] or {}).light or 1) end
+    flying[id] = { kind = kind, r = r * light, g = g * light, b = b * light, radius = fx.radius,
+      height = fx.height, shared = kind == "missile" or fx.shared }
+  end
+end
+
+local function Flash(_, weaponID, x, y, z)
+  local fx = flashes[weaponID]
+  if not (GG.FXExplosions and fx) then return end
+  local _, fullView = Spring.GetSpectatingState()
+  local allyTeam = Spring.GetLocalAllyTeamID()
+  if not (fullView or Spring.IsPosInLos(x, y, z, allyTeam) or Spring.IsPosInAirLos(x, y, z, allyTeam)) then return end
+  local r, g, b
+  if fx.color then r, g, b = fx.color[1], fx.color[2], fx.color[3] else r, g, b = LightColor(WeaponDefs[weaponID]) end
+  GG.FXExplosions.Flash(x, y, z, r * fx.light, g * fx.light, b * fx.light, fx.radius, fx.life)
+end
+
+local function Falling(_, proID, weaponID, x, y, z, vx, vy, vz)
+  if GG.FXExplosions then GG.FXExplosions.Falling(proID, falling[weaponID], x, y, z, vx, vy, vz) end
+end
+
+-- Once per game frame, after everything has moved: collects the lights of what is in view.
+local lastFrame = -1
+function gadget:DrawGenesis()
+  local frame = Spring.GetGameFrame()
+  if frame == lastFrame or not GG.FXExplosions then return end
+  lastFrame = frame
+  local Row = GG.FXExplosions.LightRow
+  local rows, low, salvo, beams = {}, {}, {}, {}
+  for _, proID in ipairs(Spring.GetVisibleProjectiles(-1, true, true, false) or {}) do
+    local defID = Spring.GetProjectileDefID(proID)
+    local fx = defID and flying[defID]
+    local x, y, z
+    if fx then x, y, z = Spring.GetProjectilePosition(proID) end
+    if x then
+      local vx, vy, vz = Spring.GetProjectileVelocity(proID)
+      if fx.kind ~= "beam" then
+        -- the engine draws a projectile on its way from its last place to this one, so start there
+        x, y, z = x - vx, y - vy, z - vz
+      end
+      if fx.kind == "beam" then
+        -- the velocity of a beam reaches to its other end. One beam can be two projectiles for a
+        -- moment, the last frame's and this one's: light it once
+        local key = defID .. ":" .. math.floor(x / 12) .. ":" .. math.floor(y / 12) .. ":" .. math.floor(z / 12)
+        if not beams[key] then
+          beams[key] = true
+          rows[#rows + 1] = Row(x, y, z, fx.r, fx.g, fx.b, fx.radius, 0, vx, vy, vz)
+        end
+      elseif fx.height then -- missiles and shells: only low over the ground
+        local up = y - math.max(Spring.GetGroundHeight(x, z), 0)
+        if up < fx.height then
+          local group = fx.shared and (Spring.GetProjectileOwnerID(proID) or 0) .. ":" .. defID
+          if group then salvo[group] = (salvo[group] or 0) + 1 end
+          low[#low + 1] = { fx, group, 1 - math.max(up, 0) / fx.height, x, y, z, vx, vy, vz }
+        end
+      else
+        rows[#rows + 1] = Row(x, y, z, fx.r, fx.g, fx.b, fx.radius, 0, vx, vy, vz, true)
+      end
+    end
+  end
+  for i = 1, #low do
+    local m = low[i]
+    local fx = m[1]
+    local k = math.min(1, m[3] * 2) / (m[2] and salvo[m[2]] or 1) ^ 0.6 -- fades in as it comes down
+    -- the light sits at the exhaust, a little behind it
+    rows[#rows + 1] = Row(m[4] - m[7] * 0.3, m[5] - m[8] * 0.3, m[6] - m[9] * 0.3, fx.r * k, fx.g * k, fx.b * k, fx.radius, 0, m[7], m[8], m[9], true)
+  end
+  if GG.FXJets then GG.FXJets.CollectLights(rows, Row) end -- engines and jump jets
+  GG.FXExplosions.SetLights(rows, {})
+end
+
 function gadget:Initialize()
   gadgetHandler:AddSyncAction("fxProjectiles_AddProjectile", AddProjectile)
+  gadgetHandler:AddSyncAction("fxProjectiles_Flash", Flash)
+  gadgetHandler:AddSyncAction("fxProjectiles_Falling", Falling)
   gadgetHandler:AddSyncAction("fxProjectiles_RemoveProjectile", RemoveProjectile)
 end
 
@@ -135,6 +298,8 @@ end
 function gadget:Shutdown()
   gadgetHandler:RemoveSyncAction("fxProjectiles_AddProjectile")
   gadgetHandler:RemoveSyncAction("fxProjectiles_RemoveProjectile")
+  gadgetHandler:RemoveSyncAction("fxProjectiles_Flash")
+  gadgetHandler:RemoveSyncAction("fxProjectiles_Falling")
 end
 --------------------------------------------------------------------------------
 --------------------------------------------------------------------------------

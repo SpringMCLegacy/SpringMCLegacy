@@ -342,6 +342,7 @@ else
 local effects = include("LuaRules/Configs/fx_emit_fxs.lua")
 local projectileEffects = include("LuaRules/Configs/fx_projectile_fxs.lua")
 local unitFXDefs = include("LuaRules/Configs/fx_unit_fxs.lua")
+local exhaustLights = include("LuaRules/Configs/fx_light_fxs.lua").exhausts -- by effect name
 local Jets = VFS.Include("LuaRules/Includes/fx_jets_gl4.lua")
 local jetsReady = false
 local Distortion = VFS.Include("LuaRules/Includes/fx_distortion_gl4.lua")
@@ -439,8 +440,9 @@ local function EmitLupsSfx(unitID, effectName, pieceNum, options)
 		scopytable(options, opts)
 	end
 
-	if jetsReady and effect.class == "AirJet" and not opts.worldpos then
-		local key = Jets.Add(unitID, pieceNum, opts)
+	if jetsReady and (effect.class == "AirJet" or effect.class == "JetLight") and not opts.worldpos then
+		opts.light = exhaustLights[effectName]
+		local key = (effect.class == "JetLight" and Jets.AddLight or Jets.Add)(unitID, pieceNum, opts)
 		if key and opts.id then
 			Remember(namedJets, unitID, opts.id, key)
 		end
@@ -713,6 +715,7 @@ function gadget:Initialize()
 	shieldsReady = Start(Shields, "GL4 ECM bubbles")
 	explosionsReady = Start(Explosions, "GL4 explosions", include("LuaRules/Configs/fx_explosion_fxs.lua"))
 	GG.FXExplosions = explosionsReady and Explosions or nil
+	GG.FXJets = jetsReady and Jets or nil -- fx_projectiles.lua gathers their light with that of the weapons
 	GG.FXDistortion = distReady and Distortion or nil
 	GG.FXRibbons = ribbonsReady and Ribbons or nil
 	-- units that already exist (LuaRules reload)
@@ -734,6 +737,7 @@ function gadget:Shutdown()
 	if shieldsReady then Shields.Shutdown() end
 	if explosionsReady then Explosions.Shutdown() end
 	GG.FXExplosions = nil
+	GG.FXJets = nil
 	GG.FXDistortion = nil
 	GG.FXRibbons = nil
 end

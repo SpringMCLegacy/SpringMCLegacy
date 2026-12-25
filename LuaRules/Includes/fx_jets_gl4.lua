@@ -35,6 +35,12 @@ local Jets = {}
 local spGetGameFrame = Spring.GetGameFrame
 local spValidUnitID  = Spring.ValidUnitID
 local spEcho         = Spring.Echo
+local spGetUnitPiecePosDir = Spring.GetUnitPiecePosDir
+local spGetUnitPieceMatrix = Spring.GetUnitPieceMatrix
+local spGetUnitVectors     = Spring.GetUnitVectors
+local spGetUnitVelocity    = Spring.GetUnitVelocity
+local spGetGroundHeight    = Spring.GetGroundHeight
+local spIsUnitVisible      = Spring.IsUnitVisible
 
 local INFINITE   = 1e9  -- "never ends" frame; floats hold it fine for comparisons
 local NO_PIECE   = 65535 -- jet attached to the unit origin instead of a piece
@@ -464,7 +470,7 @@ local motorTable
 local MAX_MOTORS = 256 -- projectiles with a flame drawn at once
 local motors = {}      -- proID -> {opts = , throttle = , last = throttle a frame ago, frame = , pos, dir, vel}
 
-local jets = {}      -- key -> {unitID = , endFrame = , shimmer = , data = instance values (rockets)}
+local jets = {}      -- key -> {unitID = , endFrame = , shimmer = , data = instance values (rockets), light = , ...}
 local shimmerCount = 0 -- jets with a distortion (heat shimmer) part
 local shimmerShader
 local unitJets = {}  -- unitID -> {key = true}
@@ -618,6 +624,14 @@ local function Opt(opts, name)
 	return v
 end
 
+local function Register(key, jet)
+	jets[key] = jet
+	if jet.shimmer then shimmerCount = shimmerCount + 1 end
+	local uj = unitJets[jet.unitID]
+	if not uj then uj = {}; unitJets[jet.unitID] = uj end
+	uj[key] = true
+end
+
 -- Adds a jet on unitID's piece (1-based LUPS piecenum, or nil for the unit origin).
 -- opts are LUPS AirJet options. Returns a key for Jets.Remove, or nil.
 function Jets.Add(unitID, pieceNum, opts)
@@ -683,12 +697,72 @@ function Jets.Add(unitID, pieceNum, opts)
 		data = {}
 		for i = 1, #instanceData do data[i] = instanceData[i] end
 	end
-	jets[key] = { unitID = unitID, endFrame = endFrame, shimmer = shimmer, data = data }
-	if shimmer then shimmerCount = shimmerCount + 1 end
-	local uj = unitJets[unitID]
-	if not uj then uj = {}; unitJets[unitID] = uj end
-	uj[key] = true
+	Register(key, { unitID = unitID, endFrame = endFrame, shimmer = shimmer, data = data,
+		start = start, piece = pieceNum, light = opts.light, length = instanceData[2], emitZ = ev[3] })
 	return key
+end
+
+-- Only the light of a jet, for flames that are drawn some other way (the mechs' jump jets are
+-- a CEG). Lasts until Jets.Remove; pieceNum and the returned key are as for Jets.Add.
+function Jets.AddLight(unitID, pieceNum, opts)
+	if not jetTable or (not Spring.ValidUnitID(unitID) or Spring.GetUnitIsDead(unitID)) then return nil end
+	nextKey = nextKey + 1
+	Register(nextKey, { unitID = unitID, endFrame = INFINITE, start = 0, piece = pieceNum,
+		light = opts.light, length = opts.length or 0, emitZ = 1 })
+	return nextKey
+end
+
+-- Adds the lights of all burning jets in view to rows, once per game frame. light (an entry of
+-- exhausts in LuaRules/Configs/fx_light_fxs.lua) is set by fx_emitSfx.lua; Row is LightRow of
+-- fx_explosions_gl4.lua. The light sits partway down the flame and follows its throttle.
+function Jets.CollectLights(rows, Row)
+	local frame = spGetGameFrame()
+	for unitID, keys in pairs(unitJets) do
+		local vx, vy, vz, front, up, right
+		local lit = nil -- light settings -> how many jets of the unit share them
+		for key in pairs(keys) do
+			local jet = jets[key]
+			if jet.light and jet.piece and jet.start <= frame and jet.endFrame > frame then
+				local power = 1
+				local d = jet.data
+				if d then power = d[22] + (d[23] - d[22]) * math.max(0, math.min(1, (frame - d[24]) / d[25])) end
+				jet.power = power
+				if power > 0.02 then
+					lit = lit or {}
+					lit[jet.light] = (lit[jet.light] or 0) + 1
+				end
+			else
+				jet.power = 0
+			end
+		end
+		if lit and spValidUnitID(unitID) and spIsUnitVisible(unitID, 500, true) then
+			vx, vy, vz = spGetUnitVelocity(unitID)
+			front, up, right = spGetUnitVectors(unitID)
+			for key in pairs(keys) do
+				local jet = jets[key]
+				local light, power = jet.light, jet.power
+				local x, y, z
+				if power > 0.02 then x, y, z = spGetUnitPiecePosDir(unitID, jet.piece) end
+				if x then
+					-- the flame runs along the piece's z axis; model x is minus the unit's right
+					local _, _, _, _, _, _, _, _, mx, my, mz = spGetUnitPieceMatrix(unitID, jet.piece)
+					local down = jet.length * jet.emitZ * (0.1 + 0.3 * power)
+					mx, my, mz = -mx * down, my * down, mz * down
+					x = x + mx * right[1] + my * up[1] + mz * front[1]
+					y = y + mx * right[2] + my * up[2] + mz * front[2]
+					z = z + mx * right[3] + my * up[3] + mz * front[3]
+					local radius = (light.radius + jet.length * (light.flame or 0)) * (0.5 + 0.5 * power)
+					-- a flame that reaches the ground splashes over it, it does not shine from below
+					y = math.max(y, math.max(spGetGroundHeight(x, z), 0) + radius * 0.3)
+					-- many nozzles are brighter than one, but not many times
+					local k = light.light * power / lit[light] ^ 0.6 * (1 + 0.07 * math.sin(frame * 1.9 + key * 2.4))
+					local c = light.color
+					-- the engine draws a unit on its way from its last place to this one, so start there
+					rows[#rows + 1] = Row(x - vx, y - vy, z - vz, c[1] * k, c[2] * k, c[3] * k, radius, 0, vx, vy, vz, true)
+				end
+			end
+		end
+	end
 end
 
 -- Runs a rocket jet from its present throttle to target (0..1) over a number of frames.

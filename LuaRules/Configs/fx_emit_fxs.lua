@@ -127,6 +127,14 @@ local effects = {
 			size = 8,
 		},
 	},
+	-- light of the mechs' jump jets while they burn (scripts/Mech.lua); the flame itself is the
+	-- CEG heavy_jumpjet_trail_blue. Colour and strength: exhausts in fx_light_fxs.lua
+	mech_jumpjet = {
+		class = "JetLight",
+		options = {
+			length = 25,
+		},
+	},
 	-- turret and battle armour jets
 	dropship_vertical_exhaust = {
 		class = "AirJet",

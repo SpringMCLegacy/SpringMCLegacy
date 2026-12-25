@@ -639,6 +639,11 @@ end
 function StartJump()
 	jumping = true
 	StartThread(anim_StartJump)
+	if not GG.unitMechanicalJumps[unitID] then
+		for i = 1, info.jumpjets do -- the jets light up what is below them
+			GG.EmitLupsSfx(unitID, "mech_jumpjet", jets[i], {id = "jumpjets"})
+		end
+	end
 	local x,y,z = GetUnitPosition(unitID)
 	SpawnCEG("mech_jump_dust", x,y,z)
 end
@@ -657,6 +662,7 @@ end
 
 function StopJump()
 	jumping = false
+	GG.RemoveLupsSfx(unitID, "jumpjets")
 	local x,y,z = GetUnitPosition(unitID)
 	SpawnCEG("mech_jump_dust", x,y,z)
 	Spring.SpawnExplosion(x,y,z, 0,0,0, {weaponDef = WeaponDefNames["dfa"].id, owner = unitID,  damageAreaOfEffect = unitDef.customParams.tonnage, explosionSpeed = 100})
