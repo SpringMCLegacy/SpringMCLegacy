@@ -210,16 +210,16 @@ local NL45 = HLBL:New{
 	sweepFire				= false,
 	--beamBurst				= true,
 	reloadTime				= 0.3,
-	accuracy				= 100,
+	accuracy				= 0, -- an error would tilt the whole beam away from the platform
 	-- only a thin core: the glow, the glare at the impact and the light are drawn by
 	-- LuaRules/Includes/fx_explosions_gl4.lua (orbital_laser_hit in LuaRules/Configs/fx_explosion_fxs.lua)
 	thickness				= 2,
 	coreThickness			= 0.5,
-	beamTime				= 4,
+	beamTime				= 14, -- the whole attack is this one beam, steered by outpost_uplink.lua
 	beamTTL					= 1, -- longer leaves copies behind a sweeping beam
 	range					= 6000, -- platform flies 5000 up (outpost_uplink.lua LASER_HEIGHT); no auto-targeting, so a long reach is safe
 	areaOfEffect			= 450, -- was 900
-	-- the beam explodes every frame at 1/120th damage; without these the engine sizes and fades
+	-- the beam explodes every frame at 1/420th damage; without these the engine sizes and fades
 	-- each scar from that small damage (a thin, faint line)
 	scarDiameter			= 125,
 	scarAlpha				= 1,
@@ -230,9 +230,13 @@ local NL45 = HLBL:New{
 	impactOnly = false,
 	noExplode = true,
 	collideFriendly = true,
+	-- nothing below may stop the beam from starting
+	avoidFriendly = false,
+	avoidFeature = false,
+	avoidNeutral = false,
 	
 	damage = {
-		default = 3200 * 2,
+		default = 1600 * 14, -- 1600 per second of beamTime
 	},
 	customparams = {
 		--shockwave = true,

@@ -37,7 +37,6 @@ local SetTeamRulesParam		= Spring.SetTeamRulesParam
 local SpawnProjectile		= Spring.SpawnProjectile
 local SetUnitTarget			= Spring.SetUnitTarget
 local MoveCtrlSetPosition	= Spring.MoveCtrl.SetPosition
-local MoveCtrlSetVelocity	= Spring.MoveCtrl.SetVelocity
 
 local sqrt, sin, cos, pi, floor, random = math.sqrt, math.sin, math.cos, math.pi, math.floor, math.random
 
@@ -99,14 +98,21 @@ GG.artyCanFire = artyCanFire
 
 -- LASER
 local NL45_ID = WeaponDefNames["nl45"].id
+local NL45_SOUND = WeaponDefNames["nl45"].fireSound[1]
 local LASER_HEIGHT = 5000 -- must match scripts/Fake.lua and NL45's range in weapons/BLs.lua
-local BEAM_FRAMES = math.max(1, floor((WeaponDefNames["nl45"].beamtime or 4) * 30 + 0.5)) -- one continuous beam
-local NUM_BEAMS = 3
-local BEAM_GAP = 15			-- frames between beams while the platform repositions
-local ARM_TIMEOUT = 45		-- give up on a beam that has not fired after this many frames
-local SWEEP_FILL = 0.9		-- an asterisk cut spans this fraction of the circle's diameter
-local TARGET_CUT = 300		-- a beam on a target cuts a line this long through it, so it scars the ground on
-							-- both sides; NL45's area of effect (radius 225) keeps the target in the blast throughout
+local BEAM_FRAMES = math.max(1, floor((WeaponDefNames["nl45"].beamtime or 14) * 30 + 0.5)) -- the whole attack is one beam
+local ARM_TIMEOUT = 45		-- frames to wait for the beam to start before trying from another spot
+local ARM_TRIES = 6
+local SWEEP_FILL = 1.0		-- before its turns are rounded off, the asterisk's lines span this fraction of the circle's diameter
+local TARGET_CUT = 300		-- the beam goes back and forth along a line this long through a target, so it scars the
+							-- ground on both sides; NL45's area of effect (radius 225) keeps the target in the blast throughout
+local TARGET_SPEED = 2.5	-- elmos per frame along that line
+local TRAVEL_SPEED = 12		-- elmos per frame on the way to the next target
+local SPEED_CHANGE = 0.6	-- most the speed changes per frame
+local SMOOTHING = 9			-- frames; higher rounds the beam's turns more and spreads its speed changes over longer
+local SMOOTH_STAGES = 3
+local SMOOTH_LAG = SMOOTH_STAGES * (SMOOTHING - 1) -- how far the beam trails its path, in frames
+local SOUND_FRAMES = 96		-- length of NL45's firing sound, which is repeated for as long as the beam burns
 local TARGET_CLASS_PRIORITY = {} -- [unitDefID] = 1 outpost, 2 heavy turret, 3 turret (lower fires first)
 for unitDefID, ud in pairs(UnitDefs) do
 	local cp = ud.customParams
@@ -117,7 +123,7 @@ for unitDefID, ud in pairs(UnitDefs) do
 	end
 end
 local lasers = {} -- lasers[laserID] = state, see SpawnLaser
---local DEBUG_LASER = true -- infolog lines per beam while the laser is being tuned
+--local DEBUG_LASER = true -- infolog lines while the laser is being tuned
 local GetUnitWeaponState = Spring.GetUnitWeaponState
 
 -- ASSAULT
@@ -222,12 +228,13 @@ local function ArtyShot(strikeType, unitID, teamID, x,y,z)
 end
 
 -------------------------------------------------------------------------------
--- Naval Laser: an invisible platform 5000 elmos up (unit naval_laser, scripts/Fake.lua) fires
--- NUM_BEAMS continuous beams. The engine fixes a beam's direction when it starts, so a beam
--- aimed straight down while the platform drifts cuts a line along the ground.
--- Each beam burns the most important static target still alive in the circle (outposts, then
--- heavy turrets, then turrets) with a short cut through it. With none left it cuts the next line of an asterisk through
--- the circle's centre (three cuts 60 degrees apart).
+-- Naval Laser: an invisible platform 5000 elmos up (unit naval_laser, scripts/Fake.lua) fires one
+-- continuous beam that lasts the whole attack. The engine fixes a beam's direction when it starts,
+-- so the beam is started straight down and then steered by moving the platform: the point it burns
+-- is always right below the platform, and never leaves the strike circle.
+-- It goes to the most important static target still alive in the circle (outposts, then heavy
+-- turrets, then turrets) and burns back and forth across it until it is destroyed, then sweeps on to
+-- the next. With none left it draws an asterisk through the circle's centre in one stroke.
 -------------------------------------------------------------------------------
 local function FindLaserTargets(teamID, cx, cz, radius)
 	local found = {}
@@ -243,84 +250,171 @@ local function FindLaserTargets(teamID, cx, cz, radius)
 		if a[2] ~= b[2] then return a[2] < b[2] end
 		return a[3] < b[3] -- nearer the centre first
 	end)
-	for i = 1, #found do found[i] = found[i][1] end
+	for i = 1, #found do found[i] = {id = found[i][1], defID = GetUnitDefID(found[i][1])} end
 	return found
 end
 
-local function ArmBeam(laserID, laser, frame)
-	-- most important target still standing
-	local targetID
-	for _, unitID in ipairs(laser.targets) do
-		if ValidUnitID(unitID) and not GetUnitIsDead(unitID) then
-			targetID = unitID
+-- unitIDs are reused, so a dead target's ID can come back as another unit anywhere on the map
+local function IsLaserTarget(laser, target)
+	local unitID = target.id
+	if not ValidUnitID(unitID) or GetUnitIsDead(unitID) or GetUnitDefID(unitID) ~= target.defID then return false end
+	if AreTeamsAllied(laser.teamID, GetUnitTeam(unitID)) then return false end
+	local x, _, z = GetUnitPosition(unitID)
+	local dx, dz = x - laser.cx, z - laser.cz
+	return dx * dx + dz * dz <= laser.radius * laser.radius
+end
+
+local function SetGoal(laser, x, z, speed)
+	local dx, dz = x - laser.cx, z - laser.cz
+	local d = sqrt(dx * dx + dz * dz)
+	if d > laser.radius then -- stay inside the circle
+		x, z = laser.cx + dx * laser.radius / d, laser.cz + dz * laser.radius / d
+	end
+	laser.goalX, laser.goalZ, laser.goalSpeed = x, z, speed
+end
+
+-- The asterisk (three lines 60 degrees apart) in one stroke: its six ends in the order the beam
+-- visits them, across a line, along the rim to the next line, across that one, and so on round.
+local STAR_ENDS = {0, 180, 240, 60, 120, 300}
+local function StarEnd(laser, i)
+	local a = laser.angle + math.rad(STAR_ENDS[i])
+	local r = laser.radius * SWEEP_FILL
+	return laser.cx + r * cos(a), laser.cz + r * sin(a)
+end
+
+-- Chooses where the beam goes next: called when it has reached its goal or its target is gone
+local function NextGoal(laser)
+	local target
+	for _, t in ipairs(laser.targets) do -- most important first
+		if IsLaserTarget(laser, t) then
+			target = t
 			break
 		end
 	end
-	local tx, tz
-	if targetID then -- short cut through the target, in a random direction
-		local x, _, z = GetUnitPosition(targetID)
-		local a = random() * 2 * pi
-		local ux, uz = cos(a), sin(a)
-		tx, tz = x - ux * TARGET_CUT / 2, z - uz * TARGET_CUT / 2
-		laser.vx, laser.vz = ux * TARGET_CUT / BEAM_FRAMES, uz * TARGET_CUT / BEAM_FRAMES
-	else -- next cut of the asterisk
-		local a = laser.angle + laser.sweeps * pi / 3
-		local ux, uz = cos(a), sin(a)
-		local length = 2 * laser.radius * SWEEP_FILL
-		tx, tz = laser.cx - ux * length / 2, laser.cz - uz * length / 2
-		laser.vx, laser.vz = ux * length / BEAM_FRAMES, uz * length / BEAM_FRAMES
-		laser.sweeps = laser.sweeps + 1
+	if target then
+		local x, _, z = GetUnitPosition(target.id)
+		local speed = TARGET_SPEED
+		if target ~= laser.target then -- a new one: go to the near end of a line through it
+			local ux, uz = x - laser.x, z - laser.z
+			local d = sqrt(ux * ux + uz * uz)
+			if d < 1 then
+				local a = random() * 2 * pi
+				ux, uz, d = cos(a), sin(a), 1
+			end
+			laser.ux, laser.uz, laser.side = ux / d, uz / d, -1
+			speed = TRAVEL_SPEED
+		else -- cross it to the other end
+			laser.side = -laser.side
+		end
+		laser.target, laser.star = target, nil
+		local s = laser.side * TARGET_CUT / 2
+		SetGoal(laser, x + laser.ux * s, z + laser.uz * s, speed)
+	else
+		-- three lines and the two rim stretches between them add up to 8 radii
+		local speed = 8 * SWEEP_FILL * laser.radius / (BEAM_FRAMES - 15 - SMOOTH_LAG) -- 15: getting up to speed
+		if laser.star then
+			laser.star = (laser.star - 1 + laser.starStep) % #STAR_ENDS + 1
+		else -- join the asterisk at its nearest end
+			local best
+			for i = 1, #STAR_ENDS do
+				local x, z = StarEnd(laser, i)
+				local d = (x - laser.x) ^ 2 + (z - laser.z) ^ 2
+				if not best or d < best then best, laser.star = d, i end
+			end
+			laser.starStep = laser.star % 2 == 1 and 1 or -1 -- the way round that crosses this end's line first
+			speed = math.max(speed, TRAVEL_SPEED)
+		end
+		laser.target = nil
+		local x, z = StarEnd(laser, laser.star)
+		SetGoal(laser, x, z, speed)
 	end
-	local ty = GetGroundHeight(tx, tz)
-	MoveCtrlSetVelocity(laserID, 0, 0, 0)
-	MoveCtrlSetPosition(laserID, tx, ty + LASER_HEIGHT, tz) -- straight above, so the beam points down
-	SetUnitTarget(laserID, tx, ty, tz, false, true)
+end
+
+-- laser.x, laser.z run along the exact path, corners and all. The beam trails that point through a
+-- chain of averages, each easing towards the one before it, so its direction and speed only ever
+-- change gradually. An average of points inside the circle is inside it too.
+local function PlaceLaser(laserID, laser, x, z, jump)
+	laser.x, laser.z = x, z
+	local trail = laser.trail
+	for i = 1, SMOOTH_STAGES do
+		local p = trail[i]
+		if jump then
+			p[1], p[2] = x, z
+		else
+			p[1], p[2] = p[1] + (x - p[1]) / SMOOTHING, p[2] + (z - p[2]) / SMOOTHING
+		end
+		x, z = p[1], p[2]
+	end
+	MoveCtrlSetPosition(laserID, x, laser.y, z)
+end
+
+-- Moves to the next goal while the beam is off and starts the beam there, pointing straight down
+local function ArmBeam(laserID, laser, frame)
+	NextGoal(laser)
+	PlaceLaser(laserID, laser, laser.goalX, laser.goalZ, true)
+	SetUnitTarget(laserID, laser.x, GetGroundHeight(laser.x, laser.z), laser.z, false, true)
 	laser.phase = "armed"
 	laser.fired = false
-	laser.hits = 0
 	laser.armReload = GetUnitWeaponState(laserID, 1, "reloadFrame")
 	laser.frame = frame
 end
 
-local function NextBeam(laserID, laser, frame)
-	--if DEBUG_LASER then
-		--Spring.Echo(string.format("[Orbital laser] beam %d ended: %d ground/unit hits", laser.beams + 1, laser.hits or 0))
-	--end
-	laser.beams = laser.beams + 1
-	MoveCtrlSetVelocity(laserID, 0, 0, 0)
-	if laser.beams >= NUM_BEAMS then
-		laser.phase = "done"
-		laser.frame = frame + 30 -- let the last beam fade before removing the platform
+local function MoveBeam(laserID, laser)
+	if laser.target and not IsLaserTarget(laser, laser.target) then NextGoal(laser) end -- destroyed: sweep on from here
+	local change = laser.goalSpeed - laser.speed
+	laser.speed = laser.speed + math.max(-SPEED_CHANGE, math.min(SPEED_CHANGE, change))
+	local dx, dz = laser.goalX - laser.x, laser.goalZ - laser.z
+	local d = sqrt(dx * dx + dz * dz)
+	if d <= laser.speed then
+		PlaceLaser(laserID, laser, laser.goalX, laser.goalZ)
+		NextGoal(laser)
 	else
-		laser.phase = "gap"
-		laser.frame = frame + BEAM_GAP
+		PlaceLaser(laserID, laser, laser.x + dx * laser.speed / d, laser.z + dz * laser.speed / d)
 	end
 end
 
 local function UpdateLaser(laserID, laser, frame)
-	if laser.phase == "gap" then
-		if frame >= laser.frame then ArmBeam(laserID, laser, frame) end
+	if laser.phase == "new" then
+		ArmBeam(laserID, laser, frame)
 	elseif laser.phase == "armed" then
 		local reloadFrame = GetUnitWeaponState(laserID, 1, "reloadFrame")
 		if laser.fired or (reloadFrame and laser.armReload and reloadFrame ~= laser.armReload) then -- the beam has started
 			--if DEBUG_LASER then
 				--local px, py, pz, dx, dy, dz = Spring.GetUnitWeaponVectors(laserID, 1)
-				--Spring.Echo(string.format("[Orbital laser] beam %d fired (hit seen: %s): muzzle y %.0f, ground %.0f, dir %.2f %.2f %.2f, range %.0f",
-					--laser.beams + 1, tostring(laser.fired), py or -1, GetGroundHeight(px or 0, pz or 0), dx or 0, dy or 0, dz or 0,
+				--Spring.Echo(string.format("[Orbital laser] beam fired (hit seen: %s): muzzle y %.0f, ground %.0f, dir %.2f %.2f %.2f, range %.0f",
+					--tostring(laser.fired), py or -1, GetGroundHeight(px or 0, pz or 0), dx or 0, dy or 0, dz or 0,
 					--GetUnitWeaponState(laserID, 1, "range") or -1))
 			--end
-			-- the beam keeps its direction for its whole length: drop the target so the weapon
-			-- does not start another beam before we reposition, and start the drift
+			-- the beam burns on in the same direction without a target: drop it so the weapon
+			-- does not start another beam when this one ends
 			SetUnitTarget(laserID, nil)
-			MoveCtrlSetVelocity(laserID, laser.vx, 0, laser.vz)
 			laser.phase = "firing"
-			laser.frame = frame + BEAM_FRAMES
-		elseif frame - laser.frame > ARM_TIMEOUT then -- could not fire (should not happen): skip this beam
+			laser.frame = frame
+			laser.speed = 0
+			MoveBeam(laserID, laser)
+		elseif frame - laser.frame > ARM_TIMEOUT then -- could not fire (should not happen)
 			SetUnitTarget(laserID, nil)
-			NextBeam(laserID, laser, frame)
+			laser.tries = laser.tries + 1
+			if laser.tries < ARM_TRIES then
+				ArmBeam(laserID, laser, frame)
+			else
+				laser.phase = "done"
+				laser.frame = frame
+			end
 		end
 	elseif laser.phase == "firing" then
-		if frame >= laser.frame then NextBeam(laserID, laser, frame) end
+		local burned = frame - laser.frame
+		if burned < BEAM_FRAMES then
+			MoveBeam(laserID, laser)
+			-- the engine plays the sound once, as the beam starts
+			if burned % SOUND_FRAMES == 0 then GG.PlaySoundAtUnit(laserID, NL45_SOUND.name, NL45_SOUND.volume) end
+		else
+			--if DEBUG_LASER then
+				--Spring.Echo(string.format("[Orbital laser] beam ended: %d ground/unit hits", laser.hits))
+			--end
+			laser.phase = "done"
+			laser.frame = frame + 30 -- let the beam fade before removing the platform
+		end
 	elseif laser.phase == "done" then
 		if frame >= laser.frame then
 			lasers[laserID] = nil
@@ -332,21 +426,25 @@ end
 local function SpawnLaser(defID, teamID, x, y, z, radius)
 	local laserID = CreateUnit(defID, x, y, z, 0, teamID, false, false)
 	if not laserID then return end
+	local trail = {}
+	for i = 1, SMOOTH_STAGES do trail[i] = {x, z} end
 	lasers[laserID] = {
+		teamID = teamID,
 		cx = x, cz = z, radius = radius,
+		x = x, y = GetGroundHeight(x, z) + LASER_HEIGHT, z = z, -- on the path the platform follows
+		trail = trail, -- see PlaceLaser
 		targets = FindLaserTargets(teamID, x, z, radius),
-		angle = random() * 2 * pi, -- direction of the first asterisk cut
-		sweeps = 0,
-		beams = 0,
-		phase = "gap",
-		frame = GetGameFrame(),
+		angle = random() * 2 * pi, -- direction of the asterisk's first line
+		tries = 0,
+		hits = 0,
+		phase = "new",
 	}
 end
 
 function gadget:Explosion(weaponDefID, px, py, pz, attackerID)
 	local laser = attackerID and lasers[attackerID]
 	if laser then
-		laser.hits = (laser.hits or 0) + 1
+		laser.hits = laser.hits + 1
 		if laser.phase == "armed" then laser.fired = true end
 	end
 	return false
