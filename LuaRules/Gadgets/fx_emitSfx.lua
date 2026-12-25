@@ -243,6 +243,53 @@ local function RunEngines(frame)
 	end
 end
 
+--------------------------------------------------------------------------------
+-- Rocket motors on missiles (AirJet effects with rocket = true in fx_projectile_fxs.lua,
+-- lit by fx_projectiles.lua). The throttle follows the flight: full while the missile gains
+-- speed at the weapon's acceleration, down to the effect's "coast" once it no longer does.
+--------------------------------------------------------------------------------
+
+local projectileEffects = include("LuaRules/Configs/fx_projectile_fxs.lua")
+local motors = {} -- proID -> motor
+local spGetProjectilePosition  = Spring.GetProjectilePosition
+local spGetProjectileVelocity  = Spring.GetProjectileVelocity
+local spGetProjectileDirection = Spring.GetProjectileDirection
+
+local function AddRocketMotor(proID, ownerID, weaponID, effectName)
+	local o = projectileEffects[effectName].options
+	motors[proID] = {
+		effect = effectName, allyTeam = ownerID and Spring.GetUnitAllyTeam(ownerID) or -1,
+		accel = math.max(WeaponDefs[weaponID].weaponAcceleration or 0, 0.01), coast = o.coast or 0.4,
+		throttle = 0, radius = o.width, length = o.length, offset = o.nozzleOffset or 0,
+		trail = o.trail, trailSize = o.trailSize or 1, trailThrottle = 0, trailGap = 1,
+		wash = o.wash or 0, washSize = o.washSize or 1, puffs = 0, dust = 0,
+	}
+end
+GG.AddRocketMotor = AddRocketMotor
+
+local function RunMotors()
+	for proID, m in pairs(motors) do
+		local x, y, z = spGetProjectilePosition(proID)
+		if not x then
+			motors[proID] = nil
+		else
+			local vx, vy, vz = spGetProjectileVelocity(proID)
+			local speed = math.sqrt(vx * vx + vy * vy + vz * vz)
+			local dx, dy, dz = spGetProjectileDirection(proID)
+			if speed > 0.5 then dx, dy, dz = vx / speed, vy / speed, vz / speed end
+			local gain = speed - (m.speed or speed)
+			m.speed = speed
+			local burn = math.max(0, math.min(1, gain / m.accel * 1.25))
+			local change = m.coast + (1 - m.coast) * burn - m.throttle
+			m.throttle = m.throttle + math.max(-0.05, math.min(0.2, change))
+			-- the missile moves on after this gadget (the engine or game_weapons.lua, a later layer)
+			x, y, z = x + vx, y + vy, z + vz
+			LayExhaust(m, m.throttle, x, y, z, -dx, -dy, -dz)
+			SendToUnsynced("fx_motor", proID, m.effect, m.allyTeam, x, y, z, dx, dy, dz, vx, vy, vz, m.throttle)
+		end
+	end
+end
+
 
 local function EmitLupsSfxArray(unitID, effects)
 	for i=1,#effects do
@@ -267,6 +314,7 @@ GG.EmitLupsSfxArray = EmitLupsSfxArray
 function gadget:GameFrame(n)
 	if cegJobs[1] then RunCEGJobs(n) end
 	if engines[1] then RunEngines(n) end
+	if next(motors) then RunMotors() end
 	_G.unsyncedBuffer = unsyncedBuffer
 	SendToUnsynced("fx_updatefx")
 	_G.unsyncedBuffer = nil
@@ -279,16 +327,18 @@ else
 -- UNSYNCED
 
 -- Everything that used to be LUPS draws through the GL4 renderers in LuaRules/Includes/:
---   fx_jets_gl4.lua       AirJet (aero exhausts) + their heat shimmer, dropship rocket engines
+--   fx_jets_gl4.lua       AirJet (aero exhausts) + their heat shimmer, dropship rocket engines,
+--                         missile motors (Cruise Missile, Arrow IV)
 --   fx_distortion_gl4.lua JitterParticles2 (heat haze, ground wash, vents, overheat), explosion
 --                         shockwaves (fx_shockwaves.lua), flamer heat (fx_projectiles.lua); GG.FXDistortion
 --   fx_ribbons_gl4.lua    Ribbon (contrails, fin trails, missile / PPC / AMS trails); GG.FXRibbons
 --   fx_shields_gl4.lua    ShieldSphere + its ShieldJitter warp (ECM bubbles)
 -- SimpleParticles2 are CEGs (synced part above), Sound plays here. The script API keeps its
 -- old names (GG.EmitLupsSfx, GG.RemoveLupsSfx, GG.EmitLupsSfxArray). GG.SetJetThrottle runs
--- rocket engines.
+-- rocket engines, GG.AddRocketMotor lights a missile's.
 
 local effects = include("LuaRules/Configs/fx_emit_fxs.lua")
+local projectileEffects = include("LuaRules/Configs/fx_projectile_fxs.lua")
 local unitFXDefs = include("LuaRules/Configs/fx_unit_fxs.lua")
 local Jets = VFS.Include("LuaRules/Includes/fx_jets_gl4.lua")
 local jetsReady = false
@@ -462,6 +512,18 @@ local function SetJetThrottle(unitID, effectName, pieceNum, throttle, frames, op
 	end
 end
 
+-- a missile's flame, once per game frame; drawn for whoever can see the missile itself
+local function SetMotor(_, proID, effectName, allyTeam, x, y, z, ...)
+	if not jetsReady then return end
+	local opts = projectileEffects[effectName].options
+	local _, fullView = Spring.GetSpectatingState()
+	local myAllyTeam = Spring.GetLocalAllyTeamID()
+	if opts.alwaysVisible or fullView or allyTeam == myAllyTeam
+	or Spring.IsPosInLos(x, y, z, myAllyTeam) or Spring.IsPosInAirLos(x, y, z, myAllyTeam) then
+		Jets.SetMotor(proID, opts, x, y, z, ...)
+	end
+end
+
 --------------------------------------------------------------------------------
 -- Effects a unit carries for its whole life (fx_unit_fxs.lua): aero exhausts,
 -- wingtip contrails, dropship fin trails. With GL4 jets, "onActive" jets are switched
@@ -625,6 +687,7 @@ end
 
 function gadget:Initialize()
 	gadgetHandler:AddSyncAction("fx_updatefx", UpdateLupsSfx)
+	gadgetHandler:AddSyncAction("fx_motor", SetMotor)
 	gadgetHandler:AddChatAction("fxdebug", FXDebug, " : toggles the GL4 distortion debug view")
 	-- pcall: a GL4 problem must not take the rest of LuaRules down with it
 	local function Start(module, label)
@@ -652,6 +715,7 @@ end
 
 function gadget:Shutdown()
 	gadgetHandler:RemoveSyncAction("fx_updatefx")
+	gadgetHandler:RemoveSyncAction("fx_motor")
 	gadgetHandler:RemoveChatAction("fxdebug")
 	if jetsReady then Jets.Shutdown() end
 	if distReady then Distortion.Shutdown() end

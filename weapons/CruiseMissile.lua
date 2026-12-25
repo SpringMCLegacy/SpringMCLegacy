@@ -2,7 +2,6 @@ local CruiseMissile = Weapon:New{
 	name                    = "Cruise Missile",
 	weaponType              = "StarburstLauncher",
 	explosionGenerator    	= "custom:HE_XXXLARGE",
-	cegTag					= "ArrowIVTrail",
 	smokeTrail				= false,
 	soundHit              	= [[Nuke_Hit]],
 	soundStart            	= [[CruiseMissile_Fire]],
@@ -39,8 +38,8 @@ local CruiseMissile = Weapon:New{
 	},
 	customparams = {
 		heatgenerated		= 10,--10/sec
-		cegflare			= "ARROW_MUZZLEFLASH",
-		projectilelups		= {"missileEngineLarge"},
+		cegflare			= "CRUISE_MISSILE_LAUNCH",
+		projectilelups		= {"cruiseMotor"}, -- flame and smoke trail
 		shockwave			= true,
     },
 }

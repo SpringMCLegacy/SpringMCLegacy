@@ -1,5 +1,7 @@
 [ARROW_MUZZLEFLASH]
 {
+	// Arrow IV launch: flash, backblast and a bank of smoke. Well above an LRM's
+	// (MISSILE_MUZZLEFLASH), well below the Cruise Missile's (below).
    [BitmapMuzzleFlame]
    {
 	class = CBitmapMuzzleFlame;
@@ -23,35 +25,224 @@
    ground=1;
    count=1;
    }
-	[muzzlesmoke]
+	[flash] // ignition
 	{
 		class=CSimpleParticleSystem;
 		[properties]
 		{
-			sizeGrowth=0;
-			sizeMod=1.0;
-			pos=0, 0, 0;
-			emitVector=dir;
-			gravity=0, 0, 0;
-			colorMap=0 0 0 0.01  0.5 0.5 0.5 0.5     0 0 0 0.01;
-			Texture=smokesmall;
-			airdrag=0.8;
-			particleLife=20;
-			particleLifeSpread=0;
-			numParticles=1;
-			particleSpeed=10 i-1;
-			particleSpeedSpread=1;
-			particleSize=7 i-0.4;
-			particleSizeSpread=1;
-			emitRot=0;
-			emitRotSpread=10;
-			directional=0;
 			alwaysvisible=1;
+			Texture=plasma0029;
+			emitVector=dir;
+			directional=0;
+			sizeMod=1.0;
+			rotParams=0, 0, -180 r360;
+			colorMap=1 0.75 0.35 0.01   0.7 0.3 0.08 0.01   0 0 0 0.01;
+			pos=0, 0, 0;
+			gravity=0, 0, 0;
+			airdrag=1;
+			emitRot=0;
+			emitRotSpread=0;
+			numParticles=1;
+			particleLife=8;
+			particleLifeSpread=0;
+			particleSpeed=0;
+			particleSpeedSpread=0;
+			particleSize=20;
+			particleSizeSpread=0;
+			sizeGrowth=2.5;
 		}
 		air=1;
 		water=1;
 		ground=1;
-		count=10;
+		count=1;
 	}
+	[backblast] // exhaust thrown out behind the launcher
+	{
+		class=CSimpleParticleSystem;
+		[properties]
+		{
+			Texture=GenericSmokeCloud;
+			emitVector=dir;
+			directional=0;
+			sizeMod=1.0;
+			rotParams=-2 r4, 0, -180 r360;
+			colorMap=0.50 0.26 0.10 0.12   0.42 0.35 0.29 0.50   0.36 0.33 0.30 0.50   0.27 0.25 0.24 0.38   0.13 0.12 0.12 0.19   0 0 0 0;
+			pos=0, 0, 0;
+			gravity=0, 0.06, 0;
+			airdrag=0.86;
+			emitRot=180;
+			emitRotSpread=24;
+			numParticles=20;
+			particleLife=45;
+			particleLifeSpread=45;
+			particleSpeed=1.5;
+			particleSpeedSpread=9;
+			particleSize=6;
+			particleSizeSpread=7;
+			sizeGrowth=0.32 r0.25;
+		}
+		air=1;
+		water=1;
+		ground=1;
+		count=1;
+	}
+	[launchcloud] // thick bank that hangs around the launcher: many faint sprites, so no single puff shows
+	{
+		class=CSimpleParticleSystem;
+		[properties]
+		{
+			Texture=GenericSmokeCloud;
+			emitVector=0, 1, 0;
+			directional=0;
+			rotParams=-1.5 r3, 0, -180 r360;
+			colorMap=0 0 0 0   0.058 0.041 0.029 0.063   0.123 0.101 0.083 0.147   0.160 0.151 0.143 0.210   0.160 0.151 0.143 0.210   0.147 0.139 0.131 0.193   0.131 0.124 0.117 0.172   0.112 0.106 0.100 0.147   0.091 0.086 0.081 0.120   0.070 0.067 0.063 0.092   0.049 0.047 0.044 0.065   0.032 0.030 0.029 0.042   0.016 0.015 0.014 0.021   0 0 0 0;
+			pos=r-6 r6, r-5 r5, r-6 r6;
+			gravity=0, 0.012, 0;
+			airdrag=0.92;
+			emitRot=55;
+			emitRotSpread=45;
+			numParticles=44;
+			particleLife=75;
+			particleLifeSpread=75;
+			particleSpeed=0.1;
+			particleSpeedSpread=4.2;
+			particleSize=10;
+			particleSizeSpread=13;
+			sizeGrowth=0.5 r0.35;
+			sizeMod=0.985;
+		}
+		air=1;
+		water=1;
+		ground=1;
+		count=1;
+	}
+	[muzzlesmoke] // drawn out after the missile
+	{
+		class=CSimpleParticleSystem;
+		[properties]
+		{
+			Texture=GenericSmokeCloud;
+			emitVector=dir;
+			directional=0;
+			sizeMod=1.0;
+			rotParams=-2 r4, 0, -180 r360;
+			colorMap=0.45 0.24 0.10 0.10   0.38 0.34 0.30 0.42   0.30 0.28 0.27 0.36   0.15 0.14 0.14 0.19   0 0 0 0;
+			pos=0, 0, 0;
+			gravity=0, 0.01, 0;
+			airdrag=0.88;
+			emitRot=0;
+			emitRotSpread=9;
+			numParticles=13;
+			particleLife=34;
+			particleLifeSpread=34;
+			particleSpeed=1;
+			particleSpeedSpread=9;
+			particleSize=5;
+			particleSizeSpread=5;
+			sizeGrowth=0.28 r0.2;
+		}
+		air=1;
+		water=1;
+		ground=1;
+		count=1;
+	}
+}
 
+[CRUISE_MISSILE_LAUNCH]
+{
+	// Cruise Missile leaving its silo: ignition flash, then exhaust rolling out over the pad.
+	// The flame itself is cruiseMotor in LuaRules/Configs/fx_projectile_fxs.lua.
+	[flash]
+	{
+		class=CSimpleParticleSystem;
+		[properties]
+		{
+			alwaysvisible=1;
+			sizeMod=0.93;
+			airdrag=1;
+			numParticles=1;
+			emitVector=0, 1, 0;
+			emitRot=0;
+			directional=0;
+			Texture=plasma0029;
+			rotParams=0, 0, -180 r360;
+			sizeGrowth=6;
+			pos=0, 6, 0;
+			gravity=0, 0, 0;
+			colorMap=1 0.95 0.85 0.01   0.8 0.6 0.4 0.01   0 0 0 0.01;
+			emitRotSpread=0;
+			particleLife=10;
+			particleLifeSpread=0;
+			particleSpeed=0;
+			particleSpeedSpread=0;
+			particleSize=40;
+			particleSizeSpread=0;
+		}
+		air=1;
+		water=1;
+		ground=1;
+		count=1;
+	}
+	[padsmoke] // a soft sheet rolling out: many faint sprites, so no single puff shows
+	{
+		class=CSimpleParticleSystem;
+		[properties]
+		{
+			alwaysvisible=1;
+			Texture=GenericSmokeCloud;
+			emitVector=0, 1, 0;
+			directional=0;
+			rotParams=-1.5 r3, 0, -180 r360;
+			colorMap=0 0 0 0   0.068 0.062 0.053 0.069   0.158 0.149 0.138 0.161   0.223 0.221 0.218 0.230   0.223 0.221 0.218 0.230   0.205 0.203 0.201 0.212   0.183 0.181 0.179 0.189   0.156 0.155 0.153 0.161   0.127 0.126 0.125 0.131   0.098 0.097 0.096 0.101   0.069 0.068 0.068 0.071   0.045 0.044 0.044 0.046   0.022 0.022 0.022 0.023   0 0 0 0;
+			pos=r-14 r14, r10, r-14 r14;
+			gravity=0, 0.02, 0;
+			airdrag=0.93;
+			emitRot=62;
+			emitRotSpread=26;
+			numParticles=70;
+			particleLife=75;
+			particleLifeSpread=85;
+			particleSpeed=0.2;
+			particleSpeedSpread=8.5;
+			particleSize=20;
+			particleSizeSpread=26;
+			sizeGrowth=1.1 r0.7;
+			sizeMod=0.985;
+		}
+		air=1;
+		water=1;
+		ground=1;
+		count=1;
+	}
+	[padcore] // thicker smoke boiling up around the launcher
+	{
+		class=CSimpleParticleSystem;
+		[properties]
+		{
+			alwaysvisible=1;
+			Texture=GenericSmokeCloud;
+			emitVector=0, 1, 0;
+			directional=0;
+			rotParams=-1.5 r3, 0, -180 r360;
+			colorMap=0 0 0 0   0.042 0.038 0.034 0.042   0.097 0.092 0.086 0.098   0.137 0.136 0.134 0.140   0.137 0.136 0.134 0.140   0.126 0.125 0.124 0.129   0.113 0.111 0.110 0.115   0.096 0.095 0.094 0.098   0.078 0.077 0.077 0.080   0.060 0.060 0.059 0.062   0.043 0.042 0.042 0.043   0.027 0.027 0.027 0.028   0.014 0.014 0.013 0.014   0 0 0 0;
+			pos=r-10 r10, r8, r-10 r10;
+			gravity=0, 0.045, 0;
+			airdrag=0.92;
+			emitRot=20;
+			emitRotSpread=60;
+			numParticles=30;
+			particleLife=60;
+			particleLifeSpread=70;
+			particleSpeed=0.2;
+			particleSpeedSpread=5.5;
+			particleSize=16;
+			particleSizeSpread=20;
+			sizeGrowth=0.9 r0.6;
+			sizeMod=0.985;
+		}
+		air=1;
+		water=1;
+		ground=1;
+		count=1;
+	}
 }

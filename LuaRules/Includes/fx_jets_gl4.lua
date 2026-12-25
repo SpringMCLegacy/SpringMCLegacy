@@ -23,6 +23,10 @@
 -- to shutdown. Plumes spread out in thin air and splash when they reach the ground.
 -- For rockets width is the nozzle radius and length the flame at full throttle.
 --
+-- The same rocket flames also fly on projectiles (Cruise Missile, Arrow IV): Jets.SetMotor.
+-- The engine has no transform buffer for those, so they are drawn from their own instance
+-- table, rebuilt every game frame, and run ahead along their velocity between frames.
+--
 -- Not done (LUPS AirJet drew these): water reflections.
 --------------------------------------------------------------------------------
 
@@ -84,6 +88,7 @@ local vsSrc = [[
 #extension GL_ARB_uniform_buffer_object : require
 #extension GL_ARB_shader_storage_buffer_object : require
 #extension GL_ARB_shading_language_420pack: require
+//__DEFINES__
 #line 10000
 
 layout (location = 0) in vec4 position_xy_uv; // x: across (-1..1), y: along (0 nozzle .. -1 tail), uv
@@ -92,16 +97,21 @@ layout (location = 1) in vec4 sizeTime;       // width (half), length, first fra
 layout (location = 2) in vec4 emitDist;       // emit vector (piece space), distortion
 layout (location = 3) in vec4 colorAnim;      // rgb, animSpeed
 layout (location = 4) in uint pieceIndex;     // 0-based piece, 65535 = unit origin
+#if PROJECTILE == 1
+layout (location = 5) in vec4 motorPos;       // nozzle at the last game frame, random seed
+layout (location = 9) in vec4 motorVel;       // velocity per game frame
+#else
 layout (location = 5) in uvec4 instData;      // filled by the engine: transform offset, unit uniform index
+#endif
 layout (location = 6) in vec4 jetParams;      // x: mask index, y/z: shimmer width/length scale, w: shimmer mask
 layout (location = 7) in vec4 throttle;       // from, to, first frame and length of the ramp
 layout (location = 8) in vec4 rocketTail;     // tail colour, shock diamonds; w < 0: not a rocket
 
 uniform sampler2D heightMap;
 
-//__DEFINES__
 //__ENGINEUNIFORMBUFFERDEFS__
 
+#if PROJECTILE == 0
 struct SUniformsBuffer {
 	uint composite; //     u8 drawFlag; u8 unused1; u16 id;
 	uint unused2;
@@ -127,6 +137,7 @@ layout(std140, binding=1) readonly buffer UniformsBuffer {
 #else
 	//__QUATERNIONDEFS__
 #endif
+#endif
 
 out DataVS {
 	vec4 texCoords;
@@ -149,7 +160,11 @@ void main()
 	tail = rocketTail;
 	look = vec2(0.0);
 	bool alive = (frame >= sizeTime.z) && (frame < sizeTime.w);
-	bool drawn = (uni[instData.y].composite & 0x00000001u) != 0u;
+	#if PROJECTILE == 1
+		bool drawn = true; // Lua only lists motors this player can see
+	#else
+		bool drawn = (uni[instData.y].composite & 0x00000001u) != 0u;
+	#endif
 	#if SHIMMER == 1
 		if (emitDist.w <= 0.0) alive = false; // no heat shimmer on this jet
 	#endif
@@ -165,6 +180,10 @@ void main()
 		return;
 	}
 
+	#if PROJECTILE == 1
+		vec3 nozzle = motorPos.xyz + motorVel.xyz * timeInfo.w;
+		vec3 jetAxis = normalize(emitDist.xyz); // world space
+	#else
 	#if USEQUATERNIONS == 0
 		mat4 modelMatrix = UnitPieces[instData.x];
 		mat4 worldMat = modelMatrix;
@@ -183,6 +202,7 @@ void main()
 
 	vec3 nozzle = worldMat[3].xyz;
 	vec3 jetAxis = normalize((worldMat * vec4(emitDist.xyz, 0.0)).xyz);
+	#endif
 
 	// LUPS AirJet: the flame runs from the nozzle along the emit vector, and its
 	// width turns about the jet axis to face the camera.
@@ -195,7 +215,11 @@ void main()
 	if (rocket) {
 		nozzle += jetAxis * jetParams.y;
 		toCam = cameraViewInv[3].xyz - nozzle;
-		float seed = fract(float(instData.x) * 0.137 + float(pieceIndex) * 0.381);
+		#if PROJECTILE == 1
+			float seed = motorPos.w;
+		#else
+			float seed = fract(float(instData.x) * 0.137 + float(pieceIndex) * 0.381);
+		#endif
 		float ground = max(textureLod(heightMap, heightmapUVatWorldPos(nozzle.xz), 0.0).x, 0.0); // or the sea
 		float height = max(nozzle.y - ground, 0.0);
 		float thin = smoothstep(1500.0, 9000.0, height);
@@ -435,6 +459,11 @@ local quadVBO
 local jetTable
 local IVT -- gl.InstanceVBOTable
 
+local motorShader
+local motorTable
+local MAX_MOTORS = 256 -- projectiles with a flame drawn at once
+local motors = {}      -- proID -> {opts = , throttle = , last = throttle a frame ago, frame = , pos, dir, vel}
+
 local jets = {}      -- key -> {unitID = , endFrame = , shimmer = , data = instance values (rockets)}
 local shimmerCount = 0 -- jets with a distortion (heat shimmer) part
 local shimmerShader
@@ -457,8 +486,9 @@ function Jets.Init()
 	local LuaShader = gl.LuaShader
 	local engineDefs = LuaShader.GetEngineUniformBufferDefs()
 	local useQuat = (Engine.FeatureSupport and Engine.FeatureSupport.transformsInGL4) and "1" or "0"
-	local defines = LuaShader.CreateShaderDefinesString({ USEQUATERNIONS = useQuat, SHIMMER = 0, ROCKET_QUAD = "3.6" })
-	local shimmerDefines = LuaShader.CreateShaderDefinesString({ USEQUATERNIONS = useQuat, SHIMMER = 1, ROCKET_QUAD = "3.6" })
+	local defines = LuaShader.CreateShaderDefinesString({ USEQUATERNIONS = useQuat, SHIMMER = 0, ROCKET_QUAD = "3.6", PROJECTILE = 0 })
+	local motorDefines = LuaShader.CreateShaderDefinesString({ USEQUATERNIONS = useQuat, SHIMMER = 0, ROCKET_QUAD = "3.6", PROJECTILE = 1 })
+	local shimmerDefines = LuaShader.CreateShaderDefinesString({ USEQUATERNIONS = useQuat, SHIMMER = 1, ROCKET_QUAD = "3.6", PROJECTILE = 0 })
 	local quatDefs = (useQuat == "1") and LuaShader.GetQuaternionDefs() or ""
 	local function Fill(src, defs)
 		src = src:gsub("//__ENGINEUNIFORMBUFFERDEFS__", function() return engineDefs end)
@@ -466,17 +496,18 @@ function Jets.Init()
 		src = src:gsub("//__QUATERNIONDEFS__", function() return quatDefs end)
 		return src
 	end
+	local jetUniforms = {
+		noiseMap = 0,
+		mask0 = 1,
+		mask1 = 2,
+		mask2 = 3,
+		mask3 = 4,
+		heightMap = 6,
+	}
 	jetShader = LuaShader({
 		vertex = Fill(vsSrc),
 		fragment = Fill(fsSrc),
-		uniformInt = {
-			noiseMap = 0,
-			mask0 = 1,
-			mask1 = 2,
-			mask2 = 3,
-			mask3 = 4,
-			heightMap = 6,
-		},
+		uniformInt = jetUniforms,
 	}, "MCL Jets GL4")
 	if not jetShader:Initialize() then
 		spEcho("fx_jets_gl4: failed to compile the jet shader, jets disabled")
@@ -551,6 +582,29 @@ function Jets.Init()
 	jetTable.primitiveType = GL.TRIANGLES
 	jetTable.vertexVBO = quadVBO -- so a resize rebuilds the VAO with the quad attached
 	jetTable.VAO = IVT.makeVAOandAttach(quadVBO, jetTable.instanceVBO)
+
+	-- flames on projectiles; unit jets still work without them
+	motorShader = LuaShader({
+		vertex = Fill(vsSrc, motorDefines),
+		fragment = Fill(fsSrc, motorDefines),
+		uniformInt = jetUniforms,
+	}, "MCL Missile Motors GL4")
+	if not motorShader:Initialize() then
+		spEcho("fx_jets_gl4: failed to compile the missile motor shader, no missile flames")
+		motorShader = nil
+		return true
+	end
+	local motorLayout = {}
+	for i, attrib in ipairs(layout) do motorLayout[i] = attrib end
+	motorLayout[5] = { id = 5, name = "motorPos", size = 4 }
+	motorLayout[9] = { id = 9, name = "motorVel", size = 4 }
+	motorTable = IVT.makeInstanceVBOTable(motorLayout, MAX_MOTORS, "MCL missile motors GL4")
+	if motorTable then
+		motorTable.numVertices = 18
+		motorTable.primitiveType = GL.TRIANGLES
+		motorTable.vertexVBO = quadVBO
+		motorTable.VAO = IVT.makeVAOandAttach(quadVBO, motorTable.instanceVBO)
+	end
 	return true
 end
 
@@ -653,6 +707,50 @@ function Jets.SetThrottle(key, target, frames)
 	return true
 end
 
+-- Rocket flame on a projectile (opts as for Jets.Add with rocket = true). Has to be called
+-- every game frame the flame is to be seen: position and unit direction of the missile,
+-- its velocity per frame, and the throttle. A motor that gets no call goes out.
+function Jets.SetMotor(proID, opts, x, y, z, dx, dy, dz, vx, vy, vz, throttle)
+	if not motorTable then return end
+	local m = motors[proID]
+	if not m then
+		m = { throttle = 0 }
+		motors[proID] = m
+	end
+	m.opts, m.frame = opts, spGetGameFrame()
+	m.last, m.throttle = m.throttle, throttle
+	m.x, m.y, m.z, m.dx, m.dy, m.dz, m.vx, m.vy, m.vz = x, y, z, dx, dy, dz, vx, vy, vz
+end
+
+local function UpdateMotors(frame)
+	if not motorTable then return end
+	local data = motorTable.instanceData
+	local step = motorTable.instanceStep
+	local n = 0
+	for proID, m in pairs(motors) do
+		if m.frame ~= frame then
+			motors[proID] = nil
+		elseif n < MAX_MOTORS then
+			local o = n * step
+			n = n + 1
+			local opts = m.opts
+			local color, tail = Opt(opts, "color"), Opt(opts, "tailColor")
+			data[o + 1], data[o + 2] = Opt(opts, "width"), Opt(opts, "length")
+			data[o + 3], data[o + 4] = 0, INFINITE
+			data[o + 5], data[o + 6], data[o + 7], data[o + 8] = -m.dx, -m.dy, -m.dz, 0
+			data[o + 9], data[o + 10], data[o + 11], data[o + 12] = color[1], color[2], color[3], 1
+			data[o + 13] = NO_PIECE
+			data[o + 14], data[o + 15], data[o + 16], data[o + 17] = m.x, m.y, m.z, (proID * 0.381) % 1
+			data[o + 18], data[o + 19], data[o + 20], data[o + 21] = 0, Opt(opts, "nozzleOffset"), 1, 0
+			data[o + 22], data[o + 23], data[o + 24], data[o + 25] = m.last, m.throttle, frame, 1
+			data[o + 26], data[o + 27], data[o + 28], data[o + 29] = tail[1], tail[2], tail[3], Opt(opts, "diamonds")
+			data[o + 30], data[o + 31], data[o + 32], data[o + 33] = m.vx, m.vy, m.vz, 0
+		end
+	end
+	motorTable.usedElements = n
+	if n > 0 then IVT.uploadAllElements(motorTable) end
+end
+
 function Jets.Remove(key)
 	local jet = jets[key]
 	if not jet then return end
@@ -699,6 +797,7 @@ end
 function Jets.Update(frame)
 	if not jetTable then return end
 	SweepDead(frame, unitJets, Jets.RemoveUnit)
+	UpdateMotors(frame)
 	local expired
 	for key, jet in pairs(jets) do
 		if jet.endFrame <= frame then
@@ -716,7 +815,8 @@ end
 --------------------------------------------------------------------------------
 
 function Jets.Draw()
-	if not jetTable or jetTable.usedElements == 0 then return end
+	local hasMotors = motorTable and motorTable.usedElements > 0
+	if not jetTable or (jetTable.usedElements == 0 and not hasMotors) then return end
 	gl.Culling(false)
 	gl.DepthTest(true)
 	gl.DepthMask(false)
@@ -729,6 +829,11 @@ function Jets.Draw()
 	jetShader:Activate()
 	IVT.drawInstanceVBO(jetTable)
 	jetShader:Deactivate()
+	if hasMotors then
+		motorShader:Activate()
+		IVT.drawInstanceVBO(motorTable)
+		motorShader:Deactivate()
+	end
 	gl.Texture(6, false)
 	for i = 0, MAX_MASKS do
 		gl.Texture(i, false)
@@ -761,6 +866,13 @@ function Jets.Shutdown()
 		if jetTable.instanceVBO then jetTable.instanceVBO:Delete() end
 		jetTable = nil
 	end
+	if motorTable then
+		if motorTable.VAO then motorTable.VAO:Delete() end
+		if motorTable.instanceVBO then motorTable.instanceVBO:Delete() end
+		motorTable = nil
+	end
+	if motorShader then motorShader:Finalize(); motorShader = nil end
+	motors = {}
 	if quadVBO then quadVBO:Delete(); quadVBO = nil end
 	if jetShader then jetShader:Finalize(); jetShader = nil end
 	if shimmerShader then shimmerShader:Finalize(); shimmerShader = nil end

@@ -1,87 +1,133 @@
 [ArrowIVTrail]
 {
+	// Arrow IV: one puff of a thin, sooty streak that is gone soon after the missile.
+	// LuaRules/Gadgets/fx_emitSfx.lua lays these evenly along the flight path (arrowMotor in
+	// fx_projectile_fxs.lua). d, the damage, is the trail size and dir runs along the flame.
 	usedefaultexplosions=0;
-   [flame]
+	[smoke]
 	{
 		class=CSimpleParticleSystem;
 		[properties]
 		{
-		sizeGrowth=0.75;
-		sizeMod=1.0;
-		pos=0, 1, 0; 
-		gravity=0, 0, 0;
-		
-		Texture=smokesmall;
-		airdrag=0.87;
-		colorMap=1 1 1 1    0.8 0.8 0.6 1    0.7 0.7 0.5 1;
-
-		particleLifeSpread=5; 
-		particleSpeedSpread=5;  
-		particleSizeSpread=1;   
-		
-		particleLife=5;
-		numParticles=2; 
-		particleSpeed=0; 
-		particleSize=4;
-		
-		
-		emitVector=0, 0, -1; 
-		emitRot=5;
-		emitRotSpread=0; 
-		directional=0; 
-		}
-	air=1;
-	water=1;
-	ground=1;
-	count=1;
-	}
-   
-   [glow]
-   {
-   class=heatcloud;
-
-      [properties]
-            {
-			alwaysVisible=1;
-			texture=smokesmall;
-            heat = 10;
-            maxheat = 15;
-            heatFalloff = 1.2;
-
-            size = 3;
-            sizeGrowth = 8;
-
-            pos = r-2 r2, 5, r-2 r2;
-            speed=0, 1 0, 0;
-            }
-		air=1;
-        water=1;
-        ground=1;
-        count=1;
-   } 
-   
-	[smoke] {
-		class=CSimpleParticleSystem;
-		[properties]{
-			sizeGrowth=2.0;
-			sizeMod=1;
-			pos=0, 0, 0;
-			gravity=0, 1, 0;
-			colorMap=0.7 0.7 0.7 0.9  0.3 0.3 0.3 0.5  0 0 0 0;
-			Texture=smokesmall;
-			airdrag=0.5;
-			particleLife=30;
-			particleLifeSpread=30;
+			sizeMod=1.0;
+			airdrag=0.9;
 			numParticles=1;
-			particleSpeed=20;
-			particleSpeedSpread=20;
-			particleSize=20;
-			particleSizeSpread=20;
 			emitVector=dir;
-			emitRot=180;
-			emitRotSpread=10;
-			directional=1;
-			alwaysVisible=0;
+			emitRot=0;
+			directional=0;
+			Texture=GenericSmokeCloud;
+			rotParams=-1.2 r2.4, 0, -180 r360;
+			sizeGrowth=0 d0.03 r0.15;
+			pos=r-2.5 r2.5, r-2.5 r2.5, r-2.5 r2.5;
+			gravity=0, 0.01, 0;
+			colorMap=0.04 0.025 0.015 0.05   0.14 0.115 0.095 0.50   0.125 0.11 0.10 0.46   0.09 0.085 0.08 0.32   0.045 0.043 0.04 0.15   0 0 0 0;
+			particleLife=32;
+			particleLifeSpread=26;
+			particleSpeed=0 d0.03;
+			particleSpeedSpread=0 d0.05;
+			emitRotSpread=90;
+			particleSize=0 d0.55;
+			particleSizeSpread=0 d0.6;
+		}
+		air=1;
+		water=1;
+		ground=1;
+		count=1;
+	}
+	[afterglow]
+	{
+		class=CSimpleParticleSystem;
+		[properties]
+		{
+			sizeMod=1.0;
+			airdrag=0.88;
+			numParticles=1;
+			emitVector=dir;
+			emitRot=0;
+			directional=0;
+			Texture=GenericSmokeCloud;
+			rotParams=-3 r6, 0, -180 r360;
+			sizeGrowth=0 d0.03;
+			pos=r-2 r2, r-2 r2, r-2 r2;
+			gravity=0, 0, 0;
+			colorMap=0.06 0.022 0.005 0.002   0.22 0.06 0.01 0.01   0.05 0.01 0.001 0.005   0 0 0 0;
+			particleLife=4;
+			particleLifeSpread=4;
+			particleSpeed=0 d0.05;
+			particleSpeedSpread=0 d0.05;
+			emitRotSpread=20;
+			particleSize=0 d0.5;
+			particleSizeSpread=0 d0.6;
+		}
+		air=1;
+		water=1;
+		ground=1;
+		count=1;
+	}
+}
+
+[CruiseMissileTrail]
+{
+	// Cruise Missile: one puff of a thick white column that swells and hangs in the air for
+	// several seconds. Laid by fx_emitSfx.lua as above (cruiseMotor).
+	usedefaultexplosions=0;
+	alwaysvisible=1;
+	[smoke]
+	{
+		class=CSimpleParticleSystem;
+		[properties]
+		{
+			alwaysvisible=1;
+			sizeMod=0.985;
+			airdrag=0.9;
+			numParticles=2;
+			emitVector=dir;
+			emitRot=0;
+			directional=0;
+			Texture=GenericSmokeCloud;
+			rotParams=-0.8 r1.6, 0, -180 r360;
+			sizeGrowth=0 d0.036 r0.2;
+			pos=r-6 r6, r-6 r6, r-6 r6;
+			gravity=0, 0.004, 0;
+			colorMap=0.10 0.10 0.10 0.05   0.50 0.49 0.48 0.48   0.70 0.69 0.69 0.70   0.72 0.72 0.72 0.74   0.69 0.69 0.70 0.71   0.66 0.66 0.67 0.68   0.62 0.62 0.64 0.64   0.57 0.57 0.59 0.59   0.52 0.52 0.54 0.54   0.46 0.46 0.48 0.48   0.40 0.40 0.42 0.42   0.33 0.33 0.35 0.35   0.26 0.26 0.27 0.28   0.19 0.19 0.20 0.21   0.12 0.12 0.13 0.13   0.06 0.06 0.06 0.06   0 0 0 0;
+			particleLife=220;
+			particleLifeSpread=130;
+			particleSpeed=0 d0.03;
+			particleSpeedSpread=0 d0.05;
+			emitRotSpread=90;
+			particleSize=0 d0.5;
+			particleSizeSpread=0 d0.5;
+		}
+		air=1;
+		water=1;
+		ground=1;
+		count=1;
+	}
+	[freshsmoke]
+	{
+		class=CSimpleParticleSystem;
+		[properties]
+		{
+			alwaysvisible=1;
+			sizeMod=1.0;
+			airdrag=0.88;
+			numParticles=1;
+			emitVector=dir;
+			emitRot=0;
+			directional=0;
+			Texture=GenericSmokeCloud;
+			rotParams=-3 r6, 0, -180 r360;
+			sizeGrowth=0 d0.05;
+			pos=r-1 r1, r-1 r1, r-1 r1;
+			gravity=0, 0, 0;
+			colorMap=0.20 0.20 0.22 0.10   0.34 0.31 0.29 0.24   0.24 0.22 0.21 0.20   0 0 0 0;
+			particleLife=22;
+			particleLifeSpread=10;
+			particleSpeed=0 d0.03;
+			particleSpeedSpread=0 d0.03;
+			emitRotSpread=90;
+			particleSize=0 d0.42;
+			particleSizeSpread=0 d0.3;
 		}
 		air=1;
 		water=1;

@@ -29,6 +29,7 @@ for id, wd in pairs(WeaponDefs) do
 			local fxList = {}
 			for i, effect in pairs(effects) do
 				fxList[i] = fxs[effect]
+				if fxs[effect] then fxs[effect].name = effect end
 			end
 			weaponsWithFX[id] = fxList
 		end
@@ -49,6 +50,10 @@ function gadget:ProjectileCreated(proID, proOwnerID, weaponID)
 	if weaponsWithFX[weaponID] then
 		projectiles[proID] = true
 		SendToUnsynced("fxProjectiles_AddProjectile", proID, proOwnerID, weaponID)
+		for _, fx in pairs(weaponsWithFX[weaponID]) do
+			-- rocket motors (flame, smoke trail and launch dust) are run by fx_emitSfx.lua
+			if fx.class == "AirJet" then GG.AddRocketMotor(proID, proOwnerID, weaponID, fx.name) end
+		end
 	end
 end	
 

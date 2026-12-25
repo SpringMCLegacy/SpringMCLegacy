@@ -2,7 +2,6 @@ local ArrowIV = Weapon:New{
 	name                    = "Arrow Missile",
 	weaponType              = "MissileLauncher",
 	explosionGenerator    	= "custom:HE_XLARGE",
-	cegTag					= "ArrowIVTrail",
 	smokeTrail				= false,
 	soundHit              	= [[Arrow_Hit]],
 	soundStart            	= [[Arrow_Fire]],
@@ -35,7 +34,7 @@ local ArrowIV = Weapon:New{
 	customparams = {
 		heatgenerated		= 10,--10/sec
 		cegflare			= "ARROW_MUZZLEFLASH",
-		projectilelups		= {"missileEngineLarge"},
+		projectilelups		= {"arrowMotor"}, -- flame and smoke trail
 		weaponclass			= "arrowiv",
 		ammotype			= "arrow",
 		shockwave			= true,
@@ -80,10 +79,12 @@ local ArrowIV_Cluster = ArrowIV:New{
 	model					= "Weapons/ArrowIV_Cluster.s3o",
 	trajectoryHeight		= 0.75, -- bomblets keep the old value
 	explosionGenerator    	= "custom:HE_SMALL",
+	cegTag					= "LRMTrail",
 	damage = {
 		default = 100, -- all the bewm bewm is gone
 	},
 	customparams = {
+		projectilelups		= {"missileEngine"},
 		shockwave			= false,
 	},
 }
