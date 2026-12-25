@@ -196,12 +196,13 @@
 			white-space: nowrap;
 		}
 
-		/* paper doll */
+		/* damage display: the unit itself, drawn by mcl_gui_unitcard.lua */
 		#doll { left: 0; top: 10%; width: 50%; height: 50%; }
-		.part {
+		#doll-view {
 			position: absolute;
 			left: 5%; top: 5%;
 			width: 90%; height: 90%;
+			visibility: hidden; /* until the widget has a picture for it */
 		}
 		#heat-screen {
 			position: absolute;
@@ -389,7 +390,7 @@
 			</div>
 
 			<div id="doll" class="sub mcl-window">
-				<img class="part" data-for="p : parts" data-if="p.show" data-attr-src="p.src" data-style-image-color="p.color"></img>
+				<texture id="doll-view"></texture>
 				<div id="heat-screen" data-style-image-color="screen_color">
 					<img id="warning" src="skin/infocard/warning_bar.png" data-style-image-color="warning_color"/>
 					<div id="danger" data-style-color="danger_color">{{danger_text}}</div>
