@@ -78,7 +78,7 @@ local HeavyGauss = Gauss_Class:New{
 }
 
 local SilverBullet = Gauss:New{
-	explosionGenerator    	= "custom:MG_Hit",
+	explosionGenerator    	= "custom:LBX_Hit",
 	impactOnly				= true,
 	areaOfEffect            = 1,
 	collisionSize			= 100,

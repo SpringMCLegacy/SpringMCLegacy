@@ -447,7 +447,7 @@ function hideLimbPieces(limb, hide)
 	end
 	RecursiveHide(rootPiece, hide)
 	if hide then
-		EmitSfx(rootPiece, SFX.CEG + info.numWeapons + 1)
+		GG.ExplosionFX("limbexplode", Spring.GetUnitPiecePosDir(unitID, rootPiece))
 		Explode(rootPiece, SFX.FIRE + SFX.SMOKE + SFX.RECURSIVE)
 		for id, valid in pairs(limbWeapons) do
 			if valid then

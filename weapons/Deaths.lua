@@ -15,6 +15,57 @@ local MechExplode = Death_Class:New{
 	},
 }
 
+-- Same blast damage as MechExplode, different look
+local MechExplode_Light = MechExplode:New{
+	explosionGenerator    	= "custom:MechExplode_Light",
+}
+
+local MechExplode_Heavy = MechExplode:New{
+	explosionGenerator    	= "custom:MechExplode_Heavy",
+}
+
+local MechExplode_Assault = MechExplode:New{
+	explosionGenerator    	= "custom:MechExplode_Assault",
+}
+
+local VehicleExplode_Light = MechExplode:New{
+	explosionGenerator    	= "custom:VehicleExplode_Light",
+}
+
+local VehicleExplode = MechExplode:New{
+	explosionGenerator    	= "custom:VehicleExplode",
+}
+
+local AeroExplode = MechExplode:New{
+	explosionGenerator    	= "custom:AeroExplode",
+}
+
+-- Visual only: turrets, battle armor and landing craft had no death explosion, so these deal
+-- no damage to keep the balance as it was
+local VisualDeath = Death_Class:New{
+	areaOfEffect            = 1,
+	damage = {
+		default = 0,
+	},
+}
+
+local TurretExplode = VisualDeath:New{
+	explosionGenerator    	= "custom:TurretExplode",
+}
+
+local TurretExplode_Heavy = VisualDeath:New{
+	explosionGenerator    	= "custom:TurretExplode_Heavy",
+}
+
+local DropshipExplode = VisualDeath:New{
+	explosionGenerator    	= "custom:DropshipExplode",
+}
+
+local InfantryExplode = VisualDeath:New{
+	explosionGenerator    	= "custom:InfantryExplode",
+	soundHit             	= "GEN_Explode2",
+}
+
 local OutpostExplode = Death_Class:New{
 	name                    = "Outpost Explosion",
 	explosionGenerator    	= "custom:OutpostExplode",
@@ -56,6 +107,16 @@ local Mine = Death_Class:New{
 
 return lowerkeys({ 
 	MechExplode = MechExplode,
+	MechExplode_Light = MechExplode_Light,
+	MechExplode_Heavy = MechExplode_Heavy,
+	MechExplode_Assault = MechExplode_Assault,
+	VehicleExplode_Light = VehicleExplode_Light,
+	VehicleExplode = VehicleExplode,
+	AeroExplode = AeroExplode,
+	TurretExplode = TurretExplode,
+	TurretExplode_Heavy = TurretExplode_Heavy,
+	DropshipExplode = DropshipExplode,
+	InfantryExplode = InfantryExplode,
 	OutpostExplode = OutpostExplode,
 	MeltDown = MeltDown,
 	DFA = DFA,

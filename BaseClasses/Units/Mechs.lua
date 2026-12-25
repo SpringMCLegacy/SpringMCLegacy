@@ -44,6 +44,7 @@ local Mech = Unit:New{
 }
 
 local Light = Mech:New{
+	explodeAs          	= "mechexplode_light",
 	iconType			= "light",
 	footprintX			= 1,
 	footprintZ 			= 1,
@@ -58,6 +59,7 @@ local Medium = Mech:New{
 }
 
 local Heavy = Mech:New{
+	explodeAs          	= "mechexplode_heavy",
 	iconType			= "heavy",
 	footprintX			= 3,
 	footprintZ 			= 3,
@@ -65,6 +67,7 @@ local Heavy = Mech:New{
 }
 
 local Assault = Mech:New{
+	explodeAs          	= "mechexplode_assault",
 	iconType			= "assault",
 	footprintX			= 3,
 	footprintZ 			= 3,

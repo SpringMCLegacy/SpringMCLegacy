@@ -1,140 +1,470 @@
-[Laser_Large] {
+[Laser_Large] // Laser hits: beam and pulse versions, tinted to the beam colour
+{
 	usedefaultexplosions=0;
-	[smoke] {
+	[flash] {
 		class=CSimpleParticleSystem;
-		[properties]{
-			sizeGrowth=1.2 r1.2;
-			sizeMod=0.5;
+		[properties] {
+			alwaysvisible=1;
+			Texture=heatcloud;
+			colorMap=1 1 1 0.01  0.36 0.15 0.60 0.01  0.15 0.06 0.25 0.01  0 0 0 0;
 			pos=0, 0, 0;
 			emitVector=0, 1, 0;
-			gravity=0, 0, 0;
-			colorMap=0.5 0.5 0.5 1  0 0 0 0;
-			Texture=smokesmall;
-			airdrag=0.75;
-			particleLife=12;
-			particleLifeSpread=4;
-			numParticles=8;
-			particleSpeed=1.25;
-			particleSpeedSpread=0.75;
-			particleSize=1;
-			particleSizeSpread=0;
 			emitRot=0;
-			emitRotSpread=90;
+			emitRotSpread=0;
+			gravity=0, 0, 0;
+			airdrag=1;
+			particleLife=7;
+			particleLifeSpread=0;
+			numParticles=1;
+			particleSpeed=0;
+			particleSpeedSpread=0;
+			particleSize=4.4;
+			particleSizeSpread=0;
+			sizeGrowth=0.264;
+			sizeMod=1;
 			directional=0;
-			alwaysVisible=0;
 		}
+		ground=1;
 		air=1;
 		water=1;
-		ground=1;
 		count=1;
 	}
-	
-	[pikes] {
-		class=CExploSpikeProjectile;
-		[properties] {
-			dir= -1 r2, -1 r2, -1 r2;
-			width=2;
-			length=1;
-			lengthGrowth=1;
-			alpha=1;
-			alphadecay=0.125;
-			color=1,0.75,0.5;
-			alwaysVisible=1;
-		}
-		air=1;
-		water=1;
-		ground=1;
-		count=8; 
-	}
-	
-	[hit] {
-		class=CExpGenSpawner;
-		[properties]{
-			pos=0, 0,  0;
-			delay=0;				
-			explosionGenerator=custom:Laser_Large_Hit;
-		}
-		unit=1;
-		count=1;
-	}
-	
-	[miss] {
-		class=CExpGenSpawner;
-		[properties]{
-			pos=0, 0,  0;
-			delay=0;				
-			explosionGenerator=custom:Laser_Large_Miss;
-		}
-		nounit=1;
-		count=1;
-	}
-	
-	[groundflash] {
-		flashsize=6;
-		flashalpha=0.75;
-		circlegrowth=10;
-		circlealpha=0;
-		ttl=42;
-		color=1,0.65,0.5;
-	}
-}
-
-[Laser_Large_Hit] {
 	[sparks] {
 		class=CSimpleParticleSystem;
-		[properties]
-		{
-			sizeGrowth=0;
-			sizeMod=1.0;
+		[properties] {
+			alwaysvisible=1;
+			Texture=plasma;
+			colorMap=1 0.85 0.6 0.01  1 0.55 0.2 0.01  0 0 0 0;
 			pos=0, 1, 0;
 			emitVector=0, 1, 0;
-			gravity=0, -0.1, 0;
-			colorMap=1 0.75 0.5 0.01   1 0.75 0.5 0.01   0 0 0 0;
-			Texture=plasma;
-			airdrag=0.95;
-			particleLife=32;
-			particleLifeSpread=0;
-			numParticles=16;
-			particleSpeed=0.5;
-			particleSpeedSpread=2;
-			particleSize=0.5;
-			particleSizeSpread=1;
 			emitRot=0;
-			emitRotSpread=90;
+			emitRotSpread=85;
+			gravity=0, -0.1, 0;
+			airdrag=0.95;
+			particleLife=20;
+			particleLifeSpread=10;
+			numParticles=6;
+			particleSpeed=0.92;
+			particleSpeedSpread=2.6399999999999997;
+			particleSize=0.7;
+			particleSizeSpread=1.17;
+			sizeGrowth=0;
+			sizeMod=1;
+			directional=1;
+		}
+		ground=1;
+		air=1;
+		water=1;
+		count=1;
+	}
+	[slag] {
+		class=CSimpleParticleSystem;
+		[properties] {
+			alwaysvisible=1;
+			Texture=longshot;
+			colorMap=1 0.9 0.5 0.03  1 0.5 0.1 0.01  0 0 0 0;
+			pos=0, 0, 0;
+			emitVector=0, 1, 0;
+			emitRot=30;
+			emitRotSpread=15;
+			gravity=0, 0, 0;
+			airdrag=0.8;
+			particleLife=8;
+			particleLifeSpread=0;
+			numParticles=3;
+			particleSpeed=2;
+			particleSpeedSpread=2.8;
+			particleSize=4.8;
+			particleSizeSpread=2.4;
+			sizeGrowth=0.4;
+			sizeMod=0.75;
 			directional=1;
 		}
 		air=1;
-		water=1;
 		ground=1;
 		count=1;
 	}
-}
-
-[Laser_Large_Miss] {
+	[wisp] {
+		class=CSimpleParticleSystem;
+		[properties] {
+			alwaysvisible=1;
+			Texture=explosmoke1;
+			colorMap=0 0 0 0  0.15 0.15 0.15 0.3  0.105 0.105 0.105 0.21  0 0 0 0;
+			pos=0 r0, 0 r0, 0 r0;
+			emitVector=0, 1, 0;
+			emitRot=0;
+			emitRotSpread=25;
+			gravity=0, 0.02, 0;
+			airdrag=0.97;
+			particleLife=24;
+			particleLifeSpread=8;
+			numParticles=1;
+			particleSpeed=0.3;
+			particleSpeedSpread=0.6;
+			particleSize=6.2;
+			particleSizeSpread=3.5;
+			sizeGrowth=0.07;
+			sizeMod=1;
+			directional=0;
+			animParams=8,8,32;
+			rotParams=-20 r40, 0, -35 r70;
+		}
+		ground=1;
+		air=1;
+		water=1;
+		count=1;
+	}
 	[steam] {
 		class=CSimpleParticleSystem;
-		[properties]{
-			sizeGrowth=1 r1;
-			sizeMod=0.5;
+		[properties] {
+			alwaysvisible=1;
+			Texture=smokesmall;
+			colorMap=0.6 0.6 0.6 0.7  0 0 0 0;
 			pos=0, 0, 0;
 			emitVector=0, 1, 0;
-			gravity=0, 0, 0;
-			colorMap=0.8 0.8 0.8 1  0.8 0.8 0.8 0;
-			Texture=smokesmall;
-			airdrag=0.75;
-			particleLife=12;
-			particleLifeSpread=4;
-			numParticles=8;
-			particleSpeed=1;
-			particleSpeedSpread=0.5;
-			particleSize=1;
-			particleSizeSpread=0;
 			emitRot=0;
-			emitRotSpread=90;
+			emitRotSpread=50;
+			gravity=0, 0, 0;
+			airdrag=0.85;
+			particleLife=14;
+			particleLifeSpread=5;
+			numParticles=5;
+			particleSpeed=0.8;
+			particleSpeedSpread=0.6;
+			particleSize=2.4;
+			particleSizeSpread=0;
+			sizeGrowth=0.5;
+			sizeMod=1;
 			directional=0;
-			alwaysVisible=0;
 		}
 		water=1;
 		count=1;
+	}
+	[groundflash] {
+		flashsize=13;
+		flashalpha=0.4;
+		circlegrowth=0;
+		circlealpha=0;
+		ttl=10;
+		color=0.6,0.25,1;
+	}
+}
+
+[Laser_Large_Pulse] {
+	usedefaultexplosions=0;
+	[flash] {
+		class=CSimpleParticleSystem;
+		[properties] {
+			alwaysvisible=1;
+			Texture=heatcloud;
+			colorMap=1 1 1 0.01  0.36 0.15 0.60 0.01  0.15 0.06 0.25 0.01  0 0 0 0;
+			pos=0, 0, 0;
+			emitVector=0, 1, 0;
+			emitRot=0;
+			emitRotSpread=0;
+			gravity=0, 0, 0;
+			airdrag=1;
+			particleLife=4;
+			particleLifeSpread=0;
+			numParticles=1;
+			particleSpeed=0;
+			particleSpeedSpread=0;
+			particleSize=6.4;
+			particleSizeSpread=0;
+			sizeGrowth=0.384;
+			sizeMod=1;
+			directional=0;
+		}
+		ground=1;
+		air=1;
+		water=1;
+		count=1;
+	}
+	[sparks] {
+		class=CSimpleParticleSystem;
+		[properties] {
+			alwaysvisible=1;
+			Texture=plasma;
+			colorMap=1 0.85 0.6 0.01  1 0.55 0.2 0.01  0 0 0 0;
+			pos=0, 1, 0;
+			emitVector=0, 1, 0;
+			emitRot=0;
+			emitRotSpread=85;
+			gravity=0, -0.1, 0;
+			airdrag=0.95;
+			particleLife=20;
+			particleLifeSpread=10;
+			numParticles=8;
+			particleSpeed=1.34;
+			particleSpeedSpread=3.84;
+			particleSize=0.7;
+			particleSizeSpread=1.17;
+			sizeGrowth=0;
+			sizeMod=1;
+			directional=1;
+		}
+		ground=1;
+		air=1;
+		water=1;
+		count=1;
+	}
+	[slag] {
+		class=CSimpleParticleSystem;
+		[properties] {
+			alwaysvisible=1;
+			Texture=longshot;
+			colorMap=1 0.9 0.5 0.03  1 0.5 0.1 0.01  0 0 0 0;
+			pos=0, 0, 0;
+			emitVector=0, 1, 0;
+			emitRot=30;
+			emitRotSpread=15;
+			gravity=0, 0, 0;
+			airdrag=0.8;
+			particleLife=8;
+			particleLifeSpread=0;
+			numParticles=3;
+			particleSpeed=2;
+			particleSpeedSpread=2.8;
+			particleSize=4.8;
+			particleSizeSpread=2.4;
+			sizeGrowth=0.4;
+			sizeMod=0.75;
+			directional=1;
+		}
+		air=1;
+		ground=1;
+		count=1;
+	}
+	[wisp] {
+		class=CSimpleParticleSystem;
+		[properties] {
+			alwaysvisible=1;
+			Texture=explosmoke1;
+			colorMap=0 0 0 0  0.15 0.15 0.15 0.3  0.105 0.105 0.105 0.21  0 0 0 0;
+			pos=0 r0, 0 r0, 0 r0;
+			emitVector=0, 1, 0;
+			emitRot=0;
+			emitRotSpread=25;
+			gravity=0, 0.02, 0;
+			airdrag=0.97;
+			particleLife=24;
+			particleLifeSpread=8;
+			numParticles=1;
+			particleSpeed=0.3;
+			particleSpeedSpread=0.6;
+			particleSize=6.2;
+			particleSizeSpread=3.5;
+			sizeGrowth=0.07;
+			sizeMod=1;
+			directional=0;
+			animParams=8,8,32;
+			rotParams=-20 r40, 0, -35 r70;
+		}
+		ground=1;
+		air=1;
+		water=1;
+		count=1;
+	}
+	[steam] {
+		class=CSimpleParticleSystem;
+		[properties] {
+			alwaysvisible=1;
+			Texture=smokesmall;
+			colorMap=0.6 0.6 0.6 0.7  0 0 0 0;
+			pos=0, 0, 0;
+			emitVector=0, 1, 0;
+			emitRot=0;
+			emitRotSpread=50;
+			gravity=0, 0, 0;
+			airdrag=0.85;
+			particleLife=14;
+			particleLifeSpread=5;
+			numParticles=5;
+			particleSpeed=0.8;
+			particleSpeedSpread=0.6;
+			particleSize=2.4;
+			particleSizeSpread=0;
+			sizeGrowth=0.5;
+			sizeMod=1;
+			directional=0;
+		}
+		water=1;
+		count=1;
+	}
+	[pikes] {
+		class=CExploSpikeProjectile;
+		[properties] {
+			alwaysvisible=1;
+			dir=-2 r4, -2 r4, -2 r4;
+			width=0.96;
+			length=0.7;
+			lengthGrowth=0.3;
+			alpha=1;
+			alphaDecay=0.2;
+			color=0.6,0.25,1;
+		}
+		air=1;
+		ground=1;
+		unit=1;
+		count=3;
+	}
+	[groundflash] {
+		flashsize=13;
+		flashalpha=0.4;
+		circlegrowth=0;
+		circlealpha=0;
+		ttl=10;
+		color=0.6,0.25,1;
+	}
+}
+
+[Laser_Heavy] {
+	usedefaultexplosions=0;
+	[flash] {
+		class=CSimpleParticleSystem;
+		[properties] {
+			alwaysvisible=1;
+			Texture=heatcloud;
+			colorMap=1 1 1 0.01  0.60 0.54 0.18 0.01  0.25 0.23 0.07 0.01  0 0 0 0;
+			pos=0, 0, 0;
+			emitVector=0, 1, 0;
+			emitRot=0;
+			emitRotSpread=0;
+			gravity=0, 0, 0;
+			airdrag=1;
+			particleLife=7;
+			particleLifeSpread=0;
+			numParticles=1;
+			particleSpeed=0;
+			particleSpeedSpread=0;
+			particleSize=6.05;
+			particleSizeSpread=0;
+			sizeGrowth=0.363;
+			sizeMod=1;
+			directional=0;
+		}
+		ground=1;
+		air=1;
+		water=1;
+		count=1;
+	}
+	[sparks] {
+		class=CSimpleParticleSystem;
+		[properties] {
+			alwaysvisible=1;
+			Texture=plasma;
+			colorMap=1 0.85 0.6 0.01  1 0.55 0.2 0.01  0 0 0 0;
+			pos=0, 1, 0;
+			emitVector=0, 1, 0;
+			emitRot=0;
+			emitRotSpread=85;
+			gravity=0, -0.1, 0;
+			airdrag=0.95;
+			particleLife=20;
+			particleLifeSpread=10;
+			numParticles=8;
+			particleSpeed=1.11;
+			particleSpeedSpread=3.1799999999999997;
+			particleSize=0.86;
+			particleSizeSpread=1.44;
+			sizeGrowth=0;
+			sizeMod=1;
+			directional=1;
+		}
+		ground=1;
+		air=1;
+		water=1;
+		count=1;
+	}
+	[slag] {
+		class=CSimpleParticleSystem;
+		[properties] {
+			alwaysvisible=1;
+			Texture=longshot;
+			colorMap=1 0.9 0.5 0.03  1 0.5 0.1 0.01  0 0 0 0;
+			pos=0, 0, 0;
+			emitVector=0, 1, 0;
+			emitRot=30;
+			emitRotSpread=15;
+			gravity=0, 0, 0;
+			airdrag=0.8;
+			particleLife=8;
+			particleLifeSpread=0;
+			numParticles=3;
+			particleSpeed=2;
+			particleSpeedSpread=3.8499999999999996;
+			particleSize=6.6;
+			particleSizeSpread=3.3;
+			sizeGrowth=0.4;
+			sizeMod=0.75;
+			directional=1;
+		}
+		air=1;
+		ground=1;
+		count=1;
+	}
+	[wisp] {
+		class=CSimpleParticleSystem;
+		[properties] {
+			alwaysvisible=1;
+			Texture=explosmoke1;
+			colorMap=0 0 0 0  0.15 0.15 0.15 0.3  0.105 0.105 0.105 0.21  0 0 0 0;
+			pos=0 r0, 0 r0, 0 r0;
+			emitVector=0, 1, 0;
+			emitRot=0;
+			emitRotSpread=25;
+			gravity=0, 0.02, 0;
+			airdrag=0.97;
+			particleLife=24;
+			particleLifeSpread=8;
+			numParticles=1;
+			particleSpeed=0.3;
+			particleSpeedSpread=0.6;
+			particleSize=8.5;
+			particleSizeSpread=4.8;
+			sizeGrowth=0.1;
+			sizeMod=1;
+			directional=0;
+			animParams=8,8,32;
+			rotParams=-20 r40, 0, -35 r70;
+		}
+		ground=1;
+		air=1;
+		water=1;
+		count=1;
+	}
+	[steam] {
+		class=CSimpleParticleSystem;
+		[properties] {
+			alwaysvisible=1;
+			Texture=smokesmall;
+			colorMap=0.6 0.6 0.6 0.7  0 0 0 0;
+			pos=0, 0, 0;
+			emitVector=0, 1, 0;
+			emitRot=0;
+			emitRotSpread=50;
+			gravity=0, 0, 0;
+			airdrag=0.85;
+			particleLife=14;
+			particleLifeSpread=5;
+			numParticles=5;
+			particleSpeed=0.8;
+			particleSpeedSpread=0.6;
+			particleSize=3.3;
+			particleSizeSpread=0;
+			sizeGrowth=0.5;
+			sizeMod=1;
+			directional=0;
+		}
+		water=1;
+		count=1;
+	}
+	[groundflash] {
+		flashsize=18;
+		flashalpha=0.4;
+		circlegrowth=0;
+		circlealpha=0;
+		ttl=10;
+		color=1,0.9,0.3;
 	}
 }

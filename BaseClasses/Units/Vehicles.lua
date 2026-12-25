@@ -19,7 +19,7 @@ local Vehicle = Unit:New{
 local Tank = Vehicle:New{
 	category 			= "tank ground notbeacon",
 	corpse				= "<NAME>_x",
-	explodeAs          	= "mechexplode",
+	explodeAs          	= "vehicleexplode",
 	leaveTracks			= true,	
 	movementClass   	= "TANK",
 	noChaseCategory		= "beacon air",
@@ -32,6 +32,7 @@ local Tank = Vehicle:New{
 }
 
 local LightTank = Tank:New{
+	explodeAs          	= "vehicleexplode_light",
 	footprintX			= 2, 
 	footprintZ 			= 2,
 	trackType			= "Thin",

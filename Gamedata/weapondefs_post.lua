@@ -99,6 +99,11 @@ for weapName, wd in pairs(WeaponDefs) do
 	if cp.scarscale and not wd.scardiameter then
 		wd.scardiameter = (wd.craterareaofeffect or wd.areaofeffect or 8) * tonumber(cp.scarscale)
 	end
+	-- the explosion's name, for the GL4 explosions (LuaRules/Configs/fx_explosion_fxs.lua)
+	if wd.explosiongenerator then
+		cp.explosionfx = wd.explosiongenerator:lower():gsub("^custom:", "")
+		wd.customparams = cp
+	end
 	cp.textcolour = WeaponColour(weapName)
 	-- remove the functions so Spring doesn't complain about invalid tags
 	for _, f in pairs(FUNCTIONS_TO_REMOVE) do
@@ -144,7 +149,7 @@ for unitName, ud in pairs(UnitDefs) do
 			cp.maxrange = maxrange
 		end
 		if cp.baseclass == "mech" or cp.baseclass == "vehicle" or cp.baseclass == "vtol" or cp.baseclass == "aero" then
-			table.insert(ud.sfxtypes.explosiongenerators, "custom:HE_Large")
+			table.insert(ud.sfxtypes.explosiongenerators, "custom:LimbExplode")
 			table.insert(ud.sfxtypes.explosiongenerators, "custom:BlackSmoke")
 			table.insert(ud.sfxtypes.explosiongenerators, "custom:Sparks")
 			if ud.corpse and not FeatureDefs[ud.corpse] then -- don't override existing corpses e.g. Bishop

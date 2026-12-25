@@ -1,6 +1,6 @@
 local LRM_Class = Weapon:New{
 	weaponType              = "MissileLauncher",
-	explosionGenerator    	= "custom:HE_SMALL",
+	explosionGenerator    	= "custom:Missile_Small",
 	--cegTag					= "LRMTrail",
 	soundHit              	= "LRM_Hit",
 	soundStart            	= "LRM_Fire",

@@ -1,0 +1,4 @@
+[LimbExplode] // fire, smoke and light: LuaRules/Configs/fx_explosion_fxs.lua; only the splash on water is left here
+{
+	usedefaultexplosions=0;
+}

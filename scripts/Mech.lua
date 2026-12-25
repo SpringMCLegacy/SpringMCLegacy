@@ -427,7 +427,7 @@ function hideLimbPieces(limb, hide, silent)
 	end
 	if hide then
 		if not silent then
-			EmitSfx(rootPiece, SFX.CEG + numWeapons + 1)
+			GG.ExplosionFX("limbexplode", Spring.GetUnitPiecePosDir(unitID, rootPiece))
 			Explode(rootPiece, SFX.FIRE + SFX.SMOKE + SFX.RECURSIVE)
 		end
 		local cookoffDamage = 0

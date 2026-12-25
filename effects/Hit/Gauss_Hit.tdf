@@ -4,6 +4,7 @@
 	[debris] {
     class=CSimpleParticleSystem;
     [properties]{
+      alwaysvisible=1;
       sizeGrowth=0;
       sizeMod=1;
       pos=0, 0, 0;
@@ -22,7 +23,6 @@
       emitRot=0;
       emitRotSpread=90;
       directional=1;
-      alwaysVisible=0;
     }
     unit=1;
     ground=1;
@@ -33,6 +33,7 @@
     class=CSimpleParticleSystem;
     [properties]
     {
+      alwaysvisible=1;
       sizeGrowth=0;
       sizeMod=1.0;
       pos=0, 1, 0;
@@ -92,6 +93,7 @@
 	[dust]{
 		class = CBitmapMuzzleFlame;  
 		[properties]{
+			alwaysvisible=1;
 			dir = -0.1 r0.2, 1, -0.1 r0.2;
 			colorMap=0.5 0.4 0.3 1  0.05 0.04 0.03 0.1;
 			size=8 r6;
@@ -109,6 +111,7 @@
 	[water]{
 		class = CBitmapMuzzleFlame;  
 		[properties]{
+			alwaysvisible=1;
 			dir = -0.1 r0.2, 1, -0.1 r0.2;
 			colorMap=0.45 0.45 0.5 0.5  0.045 0.045 0.05 0.05; 
 			size=8 r6;
@@ -128,7 +131,7 @@
 		flashalpha=1;
 		circlegrowth=10;
 		circlealpha=0;
-		ttl=56;
+		ttl=8;
 		color=1,0.75,0.5;
 	}
 	
@@ -136,6 +139,7 @@
     class=CSimpleParticleSystem;
     [properties]
     {
+      alwaysvisible=1;
       sizeGrowth=0;
       sizeMod=1.0;
       pos=0, 1, 0;
@@ -165,6 +169,7 @@
     class=CSimpleParticleSystem;
     [properties]
     {
+      alwaysvisible=1;
       sizeGrowth=0;
       sizeMod=1.0;
       pos=0, 1, 0;
@@ -196,6 +201,7 @@
 	[debris] {
     class=CSimpleParticleSystem;
     [properties]{
+      alwaysvisible=1;
       sizeGrowth=0;
       sizeMod=1;
       pos=0, 0, 0;
@@ -214,7 +220,6 @@
       emitRot=0;
       emitRotSpread=90;
       directional=1;
-      alwaysVisible=0;
     }
     unit=1;
     ground=1;
@@ -225,6 +230,7 @@
     class=CSimpleParticleSystem;
     [properties]
     {
+      alwaysvisible=1;
       sizeGrowth=0;
       sizeMod=1.0;
       pos=0, 1, 0;
@@ -284,6 +290,7 @@
 	[dust]{
 		class = CBitmapMuzzleFlame;  
 		[properties]{
+			alwaysvisible=1;
 			dir = -0.1 r0.2, 1, -0.1 r0.2;
 			colorMap=0.5 0.4 0.3 1  0.05 0.04 0.03 0.1;
 			size=6 r5;
@@ -301,6 +308,7 @@
 	[water]{
 		class = CBitmapMuzzleFlame;  
 		[properties]{
+			alwaysvisible=1;
 			dir = -0.1 r0.2, 1, -0.1 r0.2;
 			colorMap=0.45 0.45 0.5 0.5  0.045 0.045 0.05 0.05; 
 			size=6 r5;
@@ -328,6 +336,7 @@
     class=CSimpleParticleSystem;
     [properties]
     {
+      alwaysvisible=1;
       sizeGrowth=0;
       sizeMod=1.0;
       pos=0, 1, 0;
@@ -357,6 +366,7 @@
     class=CSimpleParticleSystem;
     [properties]
     {
+      alwaysvisible=1;
       sizeGrowth=0;
       sizeMod=1.0;
       pos=0, 1, 0;
@@ -388,6 +398,7 @@
 	[debris] {
     class=CSimpleParticleSystem;
     [properties]{
+      alwaysvisible=1;
       sizeGrowth=0;
       sizeMod=1;
       pos=0, 0, 0;
@@ -406,7 +417,6 @@
       emitRot=0;
       emitRotSpread=90;
       directional=1;
-      alwaysVisible=0;
     }
     unit=1;
     ground=1;
@@ -417,6 +427,7 @@
     class=CSimpleParticleSystem;
     [properties]
     {
+      alwaysvisible=1;
       sizeGrowth=0;
       sizeMod=1.0;
       pos=0, 1, 0;
@@ -476,6 +487,7 @@
 	[dust]{
 		class = CBitmapMuzzleFlame;  
 		[properties]{
+			alwaysvisible=1;
 			dir = -0.1 r0.2, 1, -0.1 r0.2;
 			colorMap=0.5 0.4 0.3 1  0.05 0.04 0.03 0.1;
 			size=10 r8;
@@ -493,6 +505,7 @@
 	[water]{
 		class = CBitmapMuzzleFlame;  
 		[properties]{
+			alwaysvisible=1;
 			dir = -0.1 r0.2, 1, -0.1 r0.2;
 			colorMap=0.45 0.45 0.5 0.5  0.045 0.045 0.05 0.05; 
 			size=10 r8;
@@ -520,6 +533,7 @@
     class=CSimpleParticleSystem;
     [properties]
     {
+      alwaysvisible=1;
       sizeGrowth=0;
       sizeMod=1.0;
       pos=0, 1, 0;
@@ -549,6 +563,7 @@
     class=CSimpleParticleSystem;
     [properties]
     {
+      alwaysvisible=1;
       sizeGrowth=0;
       sizeMod=1.0;
       pos=0, 1, 0;

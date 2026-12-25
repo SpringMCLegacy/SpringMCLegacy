@@ -1,6 +1,6 @@
 local ATM_Class = Weapon:New{
 	weaponType              = "MissileLauncher",
-	explosionGenerator    	= "custom:HE_MEDIUM",
+	explosionGenerator    	= "custom:Missile_Medium",
 	cegTag					= "ATMTrail",
 	smokeTrail				= false,
 	soundHit              	= "ATM_Hit",

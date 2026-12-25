@@ -2,7 +2,7 @@
 local Aircraft = Unit:New{
 	canFly						= true,
 	canMove 					= true,
-	explodeAs          			= "mechexplode",
+	explodeAs          			= "aeroexplode",
 	factoryHeadingTakeoff 		= false,
 	footprintX					= 2,
 	footprintZ 					= 2,

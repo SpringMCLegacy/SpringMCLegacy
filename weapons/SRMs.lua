@@ -1,6 +1,6 @@
 local SRM_Class = Weapon:New{
 	weaponType              = "MissileLauncher",
-	explosionGenerator    	= "custom:HE_MEDIUM",
+	explosionGenerator    	= "custom:Missile_Medium",
 	cegTag					= "SRMTrail",
 	smokeTrail				= false,
 	soundHit              	= "SRM_Hit",

@@ -1,4 +1,5 @@
 local IS_DroST = DropShip:New{
+	explodeAs          	= "dropshipexplode",
 	name              	= "DroST II Landing Craft",
 	description         = "Cargo Landing Craft",
 	objectName        	= "Dropship/DroST.s3o", -- TODO: remove once faction textured models are available

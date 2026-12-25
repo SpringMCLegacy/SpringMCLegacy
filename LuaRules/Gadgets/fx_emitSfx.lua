@@ -332,6 +332,8 @@ else
 --   fx_distortion_gl4.lua JitterParticles2 (heat haze, ground wash, vents, overheat), explosion
 --                         shockwaves (fx_shockwaves.lua), flamer heat (fx_projectiles.lua); GG.FXDistortion
 --   fx_ribbons_gl4.lua    Ribbon (contrails, fin trails, missile / PPC / AMS trails); GG.FXRibbons
+--   fx_explosions_gl4.lua fireballs, smoke, sparks and their light (fx_shockwaves.lua, fx_explosion_fxs.lua);
+--                         GG.FXExplosions
 --   fx_shields_gl4.lua    ShieldSphere + its ShieldJitter warp (ECM bubbles)
 -- SimpleParticles2 are CEGs (synced part above), Sound plays here. The script API keeps its
 -- old names (GG.EmitLupsSfx, GG.RemoveLupsSfx, GG.EmitLupsSfxArray). GG.SetJetThrottle runs
@@ -348,6 +350,8 @@ local Ribbons = VFS.Include("LuaRules/Includes/fx_ribbons_gl4.lua")
 local ribbonsReady = false
 local Shields = VFS.Include("LuaRules/Includes/fx_shields_gl4.lua")
 local shieldsReady = false
+local Explosions = VFS.Include("LuaRules/Includes/fx_explosions_gl4.lua")
+local explosionsReady = false
 
 local namedJets = {} -- unitID -> fx id -> GL4 jet keys
 local namedDist = {} -- unitID -> fx id -> GL4 distortion handles
@@ -647,6 +651,9 @@ local function UpdateLupsSfx()
 	if distReady then
 		Distortion.Update(frame)
 	end
+	if explosionsReady then
+		Explosions.Update(frame)
+	end
 end
 
 -- extra offsets for the distortion pass: jet heat shimmer and ECM bubble warp
@@ -660,6 +667,7 @@ local function DrawJetShimmer(...)
 end
 
 function gadget:DrawWorld()
+	if explosionsReady then Explosions.Draw() end -- first: it lights the scene, not the effects below
 	-- jets first, so the distortion pass bends them too (LUPS order); drawn after it,
 	-- the plumes covered the exhaust shimmer
 	if jetsReady then Jets.Draw() end
@@ -683,6 +691,7 @@ end
 
 function gadget:ViewResize()
 	if distReady then Distortion.ViewResize() end
+	if explosionsReady then Explosions.ViewResize() end
 end
 
 function gadget:Initialize()
@@ -690,8 +699,8 @@ function gadget:Initialize()
 	gadgetHandler:AddSyncAction("fx_motor", SetMotor)
 	gadgetHandler:AddChatAction("fxdebug", FXDebug, " : toggles the GL4 distortion debug view")
 	-- pcall: a GL4 problem must not take the rest of LuaRules down with it
-	local function Start(module, label)
-		local ok, result = pcall(module.Init)
+	local function Start(module, label, config)
+		local ok, result = pcall(module.Init, config)
 		if not ok then Spring.Log(gadget:GetInfo().name, LOG.ERROR, label .. ": " .. tostring(result)) end
 		if not (ok and result) then
 			Spring.Log(gadget:GetInfo().name, LOG.WARNING, label .. " unavailable, those effects are off")
@@ -702,6 +711,8 @@ function gadget:Initialize()
 	distReady    = Start(Distortion, "GL4 distortion")
 	ribbonsReady = Start(Ribbons, "GL4 ribbons")
 	shieldsReady = Start(Shields, "GL4 ECM bubbles")
+	explosionsReady = Start(Explosions, "GL4 explosions", include("LuaRules/Configs/fx_explosion_fxs.lua"))
+	GG.FXExplosions = explosionsReady and Explosions or nil
 	GG.FXDistortion = distReady and Distortion or nil
 	GG.FXRibbons = ribbonsReady and Ribbons or nil
 	-- units that already exist (LuaRules reload)
@@ -721,6 +732,8 @@ function gadget:Shutdown()
 	if distReady then Distortion.Shutdown() end
 	if ribbonsReady then Ribbons.Shutdown() end
 	if shieldsReady then Shields.Shutdown() end
+	if explosionsReady then Explosions.Shutdown() end
+	GG.FXExplosions = nil
 	GG.FXDistortion = nil
 	GG.FXRibbons = nil
 end

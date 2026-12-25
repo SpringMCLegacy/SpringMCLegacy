@@ -1,0 +1,87 @@
+[LBX_Hit] // LB-X pellets and Silver Bullet: a rattle of sparks
+{
+	usedefaultexplosions=0;
+	[miss] {
+		class=CExpGenSpawner;
+		[properties] {
+			pos=0, 0, 0;
+			delay=0;
+			explosionGenerator=custom:MG_Miss;
+		}
+		nounit=1;
+		count=1;
+	}
+	[pikes] {
+		class=CExploSpikeProjectile;
+		[properties] {
+			alwaysvisible=1;
+			dir=-3 r6, -3 r6, -3 r6;
+			width=0.6;
+			length=0.7;
+			lengthGrowth=0.3;
+			alpha=1;
+			alphaDecay=0.22;
+			color=1,0.75,0.5;
+		}
+		air=1;
+		ground=1;
+		unit=1;
+		count=3;
+	}
+	[sparks] {
+		class=CSimpleParticleSystem;
+		[properties] {
+			alwaysvisible=1;
+			Texture=plasma;
+			colorMap=1 0.85 0.6 0.01  1 0.55 0.2 0.01  0 0 0 0;
+			pos=0, 1, 0;
+			emitVector=0, 1, 0;
+			emitRot=0;
+			emitRotSpread=80;
+			gravity=0, -0.18, 0;
+			airdrag=0.93;
+			particleLife=12;
+			particleLifeSpread=6;
+			numParticles=3;
+			particleSpeed=1.05;
+			particleSpeedSpread=3;
+			particleSize=0.54;
+			particleSizeSpread=0.9;
+			sizeGrowth=0;
+			sizeMod=1;
+			directional=1;
+		}
+		ground=1;
+		air=1;
+		water=1;
+		count=1;
+	}
+	[flash] {
+		class=CSimpleParticleSystem;
+		[properties] {
+			alwaysvisible=1;
+			Texture=heatcloud;
+			colorMap=1 0.95 0.8 0.01  1 0.7 0.35 0.01  0 0 0 0;
+			pos=0, 0, 0;
+			emitVector=0, 1, 0;
+			emitRot=0;
+			emitRotSpread=0;
+			gravity=0, 0, 0;
+			airdrag=1;
+			particleLife=3;
+			particleLifeSpread=0;
+			numParticles=1;
+			particleSpeed=0;
+			particleSpeedSpread=0;
+			particleSize=3;
+			particleSizeSpread=0;
+			sizeGrowth=0.18;
+			sizeMod=1;
+			directional=0;
+		}
+		ground=1;
+		air=1;
+		water=1;
+		count=1;
+	}
+}

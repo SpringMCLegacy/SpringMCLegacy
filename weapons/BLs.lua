@@ -67,6 +67,7 @@ local TAG = BeamLaser_Class:New{
 }
 
 local SBL = BeamLaser_Class:New{
+	explosionGenerator		= "custom:Laser_Small",
 	name                    = "SLaser",
 	soundStart           	= [[SBL_Fire]],
 	range                   = 360,--600,
@@ -104,6 +105,7 @@ local CERSBL = ERSBL:New{
 }
 
 local MBL = BeamLaser_Class:New{
+	explosionGenerator		= "custom:Laser_Medium",
 	name                    = "MLaser",
 	soundStart           	= [[MBL_Fire]],
 	range                   = 540,--900,
@@ -141,6 +143,7 @@ local CERMBL = ERMBL:New{
 }
 
 local LBL = BeamLaser_Class:New{
+	explosionGenerator		= "custom:Laser_Large",
 	name                    = "LLaser",
 	soundStart           	= [[LBL_Fire]],
 	range                   = 900,--1500,
@@ -178,6 +181,7 @@ local CERLBL = ERLBL:New{
 }
 
 local HLBL = BeamLaser_Class:New{
+	explosionGenerator		= "custom:Laser_Heavy",
 	name                    = "Heavy LLaser",
 	soundStart           	= [[HeavyLBL_Fire]],
 	beamBurst 				= false,
@@ -202,15 +206,17 @@ local HLBL = BeamLaser_Class:New{
 }
 
 local NL45 = HLBL:New{
-	explosionGenerator		= "custom:Orbital_Laser_Hit", -- HE_XLarge minus the dust (effects/Hit/Orbital_Laser_Hit.tdf)
+	explosionGenerator		= "custom:Orbital_Laser_Hit", -- picks the GL4 effect of that name; the CEG only splashes water
 	sweepFire				= false,
 	--beamBurst				= true,
 	reloadTime				= 0.3,
 	accuracy				= 100,
-	thickness				= 9,
-	coreThickness			= 8.5,
+	-- only a thin core: the glow, the glare at the impact and the light are drawn by
+	-- LuaRules/Includes/fx_explosions_gl4.lua (orbital_laser_hit in LuaRules/Configs/fx_explosion_fxs.lua)
+	thickness				= 2,
+	coreThickness			= 0.5,
 	beamTime				= 4,
-	beamTTL					= 6,
+	beamTTL					= 1, -- longer leaves copies behind a sweeping beam
 	range					= 6000, -- platform flies 5000 up (outpost_uplink.lua LASER_HEIGHT); no auto-targeting, so a long reach is safe
 	areaOfEffect			= 450, -- was 900
 	-- the beam explodes every frame at 1/120th damage; without these the engine sizes and fades

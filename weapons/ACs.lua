@@ -17,7 +17,7 @@ local AC_Class = Weapon:New{
 }
 
 local LBX_Class = Weapon:New{
-	explosionGenerator    	= "custom:MG_Hit",
+	explosionGenerator    	= "custom:LBX_Hit",
 	impactOnly				= true,
 	areaOfEffect            = 1,
 	collisionSize			= 100,
@@ -149,6 +149,7 @@ local AC5 = AC_Class:New{
 }
 
 local AC5_AA = AC5:New{
+	explosionGenerator		= "custom:HE_Flak",
 	name                    = "AC/5 Flak",
 	burnblow				= true, 	--Bullets explode at range limit.
 	impactOnly 				= false,

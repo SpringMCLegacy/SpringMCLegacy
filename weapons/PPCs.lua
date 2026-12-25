@@ -71,6 +71,7 @@ local QuadERPPC = ERPPC:New{
 }
 
 local HeavyPPC = PPC_Class:New{
+	explosionGenerator		= "custom:PPC_Heavy",
 	name                    = "Heavy PPC",
 	DynDamageExp			= 1,
 	DynDamageMin			= 450,--1/2
@@ -84,6 +85,7 @@ local HeavyPPC = PPC_Class:New{
 }
 
 local LightPPC = PPC_Class:New{
+	explosionGenerator		= "custom:PPC_Light",
 	name                    = "Light PPC",
 	DynDamageExp			= 1,
 	DynDamageMin			= 150,--1/2
@@ -108,6 +110,7 @@ local SnubNosePPC = PPC_Class:New{
 }
 
 local CERPPC = PPC_Class:New{
+	explosionGenerator		= "custom:PPC_Heavy",
 	name                    = "CERPPC",
 	heightBoostFactor		= 0,
 	range                   = 1380,--2300*0.6

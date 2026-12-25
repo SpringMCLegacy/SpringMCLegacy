@@ -3,7 +3,7 @@
 function gadget:GetInfo()
   return {
     name      = "Shockwaves",
-    desc      = "",
+    desc      = "Passes explosions to the GL4 explosion renderer and shockwaves to the distortion renderer",
     author    = "jK",
     date      = "Jan. 2008",
     license   = "GNU GPL, v2 or later",
@@ -20,12 +20,20 @@ if (gadgetHandler:IsSyncedCode()) then
   --// (used by children such as the Mortar to override a parent's true) arrives as a
   --// non-empty string, which Lua treats as true. Cache the real answer per weaponDef.
   local shockwaveWeapons = {}
+  local explosionFX = {} -- weaponDefID -> true if fx_explosion_fxs.lua has an entry for its effect
+  local mineLayers = {} -- weapons the Thunder rule below applies to
+  local fxConfigs = include("LuaRules/Configs/fx_explosion_fxs.lua")
   local function IsShockwave(cp)
     local v = cp and cp.shockwave
     return v ~= nil and v ~= false and v ~= "" and v ~= "0" and v ~= "false"
   end
   for i=1,#WeaponDefs do
     local wd = WeaponDefs[i]
+    if fxConfigs[wd.customParams.explosionfx or ""] then -- set in weapondefs_post.lua
+        explosionFX[wd.id] = true
+        Script.SetWatchExplosion(wd.id, true)
+    end
+    mineLayers[wd.id] = IsShockwave(wd.customParams) or wd.customParams.projectilelups ~= nil or wd.name == "thunder"
     if IsShockwave(wd.customParams) then
         shockwaveWeapons[wd.id] = true
         Script.SetWatchWeapon(wd.id,true)
@@ -41,12 +49,17 @@ if (gadgetHandler:IsSyncedCode()) then
 	local specialAmmo = GG.unitSpecialAmmos[ownerID]
 	local lrmThunder = specialAmmo and specialAmmo.lrm and specialAmmo.lrm == "thunder"
 	local arrowThunder = wd.name == "thunder"
-	if lrmThunder or arrowThunder then
+	if mineLayers[weaponID] and (lrmThunder or arrowThunder) then
 		--Spring.Echo("Thunder in paradise!")
 		if py <= Spring.GetGroundHeight(px, pz) + FUDGE then
 			Spring.CreateUnit("mine", px,py,pz, "s", Spring.GetUnitTeam(ownerID))
 			return true
 		end
+	end
+	if explosionFX[weaponID] then
+		local ox, oy, oz
+		if ownerID and fxConfigs[wd.customParams.explosionfx].beam then ox, oy, oz = Spring.GetUnitPosition(ownerID) end
+		SendToUnsynced("fx_explosion", wd.customParams.explosionfx, px, py, pz, ownerID or -1, weaponID, ox, oy, oz)
 	end
 	if not shockwaveWeapons[weaponID] then return false end
     --if (wd.description=="PlasmaImplosionDumpRocket") then --// Liche
@@ -66,6 +79,11 @@ if (gadgetHandler:IsSyncedCode()) then
     return false
   end
 
+  -- an explosion effect with no weapon behind it (a limb blown off)
+  function GG.ExplosionFX(name, x, y, z)
+    SendToUnsynced("fx_explosion", name, x, y, z)
+  end
+
 else
 -- UNSYNCED
   local function SpawnShockwave(_,px,py,pz, growth, life, strength, desintergrator)
@@ -76,11 +94,28 @@ else
     end
   end
 
+  local beams = {} -- weaponDefID -> is a beam, which hits again every frame
+  local function SpawnExplosion(_, name, px, py, pz, ownerID, weaponID, ox, oy, oz)
+    if not GG.FXExplosions then return end
+    local key
+    if weaponID then
+      if beams[weaponID] == nil then beams[weaponID] = WeaponDefs[weaponID].type == "BeamLaser" end
+      key = beams[weaponID] and (ownerID * 4096 + weaponID) or nil
+    end
+    if ox then -- a beam from above that burns on
+      GG.FXExplosions.Burn(name, key or ownerID * 4096 + weaponID, px, py, pz, ox, oy, oz)
+    else
+      GG.FXExplosions.Add(name, px, py, pz, key)
+    end
+  end
+
   function gadget:Initialize()
+    gadgetHandler:AddSyncAction("fx_explosion", SpawnExplosion)
     gadgetHandler:AddSyncAction("fx_shockwave", SpawnShockwave)
   end
 
   function gadget:Shutdown()
+    gadgetHandler:RemoveSyncAction("fx_explosion")
     gadgetHandler:RemoveSyncAction("fx_shockwave")
   end
 

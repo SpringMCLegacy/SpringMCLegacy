@@ -3,6 +3,7 @@ local Turret = Unit:New{
 	name              	= "Weapon Emplacement",
 	script				= "Turret.lua",
 	category 			= "structure notbeacon ground",
+	explodeAs          	= "turretexplode",
 	iconType			= "turret",
 	activateWhenBuilt   = true, -- false? activate when deployed?
 	buildCostMetal      = 6000,
@@ -31,6 +32,7 @@ local Turret = Unit:New{
 }
 
 local HeavyTurret = Turret:New{
+	explodeAs          	= "turretexplode_heavy",
 	footprintX			= 5,
 	footprintZ 			= 5,
 	maxDamage           = 8000,

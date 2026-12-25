@@ -2,7 +2,7 @@ weaponDef = {
 	name                    = "Laser AMS",
 	
 	weaponType              = "BeamLaser",
-	explosionGenerator		= "custom:burn",
+	explosionGenerator		= "custom:Laser_XSmall",
 --	soundHit              	= [[GEN_Pulse_Explode1]],
 	soundStart           	= [[SPL_Fire]],
 	burnblow				= true, 	--Bullets explode at range limit.

@@ -1,7 +1,7 @@
 local ArrowIV = Weapon:New{
 	name                    = "Arrow Missile",
 	weaponType              = "MissileLauncher",
-	explosionGenerator    	= "custom:HE_XLARGE",
+	explosionGenerator    	= "custom:Arrow_Hit",
 	smokeTrail				= false,
 	soundHit              	= [[Arrow_Hit]],
 	soundStart            	= [[Arrow_Fire]],
@@ -78,7 +78,7 @@ local A2AArrow = ADArrow:New{
 local ArrowIV_Cluster = ArrowIV:New{
 	model					= "Weapons/ArrowIV_Cluster.s3o",
 	trajectoryHeight		= 0.75, -- bomblets keep the old value
-	explosionGenerator    	= "custom:HE_SMALL",
+	explosionGenerator    	= "custom:Missile_Small",
 	cegTag					= "LRMTrail",
 	damage = {
 		default = 100, -- all the bewm bewm is gone

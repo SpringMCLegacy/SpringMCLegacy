@@ -1,6 +1,7 @@
 -- Aircraft - Bombs
 
 local Bomb = BombClass:New{
+	explosionGenerator		= "custom:HE_XLarge",
 	model					= "Weapons/ArrowIV.s3o",
 	sprayangle				= 300,
 	areaOfEffect			= 240,

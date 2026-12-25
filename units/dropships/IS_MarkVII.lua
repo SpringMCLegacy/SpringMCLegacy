@@ -1,4 +1,5 @@
 local IS_MarkVII = DropShip:New{
+	explodeAs          	= "dropshipexplode",
 	name              	= "Mark VII Landing Craft",
 	description         = "Cargo Landing Craft",
 	iconType			= "markvii",

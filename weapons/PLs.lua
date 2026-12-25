@@ -22,6 +22,7 @@ local PulseLaser_Class = Weapon:New{
 }
 
 local SPL = PulseLaser_Class:New{
+	explosionGenerator		= "custom:Laser_Small_Pulse",
 	name                    = "SPulseLaser",
 	soundStart           	= [[SPL_Fire]],
 	range                   = 360,
@@ -47,6 +48,7 @@ local CSPL = SPL:New{
 }
 
 local MicroSPL = SPL:New{
+	explosionGenerator		= "custom:Laser_XSmall",
 	name                    = "MicroPulseLaser",
 	range                   = 300,
 	rgbcolor				= [[0.2 0.2 1.0]],
@@ -56,6 +58,7 @@ local MicroSPL = SPL:New{
 }
 
 local MPL = PulseLaser_Class:New{
+	explosionGenerator		= "custom:Laser_Medium_Pulse",
 	name                    = "MPulseLaser",
 	soundStart           	= [[MPL_Fire]],
 	range                   = 450,
@@ -83,6 +86,7 @@ local CMPL = MPL:New{
 }
 
 local LPL = PulseLaser_Class:New{
+	explosionGenerator		= "custom:Laser_Large_Pulse",
 	name                    = "LPulseLaser",
 	soundStart           	= [[LPL_Fire]],
 	range                   = 600,
