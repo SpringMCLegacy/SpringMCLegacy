@@ -1379,17 +1379,43 @@ local function TeamFocusTarget(teamID)
 end
 
 -- Uplink strike at a point, used to support pushes. Banker/Veteran only cheat in the shortfall.
-local PUSH_STRIKE_COSTS = {8000, 12000, 16000} -- NAC, NPPC, Naval Laser (outpost_uplink.lua)
+-- Strikes are picked by weight from what the uplink has unlocked, in upgrade order. The commands are
+-- looked up by name: their place in the uplink's menu moves when other gadgets add or remove buttons.
+TAC.UPLINK_STRIKES = {
+	{cmd = "CMD_UPLINK_NAC",   weight = 65}, -- Naval AC
+	{cmd = "CMD_UPLINK_NPPCC", weight = 27}, -- Naval PPC (sic, the name outpost_uplink.lua registers)
+	{cmd = "CMD_UPLINK_NL",    weight = 8},  -- Naval Laser
+}
+TAC.UPLINK_UPGRADES = {"PERK_UPLINK_2", "PERK_UPLINK_3"} -- [current level] = upgrade to buy next
+
+-- returns the command ID and price of a strike, or nil if there is none this team can pay for
+TAC.PickStrike = function(uplinkID, teamID)
+	local level = (GG.uplinkLevels and GG.uplinkLevels[uplinkID]) or 1
+	local cBills = GG.GetTeamResource(teamID, "cbills")
+	local options, total = {}, 0
+	for i = 1, math.min(level, #TAC.UPLINK_STRIKES) do
+		local strike = TAC.UPLINK_STRIKES[i]
+		local cmdID = GG.CustomCommands.IDs[strike.cmd]
+		local cost = cmdID and GG.CommandCosts[cmdID]
+		if cost and (difficulty > 1 or cBills >= cost) then -- Banker/Veteran cheat in the shortfall
+			total = total + strike.weight
+			options[#options + 1] = {cmdID, cost, total}
+		end
+	end
+	local roll = math.random() * total
+	for _, option in ipairs(options) do
+		if roll <= option[3] then return option[1], option[2] end
+	end
+end
+
 local function StrikeAt(teamID, x, z)
 	local frame = Spring.GetGameFrame()
 	local canFire = GG.artyCanFire and GG.artyCanFire[teamID]
 	if not canFire or canFire > frame then return false end
 	for uplinkID in pairs(teamOutpostIDs[teamID]["OUTPOST_UPLINK"]) do
 		if Spring.ValidUnitID(uplinkID) and not Spring.GetUnitIsDead(uplinkID) then
-			local pick = math.random(math.max(1, math.min((GG.uplinkLevels and GG.uplinkLevels[uplinkID]) or 1, #PUSH_STRIKE_COSTS)))
-			local cmdDesc = (Spring.GetUnitCmdDescs(uplinkID, pick + 8) or EMPTY_TABLE)[1]
-			local cost = PUSH_STRIKE_COSTS[pick]
-			if cmdDesc then
+			local cmdID, cost = TAC.PickStrike(uplinkID, teamID)
+			if cmdID then
 				local cBills = GG.GetTeamResource(teamID, "cbills")
 				if cBills < cost then
 					if difficulty > 1 then
@@ -1399,7 +1425,7 @@ local function StrikeAt(teamID, x, z)
 					end
 				end
 				x, z = ScatterPoint(x, z)
-				Spring.GiveOrderToUnit(uplinkID, cmdDesc.id, {x, Spring.GetGroundHeight(x, z), z}, EMPTY_TABLE)
+				Spring.GiveOrderToUnit(uplinkID, cmdID, {x, Spring.GetGroundHeight(x, z), z}, EMPTY_TABLE)
 				teamLastPushStrike[teamID] = frame
 				return true
 			end
@@ -3041,8 +3067,27 @@ local function BuyPerk(unitID, perkID)
 	local index = Spring.FindUnitCmdDesc(unitID, perkID)
 	local cmdDesc = index and Spring.GetUnitCmdDescs(unitID, index)[1]
 	if cmdDesc and AppAvailable(cmdDesc) then
+		-- unit_perks only refreshes the menu twice a second and doesn't check the price itself, so
+		-- another outpost may have spent the C-Bills this frame
+		local price = GG.appDefTypes[perkID] == "upgrades" and GG.appDefs[perkID].price or 0
+		if price > GG.GetTeamResource(Spring.GetUnitTeam(unitID), "cbills") and not Spring.IsNoCostEnabled() then return end
 		Spring.GiveOrderToUnit(unitID, perkID, EMPTY_TABLE, EMPTY_TABLE)
 	end
+end
+
+-- Unlock the uplink's next strike (Naval PPC, then Naval Laser) once there are C-Bills to spare after mechs.
+-- Banker/Veteran cheat in the shortfall, as they do for the strikes; Regular has to save the full price.
+TAC.UpgradeUplink = function(unitID, teamID)
+	if not Spring.ValidUnitID(unitID) or Spring.GetUnitIsDead(unitID) then return end
+	local cmdID = GG.CustomCommands.IDs[TAC.UPLINK_UPGRADES[(GG.uplinkLevels and GG.uplinkLevels[unitID]) or 1]]
+	local price = cmdID and GG.appDefs[cmdID] and GG.appDefs[cmdID].price
+	if not price or TAC.SpareCBills(teamID) <= 0 then return end -- fully upgraded, or mechs first
+	local cBills = GG.GetTeamResource(teamID, "cbills")
+	if cBills < price then
+		if difficulty == 1 then return end
+		GG.ChangeTeamResource(teamID, "cbills", price - cBills)
+	end
+	Spring.GiveOrderToUnit(unitID, cmdID, EMPTY_TABLE, EMPTY_TABLE)
 end
 
 -- perkID is a preferred perk; if the unit can't take it now a random available one is bought instead
@@ -3245,13 +3290,6 @@ local function CallStrike(unitID, cmd, func, param1, param2)
 	end
 end
 
--- strike prices from outpost_uplink.lua artyWeaponInfo (NAC, NPPC, Naval Laser)
-local UPLINK_CMD_COSTS = {
-	8000,
-	12000,
-	16000,
-}
-
 -- Fire an uplink strike at an enemy beacon. Banker/Veteran only cheat in the
 -- shortfall for a strike that is actually being fired (was: 8k + up to 360k a minute).
 local function FireUplinkStrike(unitID, cmdID, teamID, cost)
@@ -3395,26 +3433,15 @@ local function UplinkCalls(teamID)
 		if not Spring.ValidUnitID(unitID) or Spring.GetUnitIsDead(unitID) then -- Uplink is dead
 			--CleanTeamOutPosts(teamID, "OUTPOST_UPLINK", unitID)
 		else
-			-- always try arty first as well as others
-			local randPick = math.random(math.max(1, math.min(GG.uplinkLevels[unitID] or 1, #UPLINK_CMD_COSTS)))
-			local artyCmdDesc = (Spring.GetUnitCmdDescs(unitID, randPick + 8) or EMPTY_TABLE)[1]
-			local cost = UPLINK_CMD_COSTS[randPick]
-			if artyCmdDesc and (difficulty > 1 or GG.GetTeamResource(teamID, "cbills") >= cost) then
+			local cmdID, cost = TAC.PickStrike(unitID, teamID)
+			if cmdID then
 				local currFrame = Spring.GetGameFrame()
 				if artyFrame <= currFrame then
-					FireUplinkStrike(unitID, artyCmdDesc.id, teamID, cost)
+					FireUplinkStrike(unitID, cmdID, teamID, cost)
 				else -- not ready yet, try again when it is ready
-					GG.Delay.DelayCall(FireUplinkStrike, {unitID, artyCmdDesc.id, teamID, cost}, artyFrame - currFrame)
+					GG.Delay.DelayCall(FireUplinkStrike, {unitID, cmdID, teamID, cost}, artyFrame - currFrame)
 				end
 			end
-			--[[if randPick > 1 and cBills > UPLINK_CMD_COSTS[randPick] then
-				local cmdDesc = Spring.GetUnitCmdDescs(unitID, randPick + 8)[1] -- skip irrelevant cmdDescs
-				if cmdDesc.type == CMDTYPE.ICON_UNIT then
-					CallStrike(unitID, cmdDesc.id, GetUnitTarget, unitID, teamID)
-				else
-					CallStrike(unitID, cmdDesc.id, GetSpotTarget, teamID, true)
-				end
-			end--]]
 		end
 	end
 end
@@ -3684,8 +3711,12 @@ function gadget:GameFrame(n)
 				end
 				-- try and upgrade any existing outposts
 				for _, name in pairs(AI_OUTPOST_OPTIONS) do
-					for i, unitID in pairs(teamOutpostIDs[teamID][name]) do
-						Perk(unitID, AI_OUTPOST_DEFS[name])
+					for unitID in pairs(teamOutpostIDs[teamID][name]) do
+						if name == "OUTPOST_UPLINK" then
+							TAC.UpgradeUplink(unitID, teamID)
+						else
+							Perk(unitID, AI_OUTPOST_DEFS[name])
+						end
 					end
 				end
 			end
