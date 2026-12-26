@@ -1208,7 +1208,7 @@ function TACTICAL_STYLE.GetRadarGeometry(selectedUnitsSorted)
 end
 
 function TACTICAL_STYLE.DrawRadarWorldUnion(selectedUnitsSorted)
-	if not TACTICAL_STYLE.drawRadar then
+	if not TACTICAL_STYLE.drawRadar or TACTICAL_STYLE.HideWorldCircles() then
 		return
 	end
 
@@ -1795,7 +1795,7 @@ function TACTICAL_STYLE.Initialize()
 end
 
 function TACTICAL_STYLE.DrawECMEnvironmentWorld()
-	if not TACTICAL_STYLE.drawECM then
+	if not TACTICAL_STYLE.drawECM or TACTICAL_STYLE.HideWorldCircles() then
 		return
 	end
 	if Spring.IsGUIHidden and Spring.IsGUIHidden() then
@@ -1827,7 +1827,7 @@ function TACTICAL_STYLE.DrawECMEnvironmentWorld()
 end
 
 function TACTICAL_STYLE.DrawWorld()
-	if Spring.IsGUIHidden and Spring.IsGUIHidden() then
+	if (Spring.IsGUIHidden and Spring.IsGUIHidden()) or TACTICAL_STYLE.HideWorldCircles() then
 		return
 	end
 
@@ -2000,6 +2000,17 @@ local function IsDirectControlledUnit(unitID)
 		and result == true
 end
 
+-- No range circles or sight cone around the Mech in Shooter Control's third-person view: seen
+-- from that low they only clutter the ground. The minimap keeps them.
+function TACTICAL_STYLE.HideWorldCircles()
+	local shooter = WG and WG.MCLShooterControl
+
+	return shooter
+		and shooter.IsThirdPerson
+		and shooter.IsThirdPerson()
+		or false
+end
+
 local function ShouldDrawWeaponRanges(unitID, directControlled)
 	if
 		select(
@@ -2088,6 +2099,10 @@ local function GetRangeLabelSize(x, y, z)
 end
 
 local function DrawWorldRanges()
+	if TACTICAL_STYLE.HideWorldCircles() then
+		return
+	end
+
 	-- Draw range/salvage presentation in the same late world stage as the
 	-- tactical sensor HUD.  FOW and LUPS have already composited by this point.
 	if gl.PushAttrib then

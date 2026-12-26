@@ -14,8 +14,11 @@
 --      Mouse   = world-space torso aim point
 --      RMB     = hold for camera look/pan; cancel native Jump Aim
 --      J       = native MCL jump targeting
+--      Space   = jump jets: hold for a full jump, release to drop, pulse to
+--                stay up longer; W/A/S/D steer in the air
 --      LMB     = fire all eligible offensive weapons / confirm an in-range jump
 --      Wheel   = zoom within shooter-camera limits
+--      V       = switch between the isometric and the close third-person view
 --      1-7     = select Shooter weapon group (group 1 on entering)
 --      N / 0   = no group; all manageable weapons active
 --      Alt     = hold for Unit Card / weapon-group configuration cursor
@@ -27,6 +30,16 @@
 --      * approximately 45-degree downward angle
 --      * zoom range = 50% to 100% of the original r6 camera height
 --      * cursor-driven camera pan with a hard leash to the controlled unit
+--
+--  Third-person view (V, settings in the ThirdPerson table):
+--
+--      * chase camera behind and above the Mech, turning with the torso: the
+--        farther the pointer is from the centre, the faster the view turns
+--      * no look/pan: RMB only cancels Jump Aim, screen-edge scrolling is off
+--      * the aim point is exactly what lies under the pointer: ground, the
+--        depth of the highlighted unit, or a far point when pointing at the sky
+--      * the synced gadget is told which view is active (VIEW), because a point
+--        on the ground needs a different line of fire than a floating one
 --
 --  This widget still pairs with:
 --
@@ -43,6 +56,8 @@
 --      SHOOTER45|AIM|x|y|z|targetType|targetID
 --      SHOOTER45|FIRE|0/1
 --      SHOOTER45|RUN|0/1
+--      SHOOTER45|JUMP|0/1
+--      SHOOTER45|VIEW|0/1
 --      SHOOTER45|EXIT
 --
 --  r45:
@@ -232,9 +247,10 @@ local DIRECT_CURSOR_NAME = "none"
 local FALLBACK_CONTROLLED_MECH_HEIGHT = 84
 
 -- World reticle presentation for the elevated aim point.
-local AIM_MARKER_HALF_WIDTH = 16
-local AIM_MARKER_HALF_HEIGHT = 18
-local AIM_MARKER_CENTER_GAP = 4
+local AIM_MARKER_DOT_RADIUS = 3.5   -- solid inner circle
+local AIM_MARKER_RING_RADIUS = 17   -- dotted outer circle
+local AIM_MARKER_RING_DOTS = 16
+local AIM_MARKER_RING_DOT_RADIUS = 1.4
 local AIM_MARKER_GROUND_OFFSET = 3
 local AIM_GUIDE_SEGMENT = 10
 local AIM_GUIDE_GAP = 8
@@ -333,6 +349,71 @@ local CAMERA_PAN_RESPONSE = 8.0
 -- tracking jitter without turning direct control into a trailing chase camera.
 local CAMERA_FOLLOW_RESPONSE_XZ = 20.0
 local CAMERA_FOLLOW_RESPONSE_Y = 11.0
+
+--------------------------------------------------------------------------------
+-- Third-person view
+--
+-- Settings, state and functions share one table because this widget is close to
+-- Lua 5.1's limit of 200 local variables. Lengths marked "x height" are
+-- multiples of the controlled Mech's model height, so every Mech fills about
+-- the same part of the screen.
+--------------------------------------------------------------------------------
+
+local ThirdPerson = {
+    KEY = string.byte("v"),
+
+    FOV = 60,
+    DISTANCE = 3.2,                    -- x height, starting zoom
+    DISTANCE_MIN = 2.0,                -- x height, closest zoom
+    DISTANCE_MAX = 6.0,                -- x height, farthest zoom
+    PIVOT_HEIGHT = 1.15,               -- x height, point the camera orbits
+    BOOM_PITCH = math.rad(12),         -- camera elevation above that point
+    BOOM_PITCH_MAX = math.rad(50),     -- steepest elevation over rising ground
+    LOOK_PITCH = math.rad(7),          -- how far the view tilts down
+    GROUND_CLEARANCE = 14,             -- elmos kept between camera and terrain
+    BOOM_SAMPLES = 8,                  -- terrain checks between Mech and camera
+
+    -- The torso turns to the pointer and the camera turns to the torso. The
+    -- pointer is moved along with the view (see ReadPointer), so it stays on
+    -- what the player pointed at and the turn ends with that ahead of the Mech.
+    YAW_DEADZONE = math.rad(5),        -- torso angle that doesn't turn the view
+    YAW_RESPONSE = 3.0,                -- turn speed per angle beyond that
+    YAW_RATE_MAX = math.rad(90),       -- per second
+    YAW_SMOOTHING = 7.0,               -- how fast the turn speed itself changes
+
+    POINTER_ROOM = 0.25,               -- x screen height the system pointer may stray
+    ANCHOR_RESPONSE = 6.0,             -- see GetPointerAnchor
+
+    -- Smoothing: lower is smoother but trails more.
+    FOLLOW_RESPONSE_XZ = 10.0,
+    FOLLOW_RESPONSE_Y = 6.0,
+    PITCH_RESPONSE = 4.0,
+    BOOM_RESPONSE = 6.0,
+
+    SKY_AIM_DISTANCE = 2500,           -- aim depth when pointing at the sky
+    MIN_AIM_AHEAD = 120,               -- closest ground aim in front of the Mech
+    AIR_ACQUIRE_RADIUS = 110,          -- pixels, replaces AIR_ENEMY_ACQUIRE_RADIUS
+
+    -- Reticle size: view height at this distance matches the isometric view.
+    RETICLE_REFERENCE = CAMERA_HEIGHT_MAX * math.tan(math.rad(CAMERA_FOV * 0.5)),
+
+    EDGE_SCROLL_CONFIGS = {"FullscreenEdgeMove", "WindowedEdgeMove"},
+
+    enabled = false,                   -- kept between uses during one game
+    zoom = 3.2,                        -- x height, current zoom
+    yaw = 0,
+    yawRate = 0,
+    pitch = 0,
+    boom = 0,
+    pointerX = nil,                    -- the aiming pointer, see ReadPointer
+    pointerY = nil,
+    systemX = nil,                     -- system pointer when last read
+    systemY = nil,
+    restFrames = 0,                    -- frames since the mouse last moved
+    jumpAiming = false,                -- picking a J jump's landing point
+    anchorDepth = nil,
+    savedEdgeScroll = nil,
+}
 
 --------------------------------------------------------------------------------
 -- Update rates
@@ -530,6 +611,8 @@ local ShooterUI = {
     keyOne = string.byte("1"),
     keyTwo = string.byte("2"),
     keyThree = string.byte("3"),
+    keyJets = string.byte(" "),
+    jetsHeld = false,
     groupCount = 7, -- weapon groups 1..7 (mcl_gui_shooter_weapon_groups.lua shows 7 buttons)
     altKey = (KEYSYMS and (KEYSYMS.ALT or KEYSYMS.LALT)) or 0x134,
     configMode = false,
@@ -642,6 +725,19 @@ local function SendFire(enable)
 	)
 end
 
+function ShooterUI.SetJets(held)
+	if ShooterUI.jetsHeld == held then
+		return
+	end
+
+	ShooterUI.jetsHeld = held
+
+	spSendLuaRulesMsg(
+		"SHOOTER45|JUMP|" ..
+		(held and "1" or "0")
+	)
+end
+
 local function SendRun(enable)
 	spSendLuaRulesMsg(
 		"SHOOTER45|RUN|" ..
@@ -696,6 +792,358 @@ local function ResetCameraFollowAnchor()
     return false
 end
 
+--------------------------------------------------------------------------------
+-- Third-person camera
+--------------------------------------------------------------------------------
+
+function ThirdPerson.GetMechHeight()
+    local height = tonumber((spGetUnitHeight(controlledUnitID)))
+
+    if not height or height <= 0 then
+        return FALLBACK_CONTROLLED_MECH_HEIGHT
+    end
+
+    return height
+end
+
+function ThirdPerson.GetChassisYaw()
+    return (Spring.GetUnitHeading(controlledUnitID) or 0) * math.pi / 32768
+end
+
+-- The engine's own screen-edge scrolling would push the camera sideways every
+-- time the pointer aims near the border. The overlay flag keeps the change in
+-- memory only, so the player's saved settings are never touched.
+function ThirdPerson.SetEdgeScrollBlocked(blocked)
+    if blocked and not ThirdPerson.savedEdgeScroll then
+        ThirdPerson.savedEdgeScroll = {}
+
+        for _, name in ipairs(ThirdPerson.EDGE_SCROLL_CONFIGS) do
+            ThirdPerson.savedEdgeScroll[name] = Spring.GetConfigInt(name, 1)
+            Spring.SetConfigInt(name, 0, true)
+        end
+    elseif not blocked and ThirdPerson.savedEdgeScroll then
+        for name, value in pairs(ThirdPerson.savedEdgeScroll) do
+            Spring.SetConfigInt(name, value, true)
+        end
+
+        ThirdPerson.savedEdgeScroll = nil
+    end
+end
+
+-- Where the torso faces, turn speed included. The synced gadget exports it.
+function ThirdPerson.GetTorsoYaw()
+    local dirX = spGetUnitRulesParam(controlledUnitID, LANE_DIR_X_PARAM)
+    local dirZ = spGetUnitRulesParam(controlledUnitID, LANE_DIR_Z_PARAM)
+
+    if not dirX or not dirZ or (dirX == 0 and dirZ == 0) then
+        return ThirdPerson.GetChassisYaw()
+    end
+
+    return math.atan2(dirX, dirZ)
+end
+
+-- Starts the camera directly behind the Mech, without swinging into place.
+function ThirdPerson.Begin(yaw)
+    ThirdPerson.yaw = yaw
+    ThirdPerson.yawRate = 0
+    ThirdPerson.pitch = ThirdPerson.BOOM_PITCH
+    ThirdPerson.boom = ThirdPerson.zoom * ThirdPerson.GetMechHeight()
+    ThirdPerson.pointerX = nil         -- starts at the system pointer
+    ThirdPerson.systemX = nil
+    ThirdPerson.systemY = nil
+    ThirdPerson.anchorDepth = nil
+    ThirdPerson.SetEdgeScrollBlocked(true)
+end
+
+-- Horizontal room behind the Mech before the map edge.
+function ThirdPerson.GetRoomBehind(px, pz, dirX, dirZ)
+    local room = math.huge
+
+    if dirX > 0.001 then
+        room = min(room, px / dirX)
+    elseif dirX < -0.001 then
+        room = min(room, (px - Game.mapSizeX) / dirX)
+    end
+
+    if dirZ > 0.001 then
+        room = min(room, pz / dirZ)
+    elseif dirZ < -0.001 then
+        room = min(room, (pz - Game.mapSizeZ) / dirZ)
+    end
+
+    return max(0, room)
+end
+
+-- Finds the elevation and length that keep terrain out from between the Mech
+-- and the camera: raise the camera first, move it closer only if that fails.
+function ThirdPerson.FitBoom(px, py, pz, dirX, dirZ, wantedBoom)
+    local samples = ThirdPerson.BOOM_SAMPLES
+    local pitch = ThirdPerson.BOOM_PITCH
+    local boom = min(wantedBoom, ThirdPerson.GetRoomBehind(px, pz, dirX, dirZ))
+
+    for i = 1, samples do
+        local d = boom * i / samples
+        local groundY =
+            max(0, spGetGroundHeight(px - dirX * d, pz - dirZ * d)) +
+            ThirdPerson.GROUND_CLEARANCE
+        local needed = math.atan2(groundY - py, max(d, 1))
+
+        if needed > ThirdPerson.BOOM_PITCH_MAX then
+            return ThirdPerson.BOOM_PITCH_MAX, boom * (i - 1) / samples
+        end
+
+        pitch = max(pitch, needed)
+    end
+
+    return pitch, boom
+end
+
+-- Camera position and view direction for the current yaw, pitch and boom.
+function ThirdPerson.GetView()
+    local dirX = sin(ThirdPerson.yaw)
+    local dirZ = math.cos(ThirdPerson.yaw)
+    local pivotY =
+        cameraFollowY +
+        ThirdPerson.GetMechHeight() * ThirdPerson.PIVOT_HEIGHT
+
+    -- boom is the horizontal distance, so the pitch only changes the height.
+    local boom = ThirdPerson.boom
+    local lookPitch =
+        ThirdPerson.LOOK_PITCH +
+        (ThirdPerson.pitch - ThirdPerson.BOOM_PITCH) * 0.8
+
+    return
+        cameraFollowX - dirX * boom,
+        pivotY + boom * math.tan(ThirdPerson.pitch),
+        cameraFollowZ - dirZ * boom,
+        dirX * math.cos(lookPitch),
+        -sin(lookPitch),
+        dirZ * math.cos(lookPitch)
+end
+
+-- Where the current view shows a world point, in pixels right of and above the
+-- middle of the screen. Nil if it is not in front of the camera.
+function ThirdPerson.Project(x, y, z)
+    local camX, camY, camZ, lookX, lookY, lookZ = ThirdPerson.GetView()
+    local flat = (lookX * lookX + lookZ * lookZ) ^ 0.5
+    local rightX, rightZ = -lookZ / flat, lookX / flat
+
+    x, y, z = x - camX, y - camY, z - camZ
+
+    local depth = x * lookX + y * lookY + z * lookZ
+
+    if depth < 1 then
+        return nil
+    end
+
+    local _, vsy = spGetViewGeometry()
+    local scale =
+        vsy * 0.5 / math.tan(math.rad(ThirdPerson.FOV * 0.5)) / depth
+    local ahead = x * lookX / flat + z * lookZ / flat
+
+    return
+        (x * rightX + z * rightZ) * scale,
+        (y * flat - ahead * lookY) * scale
+end
+
+-- The third-person pointer is the widget's own. The system pointer (hidden in
+-- direct control) only supplies mouse movement: moving it along with the view
+-- would throw away whatever the mouse did in the meantime. It is put back in
+-- the middle of the screen while the mouse rests, or before it gets far enough
+-- to hit a screen edge or the interface.
+function ThirdPerson.ReadPointer()
+    local mx, my, _, _, _, offscreen = spGetMouseState()
+    local vsx, vsy = spGetViewGeometry()
+
+    -- The engine picks the J jump's landing point with the system pointer.
+    if jumpAimActive then
+        if not ThirdPerson.jumpAiming then
+            ThirdPerson.jumpAiming = true
+            ThirdPerson.ReleasePointer()
+            mx, my = spGetMouseState()
+        end
+
+        ThirdPerson.pointerX, ThirdPerson.pointerY = mx, my
+        ThirdPerson.systemX, ThirdPerson.systemY = mx, my
+        return mx, my
+    end
+
+    ThirdPerson.jumpAiming = false
+
+    if not ThirdPerson.pointerX then
+        ThirdPerson.pointerX, ThirdPerson.pointerY = mx, my
+    end
+
+    local moveX = mx - (ThirdPerson.systemX or mx)
+    local moveY = my - (ThirdPerson.systemY or my)
+
+    ThirdPerson.pointerX =
+        max(1, min(vsx - 2, ThirdPerson.pointerX + moveX))
+    ThirdPerson.pointerY =
+        max(1, min(vsy - 2, ThirdPerson.pointerY + moveY))
+
+    if moveX ~= 0 or moveY ~= 0 then
+        ThirdPerson.restFrames = 0
+    else
+        ThirdPerson.restFrames = ThirdPerson.restFrames + 1
+    end
+
+    local middleX, middleY = math.floor(vsx / 2), math.floor(vsy / 2)
+    local away =
+        max(math.abs(mx - middleX), math.abs(my - middleY)) / vsy
+
+    if
+        not offscreen
+        and (
+            away > ThirdPerson.POINTER_ROOM
+            or (away > 0.02 and ThirdPerson.restFrames >= 5)
+        )
+    then
+        Spring.WarpMouse(middleX, middleY)
+        mx, my = spGetMouseState()
+    end
+
+    ThirdPerson.systemX, ThirdPerson.systemY = mx, my
+
+    -- Rays go through whole pixels.
+    return
+        math.floor(ThirdPerson.pointerX + 0.5),
+        math.floor(ThirdPerson.pointerY + 0.5)
+end
+
+-- Puts the system pointer where the player sees the reticle.
+function ThirdPerson.ReleasePointer()
+    if ThirdPerson.pointerX then
+        Spring.WarpMouse(
+            math.floor(ThirdPerson.pointerX + 0.5),
+            math.floor(ThirdPerson.pointerY + 0.5)
+        )
+    end
+end
+
+-- The spot the pointer sticks to while the view turns: on the line from the
+-- camera to the aim point. Its distance follows the aim point's smoothly, or
+-- the pointer would jerk whenever it passes over a ridge, a Mech or the horizon.
+function ThirdPerson.GetPointerAnchor(dt)
+    local camX, camY, camZ = spGetCameraPosition()
+    local x, y, z = aimX - camX, aimY - camY, aimZ - camZ
+    local depth = max(1, sqrt(x * x + y * y + z * z))
+    local smooth = ThirdPerson.anchorDepth or depth
+
+    smooth =
+        smooth *
+        (depth / smooth) ^ (1 - exp(-ThirdPerson.ANCHOR_RESPONSE * dt))
+    ThirdPerson.anchorDepth = smooth
+
+    local scale = smooth / depth
+
+    return camX + x * scale, camY + y * scale, camZ + z * scale
+end
+
+function ThirdPerson.ApplyCamera(dt)
+    local height = ThirdPerson.GetMechHeight()
+    local pi = math.pi
+
+    -- Where the pointer's target is on screen before this frame's turn.
+    local anchorX, anchorY, anchorZ = nil, nil, nil
+    local oldX, oldY = nil, nil
+
+    if
+        dt > 0
+        and aimX
+        and ThirdPerson.pointerX
+        and not ThirdPerson.jumpAiming
+    then
+        anchorX, anchorY, anchorZ = ThirdPerson.GetPointerAnchor(dt)
+        oldX, oldY = ThirdPerson.Project(anchorX, anchorY, anchorZ)
+    end
+
+    -- A long frame must not turn the view in one jump.
+    local turnTime = min(dt, 0.1)
+    local yawError =
+        (ThirdPerson.GetTorsoYaw() - ThirdPerson.yaw + pi) % (2 * pi) - pi
+    local wantedRate =
+        min(
+            ThirdPerson.YAW_RATE_MAX,
+            max(0, math.abs(yawError) - ThirdPerson.YAW_DEADZONE) *
+            ThirdPerson.YAW_RESPONSE
+        )
+
+    if yawError < 0 then
+        wantedRate = -wantedRate
+    end
+
+    -- The view holds still while the player picks a landing point.
+    if ThirdPerson.jumpAiming then
+        wantedRate = 0
+    end
+
+    ThirdPerson.yawRate =
+        ThirdPerson.yawRate +
+        (wantedRate - ThirdPerson.yawRate) *
+        (1 - exp(-ThirdPerson.YAW_SMOOTHING * turnTime))
+
+    ThirdPerson.yaw =
+        ThirdPerson.yaw + ThirdPerson.yawRate * turnTime
+
+    local dirX = sin(ThirdPerson.yaw)
+    local dirZ = math.cos(ThirdPerson.yaw)
+
+    local px = cameraFollowX
+    local py = cameraFollowY + height * ThirdPerson.PIVOT_HEIGHT
+    local pz = cameraFollowZ
+
+    local wantedPitch, wantedBoom =
+        ThirdPerson.FitBoom(
+            px, py, pz,
+            dirX, dirZ,
+            ThirdPerson.zoom * height
+        )
+
+    ThirdPerson.pitch =
+        ThirdPerson.pitch +
+        (wantedPitch - ThirdPerson.pitch) *
+        (1 - exp(-ThirdPerson.PITCH_RESPONSE * dt))
+
+    ThirdPerson.boom =
+        ThirdPerson.boom +
+        (wantedBoom - ThirdPerson.boom) *
+        (1 - exp(-ThirdPerson.BOOM_RESPONSE * dt))
+
+    local camX, camY, camZ, lookX, lookY, lookZ = ThirdPerson.GetView()
+
+    -- The engine keeps this camera inside the map and above the ground.
+    spSetCameraState({
+        name = "fps",
+        mode = 0,
+
+        px   = camX,
+        py   = camY,
+        pz   = camZ,
+
+        dx   = lookX,
+        dy   = lookY,
+        dz   = lookZ,
+
+        rx   = math.acos(lookY),
+        ry   = pi - ThirdPerson.yaw,
+        rz   = 0,
+
+        fov  = ThirdPerson.FOV,
+    }, 0)
+
+    -- Move the pointer by as much as the turning view moved its target. The
+    -- Mech's own walking is left out, as in any cockpit view.
+    if oldX then
+        local newX, newY = ThirdPerson.Project(anchorX, anchorY, anchorZ)
+
+        if newX then
+            ThirdPerson.pointerX = ThirdPerson.pointerX + newX - oldX
+            ThirdPerson.pointerY = ThirdPerson.pointerY + newY - oldY
+        end
+    end
+end
+
 local function ApplyCameraState()
     if not active or not controlledUnitID then
         return
@@ -706,6 +1154,11 @@ local function ApplyCameraState()
     end
 
     if not cameraFollowX then
+        return
+    end
+
+    if ThirdPerson.enabled then
+        ThirdPerson.ApplyCamera(0)
         return
     end
 
@@ -884,11 +1337,19 @@ local function UpdateCamera(dt)
         -- fixed 45-degree isometric camera.
         ---------------------------------------------------------------------
 
+        local responseXZ = CAMERA_FOLLOW_RESPONSE_XZ
+        local responseY = CAMERA_FOLLOW_RESPONSE_Y
+
+        if ThirdPerson.enabled then
+            responseXZ = ThirdPerson.FOLLOW_RESPONSE_XZ
+            responseY = ThirdPerson.FOLLOW_RESPONSE_Y
+        end
+
         local followAlphaXZ =
-            1 - exp(-CAMERA_FOLLOW_RESPONSE_XZ * dt)
+            1 - exp(-responseXZ * dt)
 
         local followAlphaY =
-            1 - exp(-CAMERA_FOLLOW_RESPONSE_Y * dt)
+            1 - exp(-responseY * dt)
 
         cameraFollowX =
             cameraFollowX +
@@ -902,6 +1363,11 @@ local function UpdateCamera(dt)
             cameraFollowZ +
             (sourceZ - cameraFollowZ) * followAlphaXZ
     end
+
+	if ThirdPerson.enabled then
+		ThirdPerson.ApplyCamera(dt)
+		return
+	end
 
 	local desiredPanX = 0
 	local desiredPanZ = 0
@@ -934,6 +1400,33 @@ local function UpdateCamera(dt)
 		cameraFollowZ + cameraPanZ,
 		0
 	)
+end
+
+function ThirdPerson.SendView()
+	spSendLuaRulesMsg(
+		"SHOOTER45|VIEW|" ..
+		(ThirdPerson.enabled and "1" or "0")
+	)
+end
+
+function ThirdPerson.Toggle()
+	ThirdPerson.enabled = not ThirdPerson.enabled
+
+	-- Neither view inherits a look/pan offset from the other.
+	lookPanRequested = false
+	cameraPanX = 0
+	cameraPanZ = 0
+
+	if ThirdPerson.enabled then
+		ThirdPerson.Begin(ThirdPerson.GetTorsoYaw())
+	else
+		ThirdPerson.SetEdgeScrollBlocked(false)
+		ThirdPerson.ReleasePointer()
+	end
+
+	ThirdPerson.SendView()
+
+	ApplyCameraState()
 end
 
 --------------------------------------------------------------------------------
@@ -1154,7 +1647,109 @@ local function ResolveMouseRayAtHeight(mx, my, planeY)
     return x, planeY, z
 end
 
+-- World direction of the ray under the pointer. GetPixelDir counts pixels from
+-- the top of the window, GetMouseState from the bottom.
+function ThirdPerson.GetMouseRay(mx, my)
+    local _, vsy, vpx = spGetViewGeometry()
+    local camX, camY, camZ = spGetCameraPosition()
+    local rayX, rayY, rayZ =
+        Spring.GetPixelDir(mx + (vpx or 0), vsy - 1 - my)
+
+    return camX, camY, camZ, rayX, rayY, rayZ
+end
+
+-- The isometric aim rules (a horizontal plane at target height, or half a Mech
+-- above the ground) drift far away from the pointer at a low camera angle. Here
+-- the aim point always stays on the mouse ray and only its depth is chosen.
+function ThirdPerson.ResolveAimPoint(mx, my)
+    local camX, camY, camZ, rayX, rayY, rayZ =
+        ThirdPerson.GetMouseRay(mx, my)
+
+    local groundX, groundY, groundZ =
+        ExtractGroundPosition(
+            spTraceScreenRay(mx, my, true, false, false, true)
+        )
+
+    local groundDepth = nil
+
+    if groundX then
+        groundDepth =
+            (groundX - camX) * rayX +
+            (groundY - camY) * rayY +
+            (groundZ - camZ) * rayZ
+    end
+
+    -- Highlighted object: the point on the ray that passes closest to it.
+    local targetX, targetY, targetZ =
+        GetObjectAimPosition(hoverType, hoverID)
+
+    if targetX then
+        local depth =
+            (targetX - camX) * rayX +
+            (targetY - camY) * rayY +
+            (targetZ - camZ) * rayZ
+
+        if depth > 0 then
+            depth = min(depth, groundDepth or depth)
+
+            local x = camX + rayX * depth
+            local z = camZ + rayZ * depth
+
+            return x, camY + rayY * depth, z, spGetGroundHeight(x, z)
+        end
+    end
+
+    -- Sky: a far point on the ray, with no guide line down to the ground.
+    if not groundX then
+        local y = camY + rayY * ThirdPerson.SKY_AIM_DISTANCE
+
+        return
+            camX + rayX * ThirdPerson.SKY_AIM_DISTANCE,
+            y,
+            camZ + rayZ * ThirdPerson.SKY_AIM_DISTANCE,
+            y
+    end
+
+    -- Ground between the camera and the Mech would spin the torso backwards.
+    -- Slide such points forward along the pointer's heading.
+    local mechX, _, mechZ = spGetUnitPosition(controlledUnitID)
+
+    if mechX then
+        local dirX = sin(ThirdPerson.yaw)
+        local dirZ = math.cos(ThirdPerson.yaw)
+        local ahead =
+            (groundX - mechX) * dirX +
+            (groundZ - mechZ) * dirZ
+        local raySpeed = rayX * dirX + rayZ * dirZ
+
+        if ahead < ThirdPerson.MIN_AIM_AHEAD and raySpeed > 0.05 then
+            local slide = (ThirdPerson.MIN_AIM_AHEAD - ahead) / raySpeed
+
+            groundX = groundX + rayX * slide
+            groundZ = groundZ + rayZ * slide
+            groundY = spGetGroundHeight(groundX, groundZ)
+        end
+    end
+
+    return groundX, groundY, groundZ, groundY
+end
+
+-- Units behind the camera can still project onto the screen.
+function ThirdPerson.IsInFrontOfCamera(x, y, z)
+    local camX, camY, camZ = spGetCameraPosition()
+    local dirX, dirY, dirZ = Spring.GetCameraDirection()
+
+    return
+        (x - camX) * dirX +
+        (y - camY) * dirY +
+        (z - camZ) * dirZ > 0
+end
+
 local function ResolveCombatAimPoint(mx, my)
+    if ThirdPerson.enabled then
+        return ThirdPerson.ResolveAimPoint(mx, my)
+    end
+
     local resultA, resultB =
         spTraceScreenRay(
             mx,
@@ -1302,8 +1897,12 @@ local function FindSoftEnemyTarget(mx, my)
         return nil
     end
 
+    -- Aircraft sit close to ground targets on screen at a low camera angle, so
+    -- their priority window is smaller there.
     local searchRadius =
-        AIR_ENEMY_ACQUIRE_RADIUS
+        ThirdPerson.enabled
+        and ThirdPerson.AIR_ACQUIRE_RADIUS
+        or AIR_ENEMY_ACQUIRE_RADIUS
 
     local units =
         spGetUnitsInScreenRectangle(
@@ -1319,8 +1918,8 @@ local function FindSoftEnemyTarget(mx, my)
 
     local bestAirID = nil
     local bestAirDistSq =
-        AIR_ENEMY_ACQUIRE_RADIUS *
-        AIR_ENEMY_ACQUIRE_RADIUS
+        searchRadius *
+        searchRadius
 
     local bestGroundID = nil
     local bestGroundDistSq =
@@ -1340,7 +1939,13 @@ local function FindSoftEnemyTarget(mx, my)
                     unitID
                 )
 
-            if ux then
+            if
+                ux
+                and (
+                    not ThirdPerson.enabled
+                    or ThirdPerson.IsInFrontOfCamera(ux, uy, uz)
+                )
+            then
                 local sx, sy =
                     spWorldToScreenCoords(
                         ux,
@@ -1376,13 +1981,18 @@ local function FindSoftEnemyTarget(mx, my)
 end
 
 
-local function UpdateAim()
+local function UpdateAim(localOnly)
     if ShooterUI.configMode then
         return
     end
 
-    local mx, my =
-        spGetMouseState()
+    local mx, my
+
+    if ThirdPerson.enabled then
+        mx, my = ThirdPerson.ReadPointer()
+    else
+        mx, my = spGetMouseState()
+    end
 
     local now =
         Spring.GetTimer()
@@ -1409,13 +2019,32 @@ local function UpdateAim()
     local candidateType = nil
     local candidateID = nil
 
-    if objectType == "unit" and objectData then
+    -- In third person the Mech itself fills the middle of the screen, so it is
+    -- never a highlight candidate there.
+    if
+        objectType == "unit"
+        and objectData
+        and not (
+            ThirdPerson.enabled
+            and objectData == controlledUnitID
+        )
+    then
         candidateType = "unit"
         candidateID = objectData
     end
 
-    local softEnemy =
-        FindSoftEnemyTarget(mx, my)
+    -- An enemy exactly under the pointer beats a neighbour's soft window in
+    -- third person, where units overlap on screen much more.
+    local softEnemy = nil
+
+    if
+        not ThirdPerson.enabled
+        or not candidateID
+        or not IsEnemyUnit(candidateID)
+    then
+        softEnemy =
+            FindSoftEnemyTarget(mx, my)
+    end
 
     if softEnemy then
         candidateType = "unit"
@@ -1493,6 +2122,10 @@ local function UpdateAim()
     aimY = y
     aimZ = z
     aimGroundY = groundY
+
+    if localOnly then
+        return
+    end
 
     local guidedTargetType = "N"
     local guidedTargetID = 0
@@ -2255,8 +2888,13 @@ function ShooterUI.SetConfigMode(enabled)
         end
 
         lookPanRequested = false
+        ShooterUI.SetJets(false)
         CancelJumpAim()
         ShooterUI.configMode = true
+
+        -- The mouse belongs to the UI now; none of its movement is aiming.
+        ThirdPerson.systemX = nil
+        ThirdPerson.systemY = nil
         hoverType = nil
         hoverID = nil
         RestoreCursor()
@@ -2281,6 +2919,7 @@ local function ResetInput()
 	rightShiftDown = false
 	runRequested = false
 	ShooterUI.configMode = false
+	ShooterUI.jetsHeld = false
 	fireRequested = false
 	lookPanRequested = false
 	fireFlashTimer = 0
@@ -2383,6 +3022,11 @@ local function EnterShooterMode()
 	SendEnter(controlledUnitID)
 	ShooterUI.ApplyActiveGroup()
 
+	if ThirdPerson.enabled then
+		ThirdPerson.Begin(ThirdPerson.GetChassisYaw())
+		ThirdPerson.SendView()
+	end
+
 	ApplyCameraState()
 	UpdateMovement(true)
 	UpdateAim()
@@ -2420,6 +3064,7 @@ local function LeaveShooterMode()
 
 	CancelJumpAim()
 	ShooterUI.configMode = false
+	ThirdPerson.SetEdgeScrollBlocked(false)
 
 	SendFire(false)
 	SendRun(false)
@@ -2586,6 +3231,11 @@ local shooterWGInterface = {
 				and unitID == controlledUnitID
 		end,
 
+	IsThirdPerson =
+		function()
+			return active and ThirdPerson.enabled
+		end,
+
 	IsConfigMode =
 		function()
 			return active and ShooterUI.configMode
@@ -2705,6 +3355,10 @@ function widget:Update(dt)
 		if aimTimer >= AIM_SEND_RATE then
 			aimTimer = 0
 			UpdateAim()
+		elseif ThirdPerson.enabled then
+			-- The view turns with the Mech, so the reticle has to be placed
+			-- every frame to stay under the pointer. Nothing is sent here.
+			UpdateAim(true)
 		end
 	else
 		aimTimer = 0
@@ -2749,6 +3403,14 @@ function widget:KeyPress(key, mods, isRepeat, label, unicode, scanCode, actions)
         return true
     end
 
+    if key == ThirdPerson.KEY then
+        if not isRepeat then
+            ThirdPerson.Toggle()
+        end
+
+        return true
+    end
+
     -- Default physical bindings are blocked as a backup to the action-layer
     -- whitelist. Rebound fight/guard/patrol/direct-control actions are caught
     -- by ShooterUI.RegisterInputActions().
@@ -2776,6 +3438,21 @@ function widget:KeyPress(key, mods, isRepeat, label, unicode, scanCode, actions)
 	-- Alt configuration deliberately owns the pointer/UI. Do not allow the
 	-- native Jump cursor mode to become armed underneath that UI state.
 	if ShooterUI.configMode and key == JUMP_KEY then
+		return true
+	end
+
+	-- Always consumed, so Space never reaches its RTS meaning. The synced side
+	-- decides whether the jets are ready.
+	if key == ShooterUI.keyJets then
+		if
+			not isRepeat
+			and not ShooterUI.configMode
+			and ControlledUnitHasJumpJets()
+		then
+			CancelJumpAim()
+			ShooterUI.SetJets(true)
+		end
+
 		return true
 	end
 
@@ -2900,6 +3577,11 @@ function widget:KeyRelease(key, mods, label, unicode, scanCode, actions)
 		return true
 	end
 
+
+	if key == ShooterUI.keyJets then
+		ShooterUI.SetJets(false)
+		return true
+	end
 
 	if
 		key == JUMP_KEY
@@ -3044,7 +3726,8 @@ function widget:MousePress(x, y, button)
 	-------------------------------------------------------------------------
 
 	if button == 3 then
-		lookPanRequested = true
+		-- Third person has no look/pan; RMB is only kept away from RTS orders.
+		lookPanRequested = not ThirdPerson.enabled
 		return true
 	end
 
@@ -3123,6 +3806,21 @@ function widget:MouseWheel(up, value)
     if ShooterUI.configMode then
         return false
     end
+
+	if ThirdPerson.enabled then
+		ThirdPerson.zoom =
+			max(
+				ThirdPerson.DISTANCE_MIN,
+				min(
+					ThirdPerson.DISTANCE_MAX,
+					up
+					and ThirdPerson.zoom * CAMERA_ZOOM_STEP
+					or ThirdPerson.zoom / CAMERA_ZOOM_STEP
+				)
+			)
+
+		return true
+	end
 
 	if up then
 		cameraHeight =
@@ -3368,74 +4066,63 @@ function widget:DrawWorld()
     local rightX = -normalZ
     local rightZ = normalX
 
-    local reticleHalfWidth =
-        AIM_MARKER_HALF_WIDTH +
-        3 * flash +
-        1.5 * holdPulse
+    -- Aim depth varies enormously in third person: scale the reticle with it so
+    -- it keeps the isometric view's size on screen.
+    local reticleScale = 1
 
-    local reticleHalfHeight =
-        AIM_MARKER_HALF_HEIGHT +
-        3 * flash +
-        1.5 * holdPulse
+    if ThirdPerson.enabled then
+        local camX, camY, camZ = spGetCameraPosition()
 
-    local centerGap =
-        AIM_MARKER_CENTER_GAP +
-        1.0 * flash
+        reticleScale =
+            sqrt(
+                (aimX - camX) * (aimX - camX) +
+                (aimY - camY) * (aimY - camY) +
+                (aimZ - camZ) * (aimZ - camZ)
+            ) *
+            math.tan(math.rad(ThirdPerson.FOV * 0.5)) /
+            ThirdPerson.RETICLE_REFERENCE
+    end
 
-    gl.DepthTest(false)
-    gl.LineWidth(2.4 + 0.8 * flash)
-    gl.Color(1.0, 0.98, 0.95, baseAlpha)
+    -- Two circles standing upright and facing the Mech, not the camera.
+    local pulse = 1 + 0.18 * flash + 0.09 * holdPulse
+    local dotRadius = AIM_MARKER_DOT_RADIUS * reticleScale * pulse
+    local ringRadius = AIM_MARKER_RING_RADIUS * reticleScale * pulse
+    local ringDotRadius = AIM_MARKER_RING_DOT_RADIUS * reticleScale
 
-    gl.BeginEnd(
-        GL.LINES,
-        function()
-            gl.Vertex(
-                aimX + rightX * centerGap,
-                markerY,
-                aimZ + rightZ * centerGap
-            )
-            gl.Vertex(
-                aimX + rightX * reticleHalfWidth,
-                markerY,
-                aimZ + rightZ * reticleHalfWidth
-            )
+    local function DrawDisc(across, up, radius, sides)
+        for i = 0, sides do
+            local a = i * 2 * math.pi / sides
+            local offset = across + math.cos(a) * radius
 
             gl.Vertex(
-                aimX - rightX * centerGap,
-                markerY,
-                aimZ - rightZ * centerGap
-            )
-            gl.Vertex(
-                aimX - rightX * reticleHalfWidth,
-                markerY,
-                aimZ - rightZ * reticleHalfWidth
-            )
-
-            gl.Vertex(
-                aimX,
-                markerY + centerGap,
-                aimZ
-            )
-            gl.Vertex(
-                aimX,
-                markerY + reticleHalfHeight,
-                aimZ
-            )
-
-            gl.Vertex(
-                aimX,
-                markerY - centerGap,
-                aimZ
-            )
-            gl.Vertex(
-                aimX,
-                markerY - reticleHalfHeight,
-                aimZ
+                aimX + rightX * offset,
+                markerY + up + sin(a) * radius,
+                aimZ + rightZ * offset
             )
         end
-    )
+    end
 
-    if markerY > guideBaseY then
+    gl.DepthTest(false)
+    gl.Color(1.0, 0.98, 0.95, baseAlpha)
+    gl.BeginEnd(GL.POLYGON, DrawDisc, 0, 0, dotRadius, 20)
+
+    for i = 1, AIM_MARKER_RING_DOTS do
+        local a = i * 2 * math.pi / AIM_MARKER_RING_DOTS
+
+        gl.BeginEnd(
+            GL.POLYGON,
+            DrawDisc,
+            math.cos(a) * ringRadius,
+            sin(a) * ringRadius,
+            ringDotRadius,
+            8
+        )
+    end
+
+    -- Broken line from the ground up to the outer circle.
+    local guideTopY = markerY - ringRadius
+
+    if guideTopY > guideBaseY then
         gl.Color(1.0, 0.96, 0.90, 0.58 + 0.18 * flash)
         gl.LineWidth(1.8)
 
@@ -3447,10 +4134,10 @@ function widget:DrawWorld()
                 local step = seg + gap
                 local y = guideBaseY
 
-                while y < markerY do
+                while y < guideTopY do
                     local y2 = min(
                         y + seg,
-                        markerY
+                        guideTopY
                     )
 
                     gl.Vertex(
@@ -3470,6 +4157,9 @@ function widget:DrawWorld()
             end
         )
     end
+
+    -- The Mech stands in front of its own firing lane in third person.
+    gl.DepthTest(ThirdPerson.enabled)
 
     if laneDist > 0.001 then
         local dirX = nil
@@ -3717,7 +4407,9 @@ function widget:DrawScreen()
 	)
 
 	gl.Text(
-		"W/S Forward-Reverse   A/D Yaw   Shift Run   Mouse Aim   LMB Fire   RMB Look/Pan   Alt Unit Card   1-7 Groups   0/N All   J Jump   R Radar/Stealth   E Exit",
+		"W/S Forward-Reverse   A/D Yaw   Shift Run   Mouse Aim   LMB Fire   " ..
+		(ThirdPerson.enabled and "V Isometric View" or "RMB Look/Pan   V Third-Person View") ..
+		"   Alt Unit Card   1-7 Groups   0/N All   Space Jump Jets   J Jump Aim   R Radar/Stealth   E Exit",
 		24,
 		vsy - 62,
 		13,
@@ -3808,8 +4500,13 @@ function widget:DrawScreen()
 
 	gl.Text(
 		"Role: " .. tostring(controlledUnitRole) ..
-		"   Camera leash: " .. tostring(math.floor(cameraLeashMax)) ..
-		"   South: " .. tostring(math.floor(cameraLeashMax * CAMERA_SOUTH_LEASH_MULTIPLIER)),
+		(
+			ThirdPerson.enabled
+			and "   View: third person"
+			or
+				"   Camera leash: " .. tostring(math.floor(cameraLeashMax)) ..
+				"   South: " .. tostring(math.floor(cameraLeashMax * CAMERA_SOUTH_LEASH_MULTIPLIER))
+		),
 		24,
 		vsy - 150,
 		13,

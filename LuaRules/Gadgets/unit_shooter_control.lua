@@ -2386,6 +2386,83 @@ function gadget:ProjectileCreated(projectileID, ownerID, weaponDefID)
     end
 end
 
+--------------------------------------------------------------------------------
+-- Third-person aim point
+--
+-- In isometric view the aim point floats half a Mech above the ground, so the
+-- line to it is clear. In third person it lies on the ground itself, often far
+-- away and at a grazing angle, and the engine refuses to fire along a line that
+-- touches terrain before its target. Weapons therefore aim at a point on the
+-- same line, just short of the first terrain in the way: the shot leaves in
+-- exactly the same direction and flies on to whatever the pointer is on.
+--------------------------------------------------------------------------------
+
+local THIRD_PERSON = {
+	CLEARANCE = 12,       -- elmos between the line of fire and the ground
+	STEP = 16,            -- distance between terrain checks
+	NEAREST = 24,         -- never aim closer than this
+	RANGE_FRACTION = 0.97, -- keeps the point inside range for every hardpoint
+	MIN_RANGE_MARGIN = 1.02,
+	JUMP_REQUEST_FRAMES = 30, -- how long a Space press waits for the jets to be ready
+}
+
+-- A pointer on the ground closer than a weapon's minimum range means "that way",
+-- not a target. Only a highlighted enemy that close holds the weapon's fire.
+local function MayFirePastMinRange(controller)
+	return
+		controller.thirdPerson == true
+		and controller.aimTargetType ~= "unit"
+end
+
+local function GetThirdPersonTarget(controller, aimDef, weaponRange)
+	local ox, oy, oz =
+		controller.fireOriginX, controller.fireOriginY, controller.fireOriginZ
+	local dirX, dirY, dirZ =
+		controller.fireDirX, controller.fireDirY, controller.fireDirZ
+
+	local distance = max(controller.rawAimDistance, MIN_WEAPON_CONVERGENCE_DISTANCE)
+	local minRange = aimDef.minRange or 0
+
+	if minRange > 0 and controller.rawAimDistance < minRange and MayFirePastMinRange(controller) then
+		-- Level shot in the pointer's direction, out to where the weapon works.
+		local flat = sqrt(dirX * dirX + dirZ * dirZ)
+
+		if flat > 0.001 then
+			dirX, dirY, dirZ = dirX / flat, 0, dirZ / flat
+		end
+
+		distance = minRange * THIRD_PERSON.MIN_RANGE_MARGIN
+	end
+
+	if weaponRange then
+		distance = min(distance, weaponRange * THIRD_PERSON.RANGE_FRACTION)
+	end
+
+	if aimDef.nativeTrajectoryAim then
+		-- Arcing missiles come down on their target point, so it stays put.
+		local x = ox + dirX * distance
+		local z = oz + dirZ * distance
+
+		return x, max(oy + dirY * distance, spGetGroundHeight(x, z) + THIRD_PERSON.CLEARANCE), z
+	end
+
+	local clear = distance
+
+	for d = THIRD_PERSON.STEP, distance + THIRD_PERSON.STEP, THIRD_PERSON.STEP do
+		local reach = min(d, distance)
+
+		if
+			oy + dirY * reach
+			< spGetGroundHeight(ox + dirX * reach, oz + dirZ * reach) + THIRD_PERSON.CLEARANCE
+		then
+			clear = max(THIRD_PERSON.NEAREST, reach - THIRD_PERSON.STEP)
+			break
+		end
+	end
+
+	return ox + dirX * clear, oy + dirY * clear, oz + dirZ * clear
+end
+
 local function ApplyFireTargets(controller)
 	if
 		not controller
@@ -2524,7 +2601,7 @@ local function ApplyFireTargets(controller)
                             controller,
                             weaponID
                         )
-                    else
+                    elseif not MayFirePastMinRange(controller) then
                         allowPositionalFire = false
                     end
                 elseif controller.ppcInhibitorPending then
@@ -2618,6 +2695,15 @@ local function ApplyFireTargets(controller)
                         targetZ =
                             controller.fireOriginZ +
                             controller.fireDirZ * weaponRange
+                    end
+
+                    if controller.thirdPerson and controller.fireOriginX then
+                        targetX, targetY, targetZ =
+                            GetThirdPersonTarget(
+                                controller,
+                                aimDef,
+                                weaponRange
+                            )
                     end
 
                     spSetUnitTarget(
@@ -3348,6 +3434,11 @@ local function ReleaseController(playerID)
 	StopMovement(controller)
 	ResetAimPieces(controller)
 
+	-- A Mech left in mid-jump comes down with its jets off.
+	if GG.SetManualJumpInput then
+		GG.SetManualJumpInput(controller.unitID, false, 0, 0)
+	end
+
 	if
 		controller.unitID
 		and spSetUnitRulesParam
@@ -3521,6 +3612,11 @@ local function CreateController(playerID, unitID)
 		runApplied = false,
 
 		fireRequested = false,
+
+		thirdPerson = false,
+
+		jumpHeld = false,
+		jumpRequestFrame = nil,
 	}
 
 	local controller =
@@ -3572,6 +3668,74 @@ local function HandleExit(playerID)
 	)
 end
 
+--------------------------------------------------------------------------------
+-- Space jump. unit_jumpjets.lua owns the flight; this only passes on the input.
+--------------------------------------------------------------------------------
+
+local function UpdateManualJump(controller)
+	if not GG.StartManualJump then
+		return
+	end
+
+	local unitID = controller.unitID
+
+	if controller.jumpRequestFrame then
+		local ready, reason = GG.CanManualJump(unitID)
+
+		if ready then
+			-- Ends a turn in place and clears run/reverse, which must not be
+			-- changed while the Mech is in the air.
+			StopMovement(controller)
+
+			if GG.StartManualJump(unitID, controller.strafe, controller.forward) then
+				controller.jumpRequestFrame = nil
+			end
+		elseif reason then
+			Spring.SendMessageToTeam(controller.teamID, reason)
+			controller.jumpRequestFrame = nil
+		end
+
+		if
+			controller.jumpRequestFrame
+			and spGetGameFrame() - controller.jumpRequestFrame > THIRD_PERSON.JUMP_REQUEST_FRAMES
+		then
+			controller.jumpRequestFrame = nil
+		end
+	end
+
+	GG.SetManualJumpInput(
+		unitID,
+		controller.jumpHeld,
+		controller.strafe,
+		controller.forward
+	)
+end
+
+local function HandleJump(playerID, args)
+	local controller = controllers[playerID]
+
+	if not controller then
+		return
+	end
+
+	local held = args[3] == "1"
+
+	if held and not controller.jumpHeld then
+		controller.jumpRequestFrame = spGetGameFrame()
+	end
+
+	controller.jumpHeld = held
+	UpdateManualJump(controller)
+end
+
+local function HandleView(playerID, args)
+	local controller = controllers[playerID]
+
+	if controller then
+		controller.thirdPerson = args[3] == "1"
+	end
+end
+
 local function HandleMove(playerID, args)
 	local controller =
 		controllers[playerID]
@@ -3602,6 +3766,7 @@ local function HandleMove(playerID, args)
 	controller.strafe = strafe
 	controller.forward = forward
 
+	UpdateManualJump(controller)
 	ApplyMovement(controller)
 end
 
@@ -3803,6 +3968,12 @@ function gadget:RecvLuaMsg(message, playerID)
 	elseif command == "RUN" then
 		HandleRun(playerID, args)
 
+	elseif command == "JUMP" then
+		HandleJump(playerID, args)
+
+	elseif command == "VIEW" then
+		HandleView(playerID, args)
+
 	else
 		return false
 	end
@@ -3834,6 +4005,7 @@ function gadget:GameFrame(frame)
 		if not valid then
 			ReleaseController(playerID)
 		else
+			UpdateManualJump(controller)
 			ApplyMovement(controller)
 			ApplyAim(controller)
 

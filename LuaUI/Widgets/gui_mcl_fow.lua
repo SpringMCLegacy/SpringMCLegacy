@@ -2117,6 +2117,13 @@ local function DrawCustomFog()
 	if not VIEW_STATE.ShouldDrawFog() then
 		return
 	end
+
+	-- No darkness in Shooter Control's third-person view. The minimap keeps it, and exploration
+	-- tracking goes on, so the isometric view picks up where it left off.
+	local shooter = WG and WG.MCLShooterControl
+	if shooter and shooter.IsThirdPerson and shooter.IsThirdPerson() then
+		return
+	end
 	if not visionMaskReady or visionMaskFailed or not visionMaskHasData or not exploredMaskReady or not exploredMaskHasData or not fogShaderReady then
 		return
 	end
