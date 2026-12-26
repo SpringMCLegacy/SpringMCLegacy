@@ -8,6 +8,7 @@ local teamID = Spring.GetUnitTeam(unitID)
 SIG_ANIMATE = {}
 moving = false
 jumping = false
+landing = false -- back on the ground but still held in place, see LandingDone
 speedMod = (GG.modOptions and GG.modOptions.speed) or 1.0
 
 -- localised API functions
@@ -581,7 +582,7 @@ end
 
 function SpeedChangeCheck()
 	if shutdownRunning then return false end
-	while jumping do -- don't trigger speed change until jump is finished
+	while jumping or landing do -- don't trigger speed change until jump is finished
 		Sleep(100)
 	end
 	GG.SpeedChange(unitID, unitDefID, speedMod)
@@ -636,14 +637,19 @@ function PreJump(delay, turn, lineDist)
 	StartThread(anim_PreJump)
 end
 
-function StartJump()
-	jumping = true
-	StartThread(anim_StartJump)
-	if not GG.unitMechanicalJumps[unitID] then
+function JumpJets(on) -- jet flames on/off; Space jumps pulse them in mid-air
+	GG.RemoveLupsSfx(unitID, "jumpjets")
+	if on and not GG.unitMechanicalJumps[unitID] then
 		for i = 1, info.jumpjets do -- the jets light up what is below them
 			GG.EmitLupsSfx(unitID, "mech_jumpjet", jets[i], {id = "jumpjets"})
 		end
 	end
+end
+
+function StartJump()
+	jumping = true
+	StartThread(anim_StartJump)
+	JumpJets(true)
 	local x,y,z = GetUnitPosition(unitID)
 	SpawnCEG("mech_jump_dust", x,y,z)
 end
@@ -660,13 +666,19 @@ function HalfJump()
 	StartThread(anim_HalfJump)
 end
 
-function StopJump()
+function StopJump(pause)
 	jumping = false
+	landing = true
+	landingPause = pause -- frames until the mech may walk, read by MechGait.lua
 	GG.RemoveLupsSfx(unitID, "jumpjets")
 	local x,y,z = GetUnitPosition(unitID)
 	SpawnCEG("mech_jump_dust", x,y,z)
 	Spring.SpawnExplosion(x,y,z, 0,0,0, {weaponDef = WeaponDefNames["dfa"].id, owner = unitID,  damageAreaOfEffect = unitDef.customParams.tonnage, explosionSpeed = 100})
 	StartThread(anim_StopJump)
+end
+
+function LandingDone() -- called by the gadget once the mech may walk again
+	landing = false
 end
 
 function StartTurn(clockwise)

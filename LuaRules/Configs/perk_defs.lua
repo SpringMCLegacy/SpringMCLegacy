@@ -319,12 +319,13 @@ return {
 				id = GetCmdID('PERK_PARKOUR'),
 				action = 'perkparkour',
 				name = GG.Pad("Parkour"),
-				tooltip = '-1/10th second to jump start delay',
+				tooltip = 'Quicker jump start, and -1/3 second standing still after landing (none at level 3)',
 				texture = 'bitmaps/ui/perks/parkour.png',	
 			},
 			valid = hasJumpjets,
-			applyPerk = function (unitID) 
+			applyPerk = function (unitID, level) 
 				GG.SetUnitJumpDelay(unitID, -10)
+				GG.SetUnitLandingPause(unitID, 1 - level / 3)
 			end,
 			costFunction = deductXP,
 			price = PERK_XP_COST,
@@ -1019,7 +1020,7 @@ return {
 				id = GetCmdID('MOD_DIRECTIONAL_THRUSTERS'),
 				action = 'moddirectionalthrusters',
 				name = GG.Pad("Directional", "Thrusters"),
-				tooltip = 'Allows Mechs to adjust their heading mid-air after a jump instead of turning before the jump.',
+				tooltip = 'Allows Mechs to turn mid-air instead of before the jump, and to steer their jumps in direct control.',
 				texture = 'bitmaps/ui/perkorange.png',	
 			},
 			valid = isMechBay,

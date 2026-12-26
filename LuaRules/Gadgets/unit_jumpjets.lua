@@ -96,18 +96,41 @@ local emptyTable = {}
 local coroutines  = {}
 local lastJump    = {}
 local landBoxSize = 60
+local LANDING_PAUSE = 30 -- frames a mech stands still after touching down; each Parkour level takes
+                         -- a third off (perk_defs.lua). MechGait.lua fits the landing animation to it
 local jumps       = {}
 local jumping     = {}
 local goalSet	  = {}
 
 -- Perk and Mods
 local unitJumpDelays = {} -- unitID = delayTime
+local unitLandingPauses = {} -- unitID = frames
 local unitDFADamages = {} -- unitID = mult
 local unitJumpInstant = {} -- unitID = true
 local unitMechanicalJumps = {} -- unitID = true
 GG.unitMechanicalJumps = unitMechanicalJumps
 local unitReinforcedLegs = {} -- unitID = true
 local unitImprovedJumpjets = {} -- unitID = true
+
+-- Manual jumps (direct control, Space): the player burns the jets instead of flying a fixed arc.
+-- Burning them without a break gives the same height, distance and flight time as a full
+-- range CMD_JUMP. KICK, LIFT and GRAVITY are solved for that, in units of jump height and
+-- full flight time, so change them together or the two jumps no longer match.
+local MANUAL_KICK      = 1.2    -- upward speed on leaving the ground
+local MANUAL_LIFT      = 1.970  -- upward acceleration while the jets burn
+local MANUAL_GRAVITY   = 15.5   -- downward acceleration while they don't
+local MANUAL_BURN      = 0.5    -- full tank, as a fraction of the flight time
+local MANUAL_REFILL    = 0.6    -- fastest refill in the air (1 = as fast as burning); normally it's the
+                                -- same slow recharge as on the ground
+local MANUAL_REIGNITE  = 3      -- frames of fuel an empty tank needs before the jets relight
+local MANUAL_CROUCH    = 6      -- longest crouch before leaving the ground (frames)
+local MANUAL_BACK      = 0.6    -- backward speed, relative to forward
+local MANUAL_RAMP      = 0.15   -- time to reach full air speed, as a fraction of the flight time
+local MANUAL_DRIFT     = 0.99   -- air speed kept per frame while coasting
+local MANUAL_STEP      = 12     -- ground this much higher than the feet is a wall (elmos)
+local MANUAL_SLIDE     = 5      -- speed of sliding off ground the mech can't stand on (elmos/frame)
+local manualJumps = {} -- unitID = {thrust = bool, strafe = -1..1, forward = -1..1}
+local jumpRefills = {} -- unitID = token of the running RefillJumpBar; a new jump clears it
 --------------------------------------------------------------------------------
 --------------------------------------------------------------------------------
 
@@ -180,9 +203,15 @@ end
 
 -- Perk and Mod functions
 local function SetUnitJumpDelay(unitID, delta)
-	unitJumpDelays[unitID] = unitJumpDelays[unitID] + delta
+	-- never below 0: Jump() would skip StartJump, so no jets, heat or launch animation
+	unitJumpDelays[unitID] = math.max(0, unitJumpDelays[unitID] + delta)
 end
 GG.SetUnitJumpDelay = SetUnitJumpDelay
+
+local function SetUnitLandingPause(unitID, mult) -- 1 = the full pause, 0 = none
+	unitLandingPauses[unitID] = math.floor(LANDING_PAUSE * math.max(0, mult) + 0.5)
+end
+GG.SetUnitLandingPause = SetUnitLandingPause
 
 local function SetUnitJumpInstant(unitID, tOrF)
 	unitJumpInstant[unitID] = tOrF
@@ -217,6 +246,41 @@ local function SetUnitImprovedJumpjets(unitID, tOrF)
 	unitImprovedJumpjets[unitID] = tOrF
 end
 GG.SetUnitImprovedJumpjets = SetUnitImprovedJumpjets
+
+-- fills the reload bar after a landing, from whatever is left in it; call from a coroutine
+local function RefillJumpBar(unitID, reloadTime)
+    local token = {}
+    jumpRefills[unitID] = token
+    local bar = spGetUnitRulesParam(unitID, "jump_reload_bar") or 0
+    while bar < 100 do
+      bar = math.min(100, bar + 100/reloadTime)
+      spSetUnitRulesParam(unitID,"jump_reload_bar",bar)
+      Sleep()
+      if jumpRefills[unitID] ~= token then return end -- jumped again, or died
+    end
+end
+
+-- Touchdown of either kind of jump; call from its coroutine. Plays the landing, starts the
+-- recharge and holds the mech in place until it can walk. Returns false if it died meanwhile.
+local function Land(unitID, env, reloadTime)
+  -- fuel left over from a manual jump shortens the wait for the next CMD_JUMP, like the bar shows
+  local fuelLeft = (spGetUnitRulesParam(unitID, "jump_reload_bar") or 0) / 100
+  lastJump[unitID] = spGetGameSeconds() - fuelLeft * reloadTime / 30
+  MoveCtrl.SetVelocity(unitID, 0, 0, 0)
+  local pause = unitLandingPauses[unitID] or LANDING_PAUSE
+  Spring.UnitScript.CallAsUnit(unitID, env.StopJump, pause)
+  spSetUnitLeaveTracks(unitID, true)
+  StartScript(function() RefillJumpBar(unitID, reloadTime) end)
+  for i=1, pause do
+    Sleep()
+    if not Spring.ValidUnitID(unitID) or Spring.GetUnitIsDead(unitID) then return false end
+  end
+  jumping[unitID] = false
+  mcDisable(unitID) -- need to disable ScriptMoveType before calling LandingDone,
+  -- so that SetGroundMoveTypeData is called once regular movetype is restored
+  if env.LandingDone then Spring.UnitScript.CallAsUnit(unitID, env.LandingDone) end
+  return true
+end
 
 local function Jump(unitID, goal, cmdTag)
   goal[2]             = spGetGroundHeight(goal[1],goal[3])
@@ -301,6 +365,7 @@ local function Jump(unitID, goal, cmdTag)
 		Spring.UnitScript.CallAsUnit(unitID,env.PreJump,delay,turn,lineDist)
 	  end
   end
+  jumpRefills[unitID] = nil
   spSetUnitRulesParam(unitID,"jump_reload_bar",0)
 ---------------------------------------------------------------
   local function JumpLoop()
@@ -352,34 +417,247 @@ local function Jump(unitID, goal, cmdTag)
       Sleep()
     end
 
-	lastJump[unitID] = spGetGameSeconds()
-    jumping[unitID] = false
-	mcDisable(unitID) -- need to disable ScriptMoveType before calling StopJump, 
-	-- so that SetGroundMoveTypeData is called once regular movetype is restored
-	
     if (fakeUnitID) then spDestroyUnit(fakeUnitID, false, true) end
-    if cob then
-	  spCallCOBScript( unitID, "StopJump", 0)
-	else
-	   Spring.UnitScript.CallAsUnit(unitID,env.StopJump)
-	end
-	spSetUnitLeaveTracks(unitID, true)
+    if not Land(unitID, env, reloadTime) then return end
 		--mcSetPosition(unitID, start[1] + vector[1],start[2] + vector[2]-6,start[3] + vector[3])
     local oldQueue = spGetCommandQueue(unitID, -1)
 	
     ReloadQueue(unitID, oldQueue, cmdTag)
-	
-    local reloadTimeInv = 1/reloadTime
-    for i=1, reloadTime do
-      spSetUnitRulesParam(unitID,"jump_reload_bar",100*i*reloadTimeInv)
-      Sleep()
-    end
   end
 ---------------------------------------------------------------
   
   StartScript(JumpLoop)
   return true
 end
+
+
+--------------------------------------------------------------------------------
+-- Manual jump
+--------------------------------------------------------------------------------
+
+-- Terrain the mech can walk on, with no building or feature in the way.
+local function CanStandAt(unitID, unitDefID, x, z)
+	if not Spring.TestMoveOrder(unitDefID, x, spGetGroundHeight(x, z), z, 0, 0, 0, true, false, true) then
+		return false
+	end
+	local kind, id = Spring.GetGroundBlocked(x, z)
+	if kind == "feature" then return false end
+	if kind == "unit" and id ~= unitID then
+		return (UnitDefs[spGetUnitDefID(id)].speed or 0) > 0 -- mobile units move out of the way
+	end
+	return true
+end
+
+local function FindStandingSpot(unitID, unitDefID, x, z)
+	for r = 16, 320, 16 do
+		for a = 0, 15 do
+			local sx = x + r * math.cos(a * math.pi / 8)
+			local sz = z + r * math.sin(a * math.pi / 8)
+			if sx > 32 and sz > 32 and sx < Game.mapSizeX - 32 and sz < Game.mapSizeZ - 32
+				and CanStandAt(unitID, unitDefID, sx, sz) then
+				return sx, sz
+			end
+		end
+	end
+end
+
+-- Full flight time of a manual jump and the frames of burning a full tank gives. The flight
+-- time is that of a full range CMD_JUMP over flat ground, see Jump().
+local function GetManualFlight(unitID, jumpDef)
+	local range  = spGetUnitRulesParam(unitID, "jumpRange") or jumpDef.range
+	local speed  = spGetUnitRulesParam(unitID, "jumpSpeed") or jumpDef.speed
+	local flight = 2 * ((range / 2)^2 + jumpDef.height^2)^0.5 / speed
+	return flight, MANUAL_BURN * flight
+end
+
+-- Unlike CMD_JUMP this doesn't wait for a full bar: the bar is the fuel the jump starts with.
+-- Returns true, or false and a message for the player when waiting won't help.
+local function CanManualJump(unitID)
+	local jumpDef = jumpers[spGetUnitDefID(unitID)]
+	if not jumpDef or jumping[unitID] or Spring.GetUnitTransporter(unitID) then return false end
+	if (spGetUnitRulesParam(unitID, "heat") or 0) >= 50 then
+		return false, "Can't jump - too hot!"
+	end
+	if unitMechanicalJumps[unitID] and (spGetUnitRulesParam(unitID, "lostlegs") or 0) > 0 then
+		return false, "Can't jump - leg disabled!"
+	end
+	local _, tank = GetManualFlight(unitID, jumpDef)
+	return tank * (spGetUnitRulesParam(unitID, "jump_reload_bar") or 100) / 100 >= MANUAL_REIGNITE
+end
+GG.CanManualJump = CanManualJump
+
+-- thrust: jets on; strafe/forward: -1..1 like the ground controls, so strafe turns the chassis.
+-- Only Mechs with Directional Thrusters can turn or change direction in the air.
+local function SetManualJumpInput(unitID, thrust, strafe, forward)
+	local state = manualJumps[unitID]
+	if state then
+		state.thrust, state.strafe, state.forward = thrust, strafe, forward
+	end
+end
+GG.SetManualJumpInput = SetManualJumpInput
+
+local function StartManualJump(unitID, strafe, forward)
+	if GG.turning[unitID] or MoveCtrl.IsEnabled(unitID) or not CanManualJump(unitID) then
+		return false
+	end
+	local unitDefID  = spGetUnitDefID(unitID)
+	local jumpDef    = jumpers[unitDefID]
+	local env        = Spring.UnitScript.GetScriptEnv(unitID)
+	local CallAsUnit = Spring.UnitScript.CallAsUnit
+	local range      = spGetUnitRulesParam(unitID, "jumpRange") or jumpDef.range
+	local height     = jumpDef.height
+	local reloadTime = (spGetUnitRulesParam(unitID, "jumpReload") or BASE_RELOAD) * 30
+	local jumpHeat   = spGetUnitRulesParam(unitID, "jumpHeat") or 2
+
+	local flight, tank = GetManualFlight(unitID, jumpDef)
+	local kick    = MANUAL_KICK * height / flight
+	local lift    = MANUAL_LIFT * height / flight^2
+	local gravity = MANUAL_GRAVITY * height / flight^2
+	local topSpeed = range / (flight * (1 - MANUAL_RAMP / 2))
+	local accel    = topSpeed / (flight * MANUAL_RAMP)
+
+	local x, y, z    = spGetUnitBasePosition(unitID)
+	local vx, _, vz  = Spring.GetUnitVelocity(unitID) -- a running mech keeps its speed
+	local vy         = 0
+	local startX, startY, startZ = x, y, z
+	local heading    = spGetUnitHeading(unitID) -- 2^16 to a full circle
+	local fwdX, fwdZ = math.sin(heading * pi2 / 2^16), math.cos(heading * pi2 / 2^16)
+	local turnRate   = GG.GetUnitTurnRate and GG.GetUnitTurnRate(unitID) or UnitDefs[unitDefID].turnRate
+
+	local state = {thrust = true, strafe = strafe or 0, forward = forward or 0}
+	manualJumps[unitID] = state
+	jumping[unitID] = true
+	mcEnable(unitID)
+	MoveCtrl.SetVelocity(unitID, 0, 0, 0)
+	spSetUnitLeaveTracks(unitID, false)
+	jumpRefills[unitID] = nil
+	local fuel = tank * (spGetUnitRulesParam(unitID, "jump_reload_bar") or 100) / 100
+
+	local function Alive()
+		return manualJumps[unitID] == state and Spring.ValidUnitID(unitID) and not Spring.GetUnitIsDead(unitID)
+	end
+
+	-- one frame of sideways movement: stops at walls and the map edge
+	local function MoveFlat()
+		local nx = math.max(32, math.min(Game.mapSizeX - 32, x + vx))
+		local nz = math.max(32, math.min(Game.mapSizeZ - 32, z + vz))
+		if spGetGroundHeight(nx, z) > y + MANUAL_STEP then nx = x end
+		if spGetGroundHeight(nx, nz) > y + MANUAL_STEP then nz = z end
+		vx, vz = nx - x, nz - z
+		x, z = nx, nz
+	end
+
+	local function Place(speedY)
+		mcSetPosition(unitID, x, y, z)
+		MoveCtrl.SetVelocity(unitID, vx, speedY, vz) -- lets the engine draw it smoothly between frames
+	end
+
+	StartScript(function()
+		-- short crouch, still sliding along at the old speed
+		local delay = math.min(unitJumpDelays[unitID], MANUAL_CROUCH)
+		if delay > 0 then
+			CallAsUnit(unitID, env.PreJump, delay, 0, range)
+			for i = 1, delay do
+				MoveFlat()
+				y = spGetGroundHeight(x, z)
+				Place(0)
+				Sleep()
+				if not Alive() then return end
+			end
+		end
+		CallAsUnit(unitID, env.StartJump)
+		CallAsUnit(unitID, env.ChangeHeat, jumpHeat)
+
+		vy = kick
+		local burning, falling = true, false
+		local launchForward = state.forward -- without Directional Thrusters the jump keeps to this
+		while true do
+			-- jets: an empty tank only refills once Space is released
+			local wantBurn = state.thrust and fuel >= 1 and (burning or fuel >= MANUAL_REIGNITE)
+				and y < math.max(startY, spGetGroundHeight(x, z)) + height
+			if wantBurn then
+				fuel = fuel - 1
+				vy = vy + lift
+				CallAsUnit(unitID, env.Jumping)
+			else
+				vy = vy - gravity
+				if not state.thrust then
+					fuel = math.min(tank, fuel + math.min(MANUAL_REFILL, tank / reloadTime))
+				end
+			end
+			spSetUnitRulesParam(unitID, "jump_reload_bar", 100 * math.max(0, fuel) / tank)
+			if wantBurn ~= burning then
+				burning = wantBurn
+				CallAsUnit(unitID, env.JumpJets, burning)
+			end
+			if vy < 0 and not falling then
+				falling = true
+				CallAsUnit(unitID, env.HalfJump)
+			end
+
+			-- A/D turn the mech, W/S push it along its heading. Without Directional Thrusters
+			-- the jets only push the way the mech took off, and it coasts once they are off.
+			local steerable = unitJumpInstant[unitID]
+			local forward = steerable and state.forward or burning and launchForward or 0
+			if steerable and state.strafe ~= 0 then
+				heading = (heading - state.strafe * turnRate + 2^15) % 2^16 - 2^15
+				fwdX, fwdZ = math.sin(heading * pi2 / 2^16), math.cos(heading * pi2 / 2^16)
+				MoveCtrl.SetHeading(unitID, heading)
+			end
+
+			-- Past the maximum jump range nothing can carry the mech any farther out, but it
+			-- keeps its speed and coasts down.
+			local outX, outZ = x - startX, z - startZ
+			local tooFar = outX*outX + outZ*outZ > range*range and forward * (fwdX*outX + fwdZ*outZ) > 0
+			if forward ~= 0 and not tooFar then
+				local ahead = forward * topSpeed * (forward < 0 and MANUAL_BACK or 1)
+				local ax = fwdX * ahead - vx
+				local az = fwdZ * ahead - vz
+				local change = (ax*ax + az*az)^0.5
+				local scale = change > accel and accel / change or 1
+				vx, vz = vx + ax * scale, vz + az * scale
+			elseif steerable or tooFar then
+				vx, vz = vx * MANUAL_DRIFT, vz * MANUAL_DRIFT
+			end
+
+			MoveFlat()
+			y = y + vy
+			local ground = spGetGroundHeight(x, z)
+			if y <= ground then
+				y = ground
+				if vy <= 0 then break end -- touchdown
+			end
+			Place(vy)
+			Sleep()
+			if not Alive() then return end
+		end
+
+		if burning then CallAsUnit(unitID, env.JumpJets, false) end
+
+		-- came down on a cliff side or a building: slide to the nearest place to stand
+		if not CanStandAt(unitID, unitDefID, x, z) then
+			local spotX, spotZ = FindStandingSpot(unitID, unitDefID, x, z)
+			while spotX do
+				local dx, dz = spotX - x, spotZ - z
+				local dist = (dx*dx + dz*dz)^0.5
+				if dist < 1 then break end
+				local move = math.min(1, MANUAL_SLIDE / dist)
+				vx, vz = dx * move, dz * move
+				x, z = x + vx, z + vz
+				y = spGetGroundHeight(x, z)
+				Place(0)
+				Sleep()
+				if not Alive() then return end
+			end
+		end
+
+		manualJumps[unitID] = nil
+		mcSetPosition(unitID, x, y, z)
+		Land(unitID, env, reloadTime)
+	end)
+	return true
+end
+GG.StartManualJump = StartManualJump
 
 
 -- a bit convoluted for this but might be           
@@ -448,6 +726,7 @@ function gadget:UnitCreated(unitID, unitDefID, unitTeam)
   lastJump[unitID] = t - BASE_RELOAD
   unitJumpInstant[unitID] = false
   unitJumpDelays[unitID] = 20
+  unitLandingPauses[unitID] = LANDING_PAUSE
   unitDFADamages[unitID] = 1
 
   spSetUnitRulesParam(unitID,"jump_reload_bar",100)
@@ -461,10 +740,14 @@ function gadget:UnitDestroyed(unitID, unitDefID)
   lastJump[unitID]  = nil
   unitJumpInstant[unitID] = nil
   unitJumpDelays[unitID] = nil
+  unitLandingPauses[unitID] = nil
   unitDFADamages[unitID] = nil 
   unitMechanicalJumps[unitID] = nil
   unitReinforcedLegs[unitID] = nil
   unitImprovedJumpjets[unitID] = nil
+  manualJumps[unitID] = nil
+  jumpRefills[unitID] = nil
+  jumping[unitID] = nil
 end
 
 

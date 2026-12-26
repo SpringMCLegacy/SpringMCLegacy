@@ -598,6 +598,8 @@ end
 ----------------------------------------------------------------------------------------------------
 local jp = {drop = 0, fy = 0, fz = 0, pitch = 0}
 local function StepJump(frames, dt)
+	-- the landing has to be over when the mech may walk again (landingPause, set by Mech.lua's StopJump)
+	local landFrames = clamp(landingPause or 25, 8, 25)
 	jump.t = jump.t + frames
 	local s, t = jump.stage, jump.t
 	local tgt, k
@@ -614,7 +616,7 @@ local function StepJump(frames, dt)
 		if t <= 4 then
 			tgt, k = {drop = cfg.landCrouch * H, fy = 0, fz = jp.fz, pitch = 0}, 0.6
 		else
-			tgt, k = {drop = 0, fy = 0, fz = jp.fz, pitch = 0}, 0.1
+			tgt, k = {drop = 0, fy = 0, fz = jp.fz, pitch = 0}, 1 - 0.1 ^ (1 / (landFrames - 4))
 		end
 	end
 	local kk = 1 - (1 - k) ^ frames
@@ -631,7 +633,7 @@ local function StepJump(frames, dt)
 	pose.pitch = lean * 0.5
 	pose.roll = 0
 	ApplyPose(frames)
-	if s == "land" and t > 25 then
+	if s == "land" and t > landFrames then
 		jump = nil
 		crouch = jp.drop
 		pelvisYs = -jp.drop
