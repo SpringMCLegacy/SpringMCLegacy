@@ -3082,9 +3082,13 @@ end
 -- so a purchase that fails (not enough XP or C-Bills yet) is simply tried again later.
 local APP_DONE_PATTERNS = {"%(Trained%)", "%(Installed%)", "%(Purchased%)"}
 
+-- Upgrades the AI must never buy, by perk_defs name. Over Clock slowly destroys the C3 it is bought for.
+local NEVER_BUY = {c3overclock = true}
+
 local function AppAvailable(cmdDesc)
 	local appType = GG.appDefTypes[cmdDesc.id]
 	if appType ~= "perks" and appType ~= "upgrades" then return false end
+	if NEVER_BUY[GG.appDefs[cmdDesc.id].name] then return false end
 	if cmdDesc.disabled then return false end -- unit_perks disables apps that can't be afforded right now
 	for _, pattern in ipairs(APP_DONE_PATTERNS) do
 		if (cmdDesc.name or ""):find(pattern) then return false end -- every level already bought

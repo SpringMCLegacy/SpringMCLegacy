@@ -264,16 +264,20 @@ function LanceControl(teamID, unitID, add)
 			GG.PlaySoundForTeam(teamID, "bb_c3_increased")
 		end
 	elseif C3Status[unitID] then -- lost a deployed C3
-		teamC3Counts[teamID] = teamC3Counts[teamID] - C3Status[unitID]
+		local oldCount = teamC3Counts[teamID]
+		teamC3Counts[teamID] = oldCount - C3Status[unitID]
 		-- check if there were any backup C3 towers
 		--Spring.Echo(teamID, "C3 Count DECREASE", teamC3Counts[teamID])
 		if teamC3Counts[teamID] < 2 then -- team lost control of / capacity for a lance
+			-- an overclocked C3 supports two lances, so its death can cost both at once
 			local lostLance = teamC3Counts[teamID] + 2
-			Spring.SendMessageToTeam(teamID, "Lost lance #" .. lostLance)
+			local topLance = math.min(oldCount, 2) + 1
+			for lance = topLance, lostLance, -1 do
+				Spring.SendMessageToTeam(teamID, "Lost lance #" .. lance)
+				teamSlots[teamID][lance].active = false
+			end
 			Spring.SetTeamRulesParam(teamID, "LANCES", lostLance - 1)
 			SendToUnsynced("MAX_LANCE", teamID, lostLance - 1)
-			local lanceSlots = teamSlots[teamID][lostLance]
-			lanceSlots.active = false
 			-- first check if we can shuffle any down
 			--for i = (lostLance - 1), 1, -1 do
 				--Spring.Echo("LanceControl (C3 died) Shuffle team:", teamID, "lanceToCheck", i)
@@ -281,8 +285,10 @@ function LanceControl(teamID, unitID, add)
 			--end
 			-- stop any mechs remaining in this lance and make them unselectable
 			--Spring.GiveOrderToUnitMap(lanceSlots.units, CMD.STOP, EMPTY_TABLE, EMPTY_TABLE)
-			for unitID, tonnage in pairs(lanceSlots.units) do
-				ToggleLink(unitID, teamID, true, tonnage)
+			for lance = lostLance, topLance do
+				for unitID, tonnage in pairs(teamSlots[teamID][lance].units) do
+					ToggleLink(unitID, teamID, true, tonnage)
+				end
 			end
 			-- Here we need to delay 1.2 seconds so outpost_c3array_destroyed can play first as both are triggered together
 			GG.Delay.DelayCall(GG.PlaySoundForTeam, {teamID, "bb_c3_reduced"}, 1.2 * 30) 
