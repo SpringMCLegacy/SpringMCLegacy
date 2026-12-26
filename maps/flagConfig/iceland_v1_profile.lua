@@ -29,6 +29,7 @@ local resources = {
 local temps = {
 	ambient = -10,
 	water = -30,
+	weather = { blizzard = 1, snow = 2, rain = 1, wind = 1 },
 }
 
 return resources, temps

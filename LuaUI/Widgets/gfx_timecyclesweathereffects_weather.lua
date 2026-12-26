@@ -1,7 +1,7 @@
 function widget:GetInfo()
 	return {
 		name      = "Weather",
-		desc      = "Day/night cycle, war-weariness tinting, rain fog, heat waves, and lightning flashes on large explosions",
+		desc      = "Day/night cycle, per-map weather (rain, lightning storms, fog, heat, wind, dust, blizzards, ash), war-weariness tinting and flashes",
 		author    = "Doo (rewritten 2026)",
 		date      = "2026-08-02",
 		version   = "2.2",
@@ -21,15 +21,55 @@ local WAR_RAMP_RATE   = 2000    -- how fast the visible war tint chases accumula
 local WAR_DECAY       = 0.9995  -- per-simframe-equivalent decay of accumulated damage
 local WAR_K_DIVISOR   = 3500    -- larger => war tint saturates slower (scaled by map area * player count)
 local DAMAGE_CAP      = 1500    -- per-event damage cap fed into the war accumulator
-local RAIN_PERIOD     = 50      -- seconds; primary storm oscillator (full cycle ~= 2*pi*this)
-local RAIN_THRESHOLD  = 0.15    -- -1..1; lower = rains more often (0.15 ~= raining ~40% of the time)
 
--- Scorching heat: the dry half of the same storm oscillator. When the raw storm
--- sum drops below -HEAT_THRESHOLD (deep dry spell) and it is daytime and the
--- ground is dry, the scene bleaches out into a heat wave. Heat and rain are
--- mutually exclusive by construction, and heat is deterministic from the shared
--- seed, so (unlike war) it is identical on every client and safe in fog.
-local HEAT_THRESHOLD  = 0.35    -- 0..1; lower = heat waves more often (0.35 ~= ~25% of daytime)
+-- Weather comes in spells. For each spell one type is drawn from the map's whitelist, which is the
+-- weather table in maps/flagConfig/<map>_profile.lua, next to the ambient temperature:
+--
+--     local temps = {
+--         ambient = 24,
+--         water = 12,
+--         weather = { dust = 2, wind = 1, heat = 1, clear = 1 },
+--         dustcolor = { 0.78, 0.50, 0.30 }, -- optional
+--         haze = 1,                         -- optional, strength of the standing distance haze
+--     }
+--
+-- The numbers are how often each type comes up next to the others; a type that is not listed never
+-- happens there. clear (default 1) is a spell of no weather. A map that lists fog also gets the
+-- standing mist between spells. Maps with no weather table get DEFAULT_WEATHER.
+-- To try a type out: /luaui weather dust   (/luaui weather auto goes back to the schedule)
+local SPELL_TIME      = 210     -- seconds each spell lasts
+local FRONT_TIME      = 35      -- seconds it takes to build up, and again to clear
+local SPELL_MIN       = 0.55    -- weakest a spell can be (strongest: 1)
+local DEFAULT_WEATHER = { rain = 1, fog = 1, wind = 0.5 }
+local DEFAULT_DUST    = { 0.76, 0.60, 0.42 }
+
+-- What each type is made of, at full strength. rain, snow, dust, ash, wind and heat are drawn by GFX
+-- Rain and GFX Heat Shimmer; bolts are strikes of lightning (weather_seed.lua); fog adds ground fog and
+-- cover spreads the fog banks over more of the map; haze thickens the air everywhere; gloom darkens;
+-- clears is the share of the standing mist that goes away meanwhile
+local TYPES = {
+	{ name = "rain",      rain = 1.0, wind = 0.25, fog = 0.15, cover = 0.10, haze = 0.6, clears = 0.6 },
+	{ name = "lightning", rain = 0.9, wind = 0.60, fog = 0.10, cover = 0.10, haze = 0.7, clears = 0.6, bolts = 1, gloom = 1 },
+	{ name = "fog",       fog = 0.70, cover = 0.40, haze = 0.8 },
+	{ name = "heat",      heat = 1.0 },
+	{ name = "wind",      wind = 1.0, haze = 0.2, clears = 0.7 },
+	{ name = "dust",      dust = 1.0, wind = 0.90, fog = 0.30, cover = 0.15, haze = 2.4, clears = 0.6 },
+	{ name = "blizzard",  snow = 1.0, wind = 0.80, fog = 0.22, cover = 0.20, haze = 2.0, clears = 0.6 },
+	{ name = "snow",      snow = 0.55, wind = 0.05, haze = 0.5, clears = 0.6 }, -- calm snowfall
+	{ name = "ash",       ash = 1.0,  wind = 0.10, fog = 0.10, cover = 0.15, haze = 1.7, clears = 0.6 },
+}
+local MIST_COLOR = { 0.74, 0.78, 0.82 } -- what the wind drags along the ground where there is no dust
+local CHANNELS = { "rain", "snow", "dust", "ash", "wind", "heat", "bolts", "gloom", "fog", "cover", "haze", "clears" }
+
+-- The colour these pull the scene, the fog and the haze toward by day, and how far
+local STORM_LOOK = {
+	dust  = { strength = 0.70, light = { 0.85, 0.64, 0.42 }, sky = nil }, -- sky: the map's dust colour, in shade
+	snow  = { strength = 0.65, light = { 0.64, 0.68, 0.76 }, sky = { 0.54, 0.58, 0.65 } },
+	ash   = { strength = 0.60, light = { 0.50, 0.46, 0.43 }, sky = { 0.36, 0.33, 0.31 } },
+	gloom = { strength = 0.55, light = { 0.36, 0.39, 0.47 }, sky = { 0.33, 0.36, 0.42 } },
+}
+local BANK_DRIFT      = 22      -- elmos per second the big fog banks move across the map
+
 local HEAT_FOG_MAX    = 0.25    -- fogStart reduction at full heat: a thin low dust haze
 local HEAT_SPEC_EXP   = 4       -- specular exponent at full heat (low = broad harsh glare)
 local HEAT_DRY_TIME   = 20      -- ground dries this fast at full heat (DRY_TIME at no heat)
@@ -88,7 +128,7 @@ options = {
 	},
 	rain = {
 		name  = 'Rain & storms',
-		desc  = 'When off, no rain falls and wet ground dries out; the grey storm lighting also lifts',
+		desc  = 'When off, no rain falls and wet ground dries out; the rest of a storm still comes',
 		type  = 'bool',
 		value = true,
 	},
@@ -217,7 +257,14 @@ local base       = nil   -- scene lighting captured at init, restored on shutdow
 local baseSunDir = nil
 
 local sunSeed    = 0     -- day/night phase offset for this match (from the shared seed)
-local rainSeed   = 0     -- storm phase offset for this match
+local seedA, seedB = 0, 0 -- the match's seed split in two, for Rand
+local mapWeather         -- this map's whitelist: type name -> weight
+local dustColor  = DEFAULT_DUST
+local dustShade  = DEFAULT_DUST -- the same, darker: the thick of the cloud, against which the blown grains show
+local mapHaze    = 1
+local forced     = nil   -- type picked with /luaui weather
+local sky        = {}    -- strength of each channel now
+local windX, windZ = 1, 0
 local seeded     = false
 local lastGameTime = nil -- previous frame's game time, for the wetness/war integrators
 local lastSunTime  = nil -- holds the sun phase while the day/night option is off
@@ -356,10 +403,80 @@ end
 local function ApplySeed(seed)
 	-- combined period of the 1/15 and 1/16 sun oscillators is 2*pi*240
 	sunSeed  = (seed * 7.137) % (TWO_PI * 240)
-	rainSeed = (seed * 13.71) % (TWO_PI * RAIN_PERIOD)
+	seedA, seedB = seed % 4093, mathFloor(seed / 4093) % 4093
 	seeded   = true
 	if DEBUG then
-		spEcho(string.format("[Weather] seed %d -> sun %.2f rain %.2f", seed, sunSeed, rainSeed))
+		spEcho(string.format("[Weather] seed %d -> sun %.2f", seed, sunSeed))
+	end
+end
+
+-- 0..1 from the match's seed and two whole numbers, the same on every client. Lua numbers here are
+-- floats, exact only up to 2^24, so everything stays below 4093 * 4093.
+local function Rand(k, n)
+	local h = (seedA + k) % 4093
+	h = (h * h + 17 * n + seedB) % 4093
+	h = (h * 3001 + 1223) % 4093
+	h = (h * h + seedA) % 4093
+	return ((h * 2089 + n) % 4093) / 4093
+end
+
+-- The type of spell k: a draw from the whitelist, drawn again once if the last spell was the same
+local function DrawSpell(k, n)
+	local total = mapWeather.clear
+	for i = 1, #TYPES do total = total + (mapWeather[TYPES[i].name] or 0) end
+	local pick = Rand(k, n) * total
+	for i = 1, #TYPES do
+		pick = pick - (mapWeather[TYPES[i].name] or 0)
+		if pick < 0 then return TYPES[i] end
+	end
+end
+
+local function Spell(k)
+	local spell = DrawSpell(k, 1)
+	if spell and spell == DrawSpell(k - 1, 1) then spell = DrawSpell(k, 2) end
+	return spell
+end
+
+-- Fills sky with what the weather is at this game time
+local function UpdateSky(gameTime)
+	local spell, power = forced, 1
+	if not spell then
+		local t = gameTime / SPELL_TIME + Rand(0, 3)
+		local k = mathFloor(t)
+		local into = (t - k) * SPELL_TIME
+		spell = Spell(k + 1)
+		local e = mathMin(1, into / FRONT_TIME, (SPELL_TIME - into) / FRONT_TIME)
+		power = e * e * (3 - 2 * e) * (SPELL_MIN + (1 - SPELL_MIN) * Rand(k + 1, 4))
+	end
+	for i = 1, #CHANNELS do
+		local c = CHANNELS[i]
+		sky[c] = (spell and spell[c] or 0) * power
+	end
+	return spell
+end
+
+-- Reads the map's whitelist from its beacon profile
+local function LoadMapWeather()
+	local path = "maps/flagConfig/" .. Game.mapName .. "_profile.lua"
+	local temps
+	if VFS.FileExists(path) then
+		local _
+		_, temps = VFS.Include(path)
+	end
+	temps = temps or {}
+	dustColor = temps.dustcolor or DEFAULT_DUST
+	local grey = (dustColor[1] + dustColor[2] + dustColor[3]) / 3 * 0.25
+	dustShade = { dustColor[1] * 0.6 + grey, dustColor[2] * 0.6 + grey, dustColor[3] * 0.6 + grey }
+	mapHaze = temps.haze or 1
+	mapWeather = { clear = 1 }
+	local known = { clear = true }
+	for i = 1, #TYPES do known[TYPES[i].name] = true end
+	for name, weight in pairs(temps.weather or DEFAULT_WEATHER) do
+		if known[name] then
+			mapWeather[name] = weight == true and 1 or tonumber(weight) or 0
+		else
+			spEcho("[Weather] " .. path .. ": there is no weather type called " .. tostring(name))
+		end
 	end
 end
 
@@ -379,6 +496,36 @@ local function RecalcMapK()
 	end
 	if count < 1 then count = 1 end
 	mapK = (Game.mapSizeX * Game.mapSizeZ / WAR_K_DIVISOR) * count
+end
+
+-- Pulls the finished lighting toward the look of dust, snow, ash and thunderclouds. The veil it
+-- publishes is the colour GFX Fog gives the fog and the haze.
+local function Pull(c, r, g, b, w, back)
+	c[1] = c[1] + (r - c[1]) * w + back
+	c[2] = c[2] + (g - c[2]) * w + back
+	c[3] = c[3] + (b - c[3]) * w + back
+end
+local function StormLook(p, flash, wg)
+	local day = 1 - 0.75 * p
+	local vr, vg, vb, vw = 0, 0, 0, 0
+	for name, look in pairs(STORM_LOOK) do
+		local amount = sky[name] or 0
+		if amount > 0 then
+			local w, l, s = amount * look.strength, look.light, look.sky or dustShade
+			local back = flash * w -- lightning still lights the scene through it
+			Pull(sunLighting.groundDiffuseColor, l[1] * day, l[2] * day, l[3] * day, w, back)
+			Pull(sunLighting.unitDiffuseColor, l[1] * day, l[2] * day, l[3] * day, w, back)
+			Pull(atmosphere.fogColor, s[1] * day, s[2] * day, s[3] * day, w, back)
+			Pull(atmosphere.skyColor, s[1] * day, s[2] * day, s[3] * day, w, 0)
+			Pull(atmosphere.cloudColor, s[1] * day, s[2] * day, s[3] * day, w, back)
+			Pull(atmosphere.sunColor, s[1] * day, s[2] * day, s[3] * day, w, back)
+			vr, vg, vb, vw = vr + s[1] * amount, vg + s[2] * amount, vb + s[3] * amount, vw + amount
+		end
+	end
+	wg.veil = mathMin(1, vw)
+	if vw > 0 then
+		wg.veilR, wg.veilG, wg.veilB = vr / vw, vg / vw, vb / vw
+	end
 end
 
 local function blend(baseC, targets, i)
@@ -407,6 +554,12 @@ function widget:Initialize()
 	baseSunDir = { glGetSun() }
 	RecalcMapK()
 	WG.weather = WG.weather or {}
+	LoadMapWeather()
+	-- for weather_seed.lua, which draws the bolts of a lightning storm
+	widgetHandler:RegisterGlobal("WeatherBolts", function() return sky.bolts or 0 end)
+	widgetHandler:RegisterGlobal("WeatherFlash", function(strength)
+		flashPeak, flashAge = strength, 0
+	end)
 
 	-- the auto ceiling starts at the user's saved quality choice
 	if options.fogauto.value then
@@ -441,6 +594,25 @@ end
 -- The original defined a stray global GameStart() that the engine never called.
 function widget:GameStart()
 	RecalcMapK()
+end
+
+-- /luaui weather <type>: holds one type of weather, on this screen only
+function widget:TextCommand(command)
+	local name = command:match("^weather%s*(%a*)$")
+	if not name then return end
+	forced = nil
+	local names = {}
+	for i = 1, #TYPES do
+		names[i] = TYPES[i].name
+		if names[i] == name then forced = TYPES[i] end
+	end
+	if name == "clear" then forced = {} end
+	if forced then
+		spEcho("[Weather] holding " .. name .. "; /luaui weather auto goes back to the schedule")
+	else
+		spEcho("[Weather] following the schedule. Types: clear, " .. table.concat(names, ", "))
+	end
+	return true
 end
 
 function widget:PlayerChanged()
@@ -619,8 +791,6 @@ local function ApplyScene(p, w, rain, heat, wetness, flash)
 	sl.unitDiffuseColor[1],    sl.unitDiffuseColor[2],    sl.unitDiffuseColor[3]    = dr, dg, db
 	sl.groundSpecularColor[1], sl.groundSpecularColor[2], sl.groundSpecularColor[3] = sr, sg, sb
 	sl.unitSpecularColor[1],   sl.unitSpecularColor[2],   sl.unitSpecularColor[3]   = sr, sg, sb
-	spSetSunLighting(sl)
-
 	local at = atmosphere
 	-- Fog density is rain plus a thin heat haze (was max(rain, war)); both are
 	-- seed-derived so it matches for every player. Lightning still brightens
@@ -639,12 +809,14 @@ local function ApplyScene(p, w, rain, heat, wetness, flash)
 	at.cloudColor[1] = blend(base.cloud, TARGETS.cloud, 1) + flash
 	at.cloudColor[2] = blend(base.cloud, TARGETS.cloud, 2) + flash
 	at.cloudColor[3] = blend(base.cloud, TARGETS.cloud, 3) + flash
+	local wg = WG.weather
+	StormLook(p, flash, wg)
+	spSetSunLighting(sl)
 	spSetAtmosphere(at)
 
 	-- Publish state for the fog/rain effect widgets. They previously divined
 	-- this by reading gl.GetAtmosphere back and re-deriving war level from
 	-- their own duplicated damage accumulators.
-	local wg = WG.weather
 	if wg then
 		wg.night    = p
 		wg.war      = w
@@ -654,8 +826,27 @@ local function ApplyScene(p, w, rain, heat, wetness, flash)
 		wg.flash    = flash
 		wg.fogStart = at.fogStart
 		wg.fogR, wg.fogG, wg.fogB = at.fogColor[1], at.fogColor[2], at.fogColor[3]
+		wg.snow, wg.dust, wg.ash, wg.wind = sky.snow, sky.dust, sky.ash, sky.wind
+		wg.fog      = sky.fog                          -- ground fog on top of the standing mist
+		wg.mist     = (mapWeather.fog or 0) > 0 and 1 - sky.clears or 0 -- standing mist, on maps that have it
+		wg.cover    = sky.cover                        -- how much further the fog banks spread
+		wg.haze     = mapHaze * (1 + sky.haze)
+		wg.dustColor = dustColor
+		wg.windColor = sky.snow <= 0 and (sky.dust > 0 or (mapWeather.dust or 0) > 0) and dustColor or MIST_COLOR
+		wg.windX, wg.windZ = windX, windZ
 	end
 end
+
+-- One wind direction per match. The big fog banks move with it by game time, not by time spent
+-- watching, so they lie over the same ground for every player.
+local function UpdateWind(gameTime)
+	local a = Rand(0, 5) * TWO_PI
+	windX, windZ = mathCos(a), mathSin(a)
+	local wg = WG.weather
+	wg.bankX = Rand(0, 6) * 16000 - windX * BANK_DRIFT * gameTime
+	wg.bankZ = Rand(0, 7) * 16000 - windZ * BANK_DRIFT * gameTime
+end
+
 function widget:Update(dt)
 	if not base then return end
 
@@ -681,7 +872,6 @@ function widget:Update(dt)
 	else
 		sunTime = lastSunTime or (sunSeed + gameTime * DAY_CYCLE_SPEED)
 	end
-	local elapsed = rainSeed + gameTime
 
 	-- Sun direction / night factor ------------------------------------------
 	local sy = 1 + mathSin(sunTime / 16)
@@ -700,23 +890,15 @@ function widget:Update(dt)
 	if w > 1 then w = 1 end
 	if not options.wartint.value then w = 0 end
 
-	-- Rain cycle: two incommensurate oscillators, so storms vary in timing and
-	-- strength, and heavy rain (near 1.0) happens whenever they align. The
-	-- original single sinusoid only went positive 29% of the time and touched
-	-- its peak for moments once per ~314s cycle.
-	local s1 = mathSin(elapsed / RAIN_PERIOD)
-	local s2 = mathSin(elapsed / (RAIN_PERIOD * 0.373) + 1.7)
-	local raw  = 0.6 * s1 + 0.4 * s2
-	local rain = (raw - RAIN_THRESHOLD) / (1 - RAIN_THRESHOLD)
-	if rain < 0 then rain = 0 elseif rain > 1 then rain = 1 end
-	if not options.rain.value then rain = 0 end
+	-- The weather: a pure function of the match's seed and the game time, like the sun
+	UpdateSky(gameTime)
+	UpdateWind(gameTime)
+	local rain = options.rain.value and sky.rain or 0
 
-	-- Heat wave: the dry trough of the same oscillator, gated to daytime. The
-	-- (1-p)^2 term fades it in through the morning and out toward evening.
-	-- Wet-ground gating is applied after the wetness update below.
-	local heatRaw = (-raw - HEAT_THRESHOLD) / (1 - HEAT_THRESHOLD)
-	if heatRaw < 0 then heatRaw = 0 elseif heatRaw > 1 then heatRaw = 1 end
-	heatRaw = heatRaw * (1 - p) * (1 - p)
+	-- Heat waves only come by day. The (1-p)^2 term fades them in through the
+	-- morning and out toward evening. Wet-ground gating is applied after the
+	-- wetness update below.
+	local heatRaw = sky.heat * (1 - p) * (1 - p)
 	if not options.heat.value then heatRaw = 0 end
 
 	-- Ground wetness: soaks toward the current rain level while raining, then
@@ -737,6 +919,8 @@ end
 -- Real time, so it still fades while paused; client-local by design.
 
 function widget:Shutdown()
+	widgetHandler:DeregisterGlobal("WeatherBolts")
+	widgetHandler:DeregisterGlobal("WeatherFlash")
 	if not base then return end
 	spSetSunLighting({
 		                 groundAmbientColor  = base.ambient,

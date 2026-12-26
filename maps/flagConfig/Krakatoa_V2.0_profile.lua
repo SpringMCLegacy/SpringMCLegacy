@@ -60,6 +60,7 @@ local resources = {
 local temps = {
 	ambient = 18,
 	water = 8,
+	weather = { ash = 2, lightning = 1, rain = 1, fog = 1 },
 }
 
 local starts = {

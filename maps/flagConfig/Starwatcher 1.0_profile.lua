@@ -50,6 +50,8 @@ local resources = {
 local temps = {
 	ambient = 24,
 	water = 12,
+	weather = { dust = 2, heat = 1, wind = 1 },
+	dustcolor = { 0.80, 0.50, 0.30 },
 }
 
 local starts = {

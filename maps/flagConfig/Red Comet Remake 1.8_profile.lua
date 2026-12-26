@@ -19,6 +19,8 @@ local resources = {
 local temps = {
 	ambient = 5,
 	water = -5,
+	weather = { dust = 3, wind = 1 },
+	dustcolor = { 0.70, 0.38, 0.24 },
 }
 
 return resources, temps

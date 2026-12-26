@@ -126,6 +126,10 @@ fxs.ppc_light.bolt = { width = 0.7, stray = 13, strikes = 11, light = 0.30, ligh
 fxs.ppc.bolt       = { width = 1.0, stray = 17, strikes = 14, light = 0.38, lightRadius = 120 }
 fxs.ppc_heavy.bolt = { width = 1.3, stray = 21, strikes = 17, light = 0.46, lightRadius = 150 }
 
+-- a bolt from the clouds in a lightning storm (weather_seed.lua)
+fxs.skylightning = Beam(0.55, 0.68, 1.0, 40, 0)
+fxs.skylightning.bolt = { width = 5, stray = 130, strikes = 17, light = 2.6, lightRadius = 1500 }
+
 fxs.nppc.light, fxs.nppc.lightLife, fxs.nppc.ring = 3, 40, 180 -- the orbital strike also runs dust along the ground
 
 return fxs

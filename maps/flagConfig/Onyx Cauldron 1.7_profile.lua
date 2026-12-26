@@ -14,6 +14,7 @@ local resources = {
 local env = {
 	ambient = -40,
 	water = -50,
+	weather = { ash = 2, fog = 1 },
 }
 
 return resources, env

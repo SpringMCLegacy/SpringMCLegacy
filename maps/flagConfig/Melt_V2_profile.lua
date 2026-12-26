@@ -29,6 +29,7 @@ local resources = {
 local temps = {
 	ambient = -20,
 	water = -30, -- no water on Melt
+	weather = { blizzard = 2, snow = 1, wind = 1 },
 }
 
 return resources, temps

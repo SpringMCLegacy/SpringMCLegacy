@@ -1,7 +1,7 @@
 function widget:GetInfo()
 	return {
 		name      = "GFX Fog",
-		desc      = "Volumetric ground fog: pools in low ground, drifts, takes sun shafts and shadows, and has local coloured volumes. Driven by the Weather widget",
+		desc      = "An even distance haze, and volumetric fog in great drifting banks that also pools in low ground, takes sun shafts and shadows, and has local coloured volumes. Driven by the Weather widget",
 		author    = "trepan, user, aegis, jK, Doo (volumetric rewrite 2026)",
 		date      = "2026-11-10",
 		version   = "5.0",
@@ -50,6 +50,18 @@ local TUNE = {
 	nightMist     = 0.22,   -- more of it at full night
 	amountMult    = 1.0,    -- overall multiplier (the options menu sets this)
 
+	-- the haze: thin, even air over the whole map that hides the distance
+	-- (Weather strengthens it for dust storms, blizzards and the like)
+	hazeDensity   = 0.00007, -- extinction per elmo at the lowest ground
+	hazeHeight    = 900,    -- it thins by e every this much above that
+
+	-- the banks: huge patches of fog with clearer land between them
+	bankPeriod    = 16000,  -- elmos until the pattern repeats; patches are about a quarter of it
+	bankCover     = 0.35,   -- share of the map under a bank in calm weather
+	bankOutside   = 0.18,   -- fog left between the banks, lying in the low ground
+	bankLift      = 1.3,    -- scale heights a bank stands above the low fog
+	bankSoft      = 0.09,   -- how soft its edge is
+
 	-- density
 	densityFull   = 0.0042, -- extinction per elmo at the fog base when the amount is 1
 	falloff       = 120,    -- scale height (elmos): the fog thins by e every this much above its base
@@ -73,8 +85,11 @@ local TUNE = {
 	sunScatter    = 1.25,   -- sunlit fog brightness
 	ambScatter    = 0.85,   -- shadowed fog brightness
 	anisotropy    = 0.55,   -- forward scattering: fog toward the sun glows
-	maxDist       = 14000,  -- view rays are not marched past this
-	edgeFade      = 1400,   -- the layer fades out over this distance past the map's edge
+	glareKnee     = 0.58,   -- fog brighter than this is held back more and more ...
+	glareMax      = 0.78,   -- ... and never gets past this (1 = white), whatever the map's sun
+	maxDist       = 28000,  -- view rays are not marched past this
+	fullSteps     = 14000,  -- rays longer than this get more steps, so that far fog costs no detail nearby
+	edgeFade      = 2800,   -- the layer fades out over this distance past the map's edge
 
 	-- battle smoke: a dark volume where a unit with a big death explosion died
 	battleSmoke   = true,
@@ -153,6 +168,8 @@ local fogBottom, fogTop = 0, 500 -- lowest and highest fog base on the map
 local baseTexture                 -- the blurred terrain, one texel per ~1/256 of the map
 local baseTextureAge = 1e9
 local blurShader
+local bankTexture, bankShader       -- where the fog banks lie: a pattern that tiles, drawn once
+local BANK_TEX_SIZE = 256
 local BASE_TEX_SIZE = 256
 local BASE_REFRESH = 20           -- seconds between re-blurs (terrain deforms)
 local timer0 = spGetTimer()
@@ -198,6 +215,7 @@ uniform sampler2D depthTex;
 uniform sampler2DShadow shadowTex;
 uniform sampler3D noiseTex;
 uniform sampler2D baseTex; // blurred terrain height: where the fog layer sits
+uniform sampler2D bankTex; // the pattern of the fog banks, spread evenly over 0..1
 
 uniform vec4 fogColorDensity; // rgb = fog tint, a = extinction per elmo at the base
 uniform vec4 fogShape;        // x = base bias (scale heights), y = scale height, z = march bottom, w = march top
@@ -205,6 +223,13 @@ uniform vec4 noiseParams;     // x = 1/scale1, y = 1/scale2, z = amount, w = hei
 uniform vec4 lightParams;     // x = sun scatter, y = ambient scatter, z = anisotropy, w = 1 if shadows
 uniform vec4 marchParams;     // x = steps, y = max distance, z = wind offset x, w = wind offset z
 
+uniform vec4 bankParams;      // x = 1/period, yz = drift, w = the pattern is a bank above this
+uniform vec4 bankShape;       // x = fog between banks, y = lift (scale heights), z = edge softness
+uniform vec4 haze;            // x = extinction per elmo, y = scale height, z = height of its base
+uniform vec3 hazeColor;
+
+uniform float fullSteps;      // ray length (elmos) that the step count is meant for
+uniform vec2 glare;           // brightness where fog starts to be held back, and its limit
 uniform float edgeFade;       // elmos past the map edge over which the layer fades out
 uniform int numVolumes;
 uniform vec4 volPos[MAX_VOLUMES]; // xyz = centre, w = radius
@@ -217,6 +242,15 @@ out vec4 fragColor;
 // Interleaved gradient noise (Jimenez): a cheap dither that blurs away cleanly
 float IGN(vec2 p) {
 	return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+// Sun and sky together light the fog well past white on most maps: keep the colour, bend the
+// brightness over toward a limit
+vec3 Tame(vec3 c) {
+	float m = max(c.r, max(c.g, c.b));
+	if (m <= glare.x) return c;
+	float span = glare.y - glare.x;
+	return c * ((glare.x + span * (1.0 - exp((glare.x - m) / span))) / m);
 }
 
 void main() {
@@ -245,13 +279,8 @@ void main() {
 	} else if (eye.y < fogShape.z || eye.y > fogShape.w) {
 		tmax = -1.0;
 	}
-	if (tmax <= tmin) {
-		fragColor = vec4(0.0, 0.0, 0.0, 1.0);
-		return;
-	}
-
-	int steps = int(marchParams.x);
-	float ds = (tmax - tmin) / float(steps);
+	int steps = tmax > tmin ? int(marchParams.x * max((tmax - tmin) / fullSteps, 1.0)) : 0;
+	float ds = (tmax - tmin) / float(max(steps, 1));
 	// static dither: the original animated this offset, which shimmered in
 	// distant fog (there is no TAA here to average the animation away)
 	float t = tmin + ds * IGN(gl_FragCoord.xy);
@@ -292,7 +321,12 @@ void main() {
 		// the layer: exponential in height, its top pushed up and down by the noise
 		float base = textureLod(baseTex, p.xz / mapSize.xy, 0.0).r;
 		float h = (p.y - base) / fogShape.y - fogShape.x - (n - 0.5) * noiseParams.w;
-		float dGlobal = fogColorDensity.a * exp(-max(h, 0.0));
+		// the banks: great patches where the fog is full and stands tall enough to roll over
+		// hills; between them only a little is left lying in the low ground
+		float bank = textureLod(bankTex, (p.xz + bankParams.yz) * bankParams.x, 0.0).r + (n - 0.5) * 0.12;
+		bank = smoothstep(bankParams.w - bankShape.z, bankParams.w + bankShape.z, bank);
+		h -= bank * bankShape.y;
+		float dGlobal = fogColorDensity.a * exp(-max(h, 0.0)) * mix(bankShape.x, 1.0, bank);
 		dGlobal *= mix(1.0, 2.0 * smoothstep(0.28, 0.72, n), noiseParams.z);
 		// no land past the map's edge: the layer thins out into a soft bank there
 		vec2 outside = max(max(-p.xz, p.xz - mapSize.xy), vec2(0.0));
@@ -326,7 +360,7 @@ void main() {
 				}
 			}
 			float a = 1.0 - exp(-sigma * ds);
-			scatter += trans * (a * albedo * (sunLight * lit + ambLight) + emission * ds);
+			scatter += trans * (a * Tame(albedo * (sunLight * lit + ambLight)) + emission * ds);
 			trans *= 1.0 - a;
 			if (trans < 0.01) {
 				trans = 0.0;
@@ -334,6 +368,16 @@ void main() {
 			}
 		}
 	}
+
+	// The haze lies between the eye and all of that: even everywhere on the map, thinning slowly with
+	// height, so its share of the ray has a plain formula and needs no march
+	float rise = dir.y / haze.y;
+	len = min(len, fullSteps); // it is as thick as it gets by then, and more would white out the horizon
+	float air = abs(rise * len) > 0.0001 ? (1.0 - exp(-rise * len)) / rise : len;
+	float hazeTrans = exp(-haze.x * air * exp(-max(eye.y - haze.z, 0.0) / haze.y));
+	vec3 hazeLight = sunDiffuseMap.rgb * lightParams.x * mix(1.0, phase, 0.35) + ambLight;
+	scatter = Tame(hazeColor * hazeLight) * (1.0 - hazeTrans) + hazeTrans * scatter;
+	trans *= hazeTrans;
 
 	fragColor = vec4(scatter, trans);
 }
@@ -405,6 +449,35 @@ void main() {
 }
 ]]
 
+-- The banks: soft noise that tiles, bent by more noise so the patches get lobes and
+-- inlets, then levelled so that a threshold of 0.65 leaves about 35% of it above
+local bankFS = [[
+#version 420
+#line 50000
+in vec2 uv;
+out vec4 fragColor;
+
+float Hash(vec2 p, float cells) {
+	p = mod(p, cells);
+	vec3 q = fract(vec3(p.xyx) * 0.1031 + 0.37);
+	q += dot(q, q.yzx + 33.33);
+	return fract((q.x + q.y) * q.z);
+}
+float Noise(vec2 p, float cells) {
+	vec2 i = floor(p), f = p - i;
+	f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+	return mix(mix(Hash(i, cells), Hash(i + vec2(1, 0), cells), f.x),
+		mix(Hash(i + vec2(0, 1), cells), Hash(i + vec2(1, 1), cells), f.x), f.y);
+}
+
+void main() {
+	vec2 bend = vec2(Noise(uv * 8.0 + 3.0, 8.0), Noise(uv * 8.0 + 5.0, 8.0)) - 0.5;
+	vec2 p = uv + bend * 0.11;
+	float n = Noise(p * 5.0, 5.0) * 0.66 + Noise(p * 11.0, 11.0) * 0.24 + Noise(p * 23.0, 23.0) * 0.10;
+	fragColor = vec4(1.0 / (1.0 + exp(-(n - 0.5) / 0.095)), 0.0, 0.0, 1.0);
+}
+]]
+
 --------------------------------------------------------------------------------
 -- Resources
 --------------------------------------------------------------------------------
@@ -427,6 +500,15 @@ local function RefreshBaseTexture()
 	glTexture(0, false)
 	blurShader:Deactivate()
 	baseTextureAge = 0
+end
+
+local function DrawBankTexture()
+	bankShader:Activate()
+	glBlending(false)
+	glRenderToTexture(bankTexture, DrawQuad)
+	bankShader:Deactivate()
+	bankShader:Finalize()
+	bankShader = nil
 end
 
 local function CreateTextures()
@@ -635,7 +717,7 @@ function widget:Initialize()
 		vertex   = quadVS,
 		fragment = marchFS:gsub("//__ENGINEUNIFORMBUFFERDEFS__", engineDefs)
 			:gsub("__DEPTH_CLIP01__", (Platform and Platform.glSupportClipSpaceControl) and "1" or "0"),
-		uniformInt = { depthTex = 0, shadowTex = 1, noiseTex = 2, baseTex = 3, numVolumes = 0 },
+		uniformInt = { depthTex = 0, shadowTex = 1, noiseTex = 2, baseTex = 3, bankTex = 4, numVolumes = 0 },
 	}, "GFX Fog march")
 	if not marchShader:Initialize() then
 		Goodbye("march shader failed to compile")
@@ -680,6 +762,21 @@ function widget:Initialize()
 		return
 	end
 
+	bankShader = LuaShader({ vertex = quadVS, fragment = bankFS }, "GFX Fog banks")
+	bankTexture = bankShader:Initialize() and glCreateTexture(BANK_TEX_SIZE, BANK_TEX_SIZE, {
+		format     = GL_R32F,
+		border     = false,
+		min_filter = GL.LINEAR,
+		mag_filter = GL.LINEAR,
+		wrap_s     = GL.REPEAT,
+		wrap_t     = GL.REPEAT,
+		fbo        = true,
+	})
+	if not bankTexture then
+		Goodbye("could not create the fog bank texture")
+		return
+	end
+
 	-- the march runs between the lowest and the highest ground (sea as its surface)
 	local minH, maxH = Spring.GetGroundExtremes()
 	fogBottom, fogTop = max(minH or 0, 0), max(maxH or 0, 0)
@@ -712,6 +809,8 @@ function widget:Shutdown()
 	WG.fog = nil
 	DeleteTextures()
 	if baseTexture then glDeleteTexture(baseTexture); baseTexture = nil end
+	if bankTexture then glDeleteTexture(bankTexture); bankTexture = nil end
+	if bankShader then bankShader:Finalize(); bankShader = nil end
 	if blurShader then blurShader:Finalize(); blurShader = nil end
 	if quadVAO then quadVAO:Delete(); quadVAO = nil end
 	if marchShader then marchShader:Finalize(); marchShader = nil end
@@ -730,6 +829,16 @@ end
 
 -- the march, into the reduced-resolution texture (run by gl.RenderToTexture)
 
+-- everything the march needs to know about the haze and the banks
+local function SetHazeAndBanks(wg, r, g, b, hazeDensity)
+	local cover = min(1.1, TUNE.bankCover + (wg.cover or 0)) -- above 1: no gaps left
+	marchShader:SetUniform("bankParams", 1 / TUNE.bankPeriod, wg.bankX or 0, wg.bankZ or 0, 1 - cover)
+	marchShader:SetUniform("bankShape", TUNE.bankOutside, TUNE.bankLift, TUNE.bankSoft, 0)
+	marchShader:SetUniform("haze", hazeDensity, TUNE.hazeHeight, fogBottom, 0)
+	local day = 1 - 0.6 * (wg.night or 0)
+	marchShader:SetUniform("hazeColor", r * day, g * day, b * day)
+end
+
 function widget:DrawWorld()
 	if quality == 0 or not (marchShader and depthTexture and fogTexture) then
 		return
@@ -737,47 +846,44 @@ function widget:DrawWorld()
 	local q = QUALITY[quality]
 
 	-- how much fog: standing mist (more at night) plus what Weather asks for
-	local wg = WG.weather
-	local fogStart, fr, fg, fb, night
-	local heat, asked = 0, nil
-	if wg and wg.fogStart then
-		fogStart = wg.fogStart
-		fr, fg, fb = wg.fogR, wg.fogG, wg.fogB
-		night = wg.night or 0
-		heat  = max(0, min(1, wg.heat or 0))
-		asked = wg.rain
-	else
-		fogStart = 1
-		fr, fg, fb = glGetAtmosphere("fogColor")
-		night = 0
-	end
+	-- (without the Weather widget: the haze and the standing mist only)
+	local wg = WG.weather or {}
+	local fr, fg, fb = wg.fogR, wg.fogG, wg.fogB
+	if not fr then fr, fg, fb = glGetAtmosphere("fogColor") end
+	local night, heat = wg.night or 0, max(0, min(1, wg.heat or 0))
+	local hazeDensity = TUNE.hazeDensity * TUNE.amountMult * (wg.haze or 1)
 	-- Heat burns the mist off: at full heat there is no ground fog at all unless it is raining.
 	-- (It used to be the other way round: the standing mist stayed and Weather's heat haze, which
 	-- is part of fogStart, was added on top, so a scorching day had more fog than a mild one.)
-	local amount = (TUNE.baseMist + TUNE.nightMist * max(0, min(1, night))) * (1 - heat)
-			+ max(0, asked or (1 - fogStart))
+	local amount = (TUNE.baseMist + TUNE.nightMist * max(0, min(1, night))) * (1 - heat) * (wg.mist or 1)
+			+ (wg.fog or 0)
 	amount = max(0, min(1.5, amount * TUNE.amountMult))
 
 	local now = Now()
 	local camX, camY, camZ = Spring.GetCameraPosition()
 	local nVolumes = CollectVolumes(now, camX, camY, camZ)
-	if amount <= 0.01 and nVolumes == 0 then
+	if amount <= 0.01 and nVolumes == 0 and hazeDensity <= 0 then
 		return
 	end
 
-	-- the fog drifts with the map wind (a breeze even on a still day)
+	-- the fine detail drifts with the wind (a breeze even on a still day), faster in a storm
 	local dt = max(0, min(0.25, now - lastNow))
 	lastNow = now
-	local _, _, _, _, wx, _, wz = spGetWind()
-	wx, wz = wx or 1, wz or 0
+	local wx, wz = wg.windX, wg.windZ
+	if not wx then
+		local _
+		_, _, _, _, wx, _, wz = spGetWind()
+		wx, wz = wx or 1, wz or 0
+	end
+	local drift = TUNE.windSpeed * dt * (1 + 6 * (wg.wind or 0))
 	local wl = sqrt(wx * wx + wz * wz)
 	if wl < 0.01 then wx, wz, wl = 1, 0, 1 end
-	windOffX = windOffX + wx / wl * TUNE.windSpeed * dt
-	windOffZ = windOffZ + wz / wl * TUNE.windSpeed * dt
+	windOffX = windOffX - wx / wl * drift
+	windOffZ = windOffZ - wz / wl * drift
 
 	-- the march covers the fog layer and every volume
 	local bottom = fogBottom - 20
-	local top = fogTop + TUNE.falloff * (TUNE.topScales + TUNE.noiseHeight * 0.5)
+	local top = fogTop + TUNE.falloff * (TUNE.topScales + TUNE.bankLift + TUNE.noiseHeight * 0.5)
 	if amount <= 0.01 then top = bottom end
 	for i = 1, nVolumes do
 		local v = active[i].v
@@ -794,6 +900,7 @@ function widget:DrawWorld()
 	glCulling(false)
 
 	baseTextureAge = baseTextureAge + dt
+	if bankShader then DrawBankTexture() end
 	if baseTextureAge > BASE_REFRESH then
 		RefreshBaseTexture()
 	end
@@ -805,11 +912,18 @@ function widget:DrawWorld()
 	fr = white + ((fr or 0.5) - white) * tint
 	fg = white + ((fg or 0.5) - white) * tint
 	fb = white + ((fb or 0.5) - white) * tint
+	local veil = wg.veil or 0 -- dust, snow, ash and thunderclouds bring their own colour
+	if veil > 0 then
+		fr, fg, fb = fr + (wg.veilR - fr) * veil, fg + (wg.veilG - fg) * veil, fb + (wg.veilB - fb) * veil
+	end
+	SetHazeAndBanks(wg, fr, fg, fb, hazeDensity)
 	marchShader:SetUniform("fogColorDensity", fr, fg, fb, TUNE.densityFull * amount)
 	marchShader:SetUniform("fogShape", TUNE.baseBias, TUNE.falloff, bottom, top)
 	marchShader:SetUniform("noiseParams", 1 / TUNE.noiseScale1, 1 / TUNE.noiseScale2, TUNE.noiseAmount, TUNE.noiseHeight)
 	marchShader:SetUniform("lightParams", TUNE.sunScatter, TUNE.ambScatter, TUNE.anisotropy, shadows and 1 or 0)
 	marchShader:SetUniform("marchParams", q.steps, TUNE.maxDist, windOffX, windOffZ)
+	marchShader:SetUniform("fullSteps", TUNE.fullSteps)
+	marchShader:SetUniform("glare", TUNE.glareKnee, TUNE.glareMax)
 	marchShader:SetUniform("edgeFade", TUNE.edgeFade)
 	marchShader:SetUniformInt("numVolumes", nVolumes)
 	for i = 1, nVolumes do
@@ -824,12 +938,14 @@ function widget:DrawWorld()
 	if shadows then glTexture(1, "$shadow") end
 	glTexture(2, NOISE_TEX)
 	glTexture(3, baseTexture)
+	glTexture(4, bankTexture)
 	glBlending(false)
 	glRenderToTexture(fogTexture, DrawQuad)
 	marchShader:Deactivate()
 	glTexture(1, false)
 	glTexture(2, false)
 	glTexture(3, false)
+	glTexture(4, false)
 
 	-- 2: blend it over the scene: scene x transmittance + scattered light
 	compositeShader:Activate()
@@ -847,6 +963,6 @@ function widget:DrawWorld()
 	glDepthTest(true)
 
 	if DEBUG and Spring.GetDrawFrame() % 120 == 0 then
-		spEcho(string.format("[GFX Fog] amount %.2f  volumes %d  q %d  shadows %s", amount, nVolumes, quality, tostring(shadows)))
+		spEcho(string.format("[GFX Fog] amount %.2f  haze %.6f  volumes %d  q %d  shadows %s", amount, hazeDensity, nVolumes, quality, tostring(shadows)))
 	end
 end

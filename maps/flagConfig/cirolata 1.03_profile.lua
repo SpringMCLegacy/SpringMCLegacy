@@ -61,6 +61,7 @@ local resources = {
 local temps = {
 	ambient = 26,
 	water = 19,
+	weather = { wind = 1, heat = 1, fog = 1 },
 	hovers = false,
 }
 

@@ -35,6 +35,7 @@ local resources = {
 local temps = {
 	ambient = 12,
 	water = 1,
+	weather = { rain = 1, fog = 2, wind = 1 },
 }
 
 local starts = {

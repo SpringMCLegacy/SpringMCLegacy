@@ -65,6 +65,7 @@ local resources = {
 local temps = {
 	ambient = 20,
 	water = 12,
+	weather = { rain = 2, fog = 2, lightning = 1 },
 }
 
 return resources, temps
