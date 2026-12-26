@@ -21,7 +21,7 @@
 		/* DEPLOYING / CANCELLED: grey and dead to the mouse */
 		body .deploy.mcl-btn.busy, body .deploy.mcl-btn.busy:hover, body .deploy.mcl-btn.busy:active { image-color: #707070ff; }
 		body .deploy.mcl-btn.busy:hover .fg { image-color: #ffffff00; }
-		.deploy .caption {
+		.deploy .caption, .category .caption {
 			position: absolute;
 			left: 0; right: 0; top: 50%;
 			text-align: center;
@@ -46,6 +46,30 @@
 		#menu.turrets #grid { width: 450dp; }
 		#menu.upgrades { width: 420dp; } /* the widget sets the height: ROW_H per upgrade */
 		#menu.upgrades #grid, #menu.upgrades #info { display: none; }
+
+		/* Modify Mech: 4 x 2 with more room for the descriptions (the widget adds a row if
+		   there are more, so #info hangs from the bottom), and the module categories in
+		   rows of 3 above the window ("top" in the widget's MENUS) */
+		#menu.modules { height: 350dp; }
+		#menu.modules #info { top: auto; height: 143dp; }
+		#categories { display: none; position: absolute; left: 0; right: 0; top: -80dp; height: 80dp; }
+		#menu.modules #categories { display: block; }
+		.category {
+			float: left;
+			width: 122dp; height: 32dp;
+			margin: 0 2dp 8dp 2dp;
+			image-color: #707070ff;
+			color: #ffffff;
+			font-family: Anta;
+			font-weight: normal;
+			font-size: 13dp;
+			font-effect: outline(2dp #000000);
+			decorator: ninepatch(mcl-btn-bk-outer, mcl-btn-bk-inner, 10dp);
+		}
+		#categories.onerow { top: -40dp; height: 40dp; }
+		.onerow .category { width: 185dp; }
+		.category.on { image-color: #00ff00ff; }
+		.category .fg { decorator: ninepatch(mcl-btn-fg-outer, mcl-btn-fg-inner, 10dp); }
 
 		/* Upgrades: rows as in the Unit Card's perk window, same colours */
 		#list { display: none; position: absolute; left: 10dp; right: 10dp; top: 10dp; bottom: 10dp; }
@@ -108,6 +132,32 @@
 		.tile:hover .icon { image-color: #ffffffff; left: 0; top: 0; width: 90dp; height: 90dp; }
 		.tile.locked .icon { image-color: #505050ff; }
 		.tile.newrow { clear: left; }
+		/* a module's name, in its hexagon */
+		.tile .label {
+			position: absolute;
+			left: 0; right: 0; top: 50%;
+			transform: translateY(-50%);
+			text-align: center;
+			white-space: pre-line;
+			font-family: Anta;
+			font-weight: normal;
+			font-size: 11dp;
+			line-height: 13dp;
+			font-effect: outline(1dp #000000);
+			pointer-events: none;
+		}
+		.tile.locked .label { color: #909090; }
+		/* installed: an extra outline around the hexagon, which stays its size under the mouse */
+		.tile .outline { display: none; }
+		.tile.done .outline {
+			display: block;
+			position: absolute;
+			left: 0; top: 0; right: 0; bottom: 0;
+			decorator: image(skin/modules/outline.png);
+			image-color: #00ff00ff;
+			pointer-events: none;
+		}
+		.tile.done:hover .icon { left: 4dp; top: 4dp; width: 82dp; height: 82dp; }
 
 		#info {
 			position: absolute;
@@ -150,12 +200,17 @@
 		data-style-left="b.x + 'px'" data-style-top="b.y + 'px'"
 		data-event-click="open_menu(it_index)"><div class="fg"></div><div class="caption">{{b.text}}</div></div>
 
-	<div id="menu" class="mcl-window" data-if="open" data-class-turrets="kind == 'turrets'" data-class-upgrades="kind == 'upgrades'">
+	<div id="menu" class="mcl-window" data-if="open" data-class-turrets="kind == 'turrets'" data-class-upgrades="kind == 'upgrades'" data-class-modules="kind == 'modules'">
+		<div id="categories" data-class-onerow="one_row">
+			<div class="mcl-btn category" data-for="c : categories" data-if="c.show" data-class-on="c.on"
+				data-event-click="open_category(it_index)"><div class="fg"></div><div class="caption">{{c.text}}</div></div>
+		</div>
 		<div id="grid">
 			<div class="tile" data-for="o : items" data-if="o.show"
-				data-class-locked="o.locked" data-class-newrow="o.newrow"
+				data-class-locked="o.locked" data-class-done="o.done" data-class-newrow="o.newrow"
 				data-event-mouseover="hover(it_index)" data-event-mouseout="unhover(it_index)"
-				data-event-click="order(it_index)"><img class="icon" data-attr-src="o.src"></img></div>
+				data-event-mousedown="press_tile(it_index)"
+				data-event-click="order(it_index)"><img class="icon" data-attr-src="o.src"></img><div class="outline"></div><div class="label">{{o.label}}</div></div>
 		</div>
 		<div id="list">
 			<div id="list-title">Upgrade outpost</div>

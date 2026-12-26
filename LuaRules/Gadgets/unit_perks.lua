@@ -127,9 +127,9 @@ local function UpdateRemaining(unitID, unitDefID, appType, newLevel, applierID)
 						EditUnitCmdDesc(applierID, cmdDescPos, {disabled = true,})
 					elseif appType == "mods" then -- reset name if no longer applied
 						if currentModCounts[unitID] == MAX_MODS and not appDef.noLimit then
-							EditUnitCmdDesc(applierID, cmdDescPos, {disabled = true, name = GG.Pad(10, "Fully", "Modded")})
+							EditUnitCmdDesc(applierID, cmdDescPos, {disabled = true, name = appDef.cmdDesc.name .."\n  (Fully Modded)"})
 						elseif incompatible[unitID] and incompatible[unitID][appDef.name] then
-							EditUnitCmdDesc(applierID, cmdDescPos, {name = appDef.cmdDesc.name .."\n  (Conflict)"})
+							EditUnitCmdDesc(applierID, cmdDescPos, {disabled = false, name = appDef.cmdDesc.name .."\n  (Conflict)"})
 						else
 							EditUnitCmdDesc(applierID, cmdDescPos, {disabled = false, name = appDef.cmdDesc.name})
 						end
@@ -220,7 +220,7 @@ local function RemoveMod(unitID, unitDefID, appDef, applierID)
 	else
 		currentApps[unitID]["mods"][appDef.name] = nil
 		currentModCounts[unitID] = currentModCounts[unitID] - (appDef.noLimit and 0 or 1)
-		appDef.costFunction(unitID, -(appDef.price or appDef.priceFunction(unitDefID)))
+		appDef.costFunction(unitID, -(appDef.price or appDef.priceFunction(Spring.GetUnitDefID(unitID)))) -- unitDefID can be the mechbay's
 		appDef.applyPerk(unitID, 0, true) -- invert
 		for _, modName in pairs(appDef.incompatible or EMPTY_TABLE) do -- assumes only mods can be incompatible
 			incompatible[unitID][modName] = nil -- assumes if A and B are incompatible with C, then A and B are incompatible

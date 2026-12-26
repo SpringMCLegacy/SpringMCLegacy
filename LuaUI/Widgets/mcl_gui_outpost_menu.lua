@@ -27,6 +27,11 @@ end
 --   UPGRADE OUTPOST: any outpost with upgrades (perk_defs.lua) it doesn't have yet.
 --   DEPLOY TURRETS: Turret Control Node. Picking a turret starts the normal placement.
 --   Heavy turrets are always listed, locked until that node has the upgrade.
+--   MODIFY MECH: Mech Bay with a mech in it. The buttons above the window are the bay's
+--   own mod menus (outpost_mechBay.lua): six for most mechs, Omni Configs and Special
+--   Ammo for an omnimech. The gadget shows the chosen menu's mods on the bay, and those
+--   are the tiles. Left click installs, right click removes, the window stays open.
+--   GET OUT, SELL MECH: Mech Bay with a mech in it. No window.
 --
 -- The buttons make way while a window is open or a building is being placed, and only
 -- show with the camera within BUTTON_RANGE of the distance where units turn to icons.
@@ -36,13 +41,17 @@ end
 local RML_FILE   = "LuaUI/rml/outpost_menu.rml"
 local MODEL_NAME = "mcl_outpost_menu"
 local ICON_DIR   = "/LuaUI/rml/skin/outposts/" -- premultiplied, cut to the hexagon
+local MODULE_DIR = "/LuaUI/rml/skin/modules/"  -- the same hexagon without a symbol
 
 local BEACON_ID       = UnitDefNames["beacon"].id
 local BEACON_POINT_ID = UnitDefNames["beacon_point"].id
+local MECHBAY_ID      = UnitDefNames["outpost_mechbay"].id
 
 local BUTTON_RANGE   = 0.66 -- of the outpost points' icon distance
 local ICON_MULT      = VFS.Include("Gamedata/icontypes.lua", nil, VFS.ZIP).beaconpoint.distance
 local BUTTON_SPACING = 38   -- dp between the middles of two stacked buttons
+local COLUMN_SPACING = 178  -- dp between the middles of two buttons side by side
+local TWO_COLUMNS    = 4    -- an outpost with this many buttons or more shows them in two columns
 local REFRESH_TIME   = 0.25 -- s, affordability check while the window is open
 local ORDER_GRACE    = 0.5  -- s, show DEPLOYING while the order itself goes through
 local PLACE_TIMEOUT  = 1    -- s, how long to wait for the build command after a selection change
@@ -67,13 +76,19 @@ local spGetUnitRulesParam = Spring.GetUnitRulesParam
 local spGetUnitTeam       = Spring.GetUnitTeam
 
 local MCLUI, document, model
-local buttons = {}     -- [button] = {unitID, kind or action, busy, text, offset}
+local buttons = {}     -- [button] = {unitID, kind or action, busy, text, offset, column}
 local maxButtons = 0   -- model arrays never shrink
 local maxItems = 0
 local lastButtonKey, lastItemKey
 local openUnit         -- unitID the window is open for
 local openKind         -- its key in MENUS
-local entries = {}     -- [tile] = {cmdID, name, tip, cost, locked, done, src, newrow}
+local entries = {}     -- [tile] = {cmdID, name, tip, cost, locked, done, src, newrow, label, costText, removable}
+local categories = {}  -- [button] = {cmdID, text, active}, above the Modify Mech window
+local category         -- cmdID of the chosen one
+local categoryPending = false -- chosen, but the bay doesn't show its mods yet
+local modifiedMech     -- the mech the window is showing mods for
+local maxCategories = 0
+local lastCategoryKey
 local hovered
 local refreshTimer = 0
 local ordered = {}     -- [pointID] = clock time of our order
@@ -192,16 +207,88 @@ local function HasTurretSlots(outpostID) -- set once a Turret Control Node has u
 	return spGetUnitRulesParam(outpostID, "turret_slots") ~= nil
 end
 
+-- the mech in a Mech Bay (while unpacking, the bay carries its crate)
+local function LoadedMech(outpostID)
+	if Spring.GetUnitDefID(outpostID) ~= MECHBAY_ID then return end
+	local mechID = (Spring.GetUnitIsTransporting(outpostID) or {})[1]
+	local ud = mechID and UnitDefs[Spring.GetUnitDefID(mechID) or -1]
+	return ud and ud.customParams.baseclass == "mech" and mechID or nil
+end
+
+local function HasMech(outpostID)
+	return LoadedMech(outpostID) ~= nil
+end
+
+-- the mod menus the bay offers for its mech, and which one is showing
+local function CategoryList(bayID)
+	local list = {}
+	for _, desc in ipairs(Spring.GetUnitCmdDescs(bayID) or {}) do
+		if desc.action and desc.action:find("^menu") and not desc.hidden then
+			list[#list + 1] = { cmdID = desc.id, text = desc.name:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", ""):upper(),
+				active = (desc.texture or ""):find("selected.png", 1, true) ~= nil }
+		end
+	end
+	return list
+end
+
+local function ModuleEntry(desc)
+	-- unit_perks.lua adds the state to the name as a last line in brackets
+	local words, state = {}, nil
+	for line in desc.name:gmatch("[^\n]+") do
+		line = line:gsub("^%s+", ""):gsub("%s+$", "")
+		if line:find("^%(") then state = line elseif line ~= "" then words[#words + 1] = line end
+	end
+	local done, conflict, full = state == "(Applied)", state == "(Conflict)", state == "(Fully Modded)"
+	local tip = desc.tooltip:match("^[^\n]*")
+	local builtIn = tip:find("^Pre%-built") ~= nil -- part of the mech, can't be removed
+	if done and not builtIn then
+		tip = tip .. "\nRight-click to remove it."
+	elseif conflict then
+		tip = tip .. "\nReplaces the installed module it conflicts with."
+	end
+	local cost = tonumber(desc.tooltip:match("cost: ([%d%.]+)")) or 0
+	return { cmdID = desc.id, name = table.concat(words, " "), label = table.concat(words, "\n"), tip = tip,
+		costText = builtIn and "Built in" or done and "Installed" or full and "Fully modded" or ("Salvage: " .. Commas(cost)),
+		done = done or builtIn, removable = done and not builtIn, locked = not (done or builtIn) and desc.disabled and true or false,
+		src = MODULE_DIR .. ((done or builtIn) and "module_installed" or conflict and "module_conflict" or "module") .. ".png" }
+end
+
+local function ModuleEntries(bayID)
+	local list = {}
+	if categoryPending then return list end
+	for _, desc in ipairs(Spring.GetUnitCmdDescs(bayID) or {}) do
+		local ud = desc.action == "omniswap" and UnitDefs[-desc.id]
+		if desc.hidden then
+			-- another menu's, or doesn't fit this mech
+		elseif ud then -- "AV1-O (Cfg A)" -> "Cfg A"
+			local variant = ud.customParams.variant or ud.humanName
+			list[#list + 1] = { cmdID = desc.id, name = ud.humanName, label = variant:match("%((.-)%)") or variant, tip = ud.tooltip,
+				costText = "Salvage: " .. Commas(tonumber(ud.customParams.omniswapcost) or 5),
+				locked = desc.disabled and true or false, src = MODULE_DIR .. "module.png" }
+		elseif desc.action and desc.action:find("^mod") then
+			list[#list + 1] = ModuleEntry(desc)
+		end
+	end
+	return list
+end
+
 -- w, h: dp, same as #menu in outpost_menu.rml. No h = a list, ROW_H per entry.
+-- tiles: how many fit in h; the window grows a row of 4 at a time for more (special ammo
+-- of the Marik Orion ON1-MB, 12, and Raven RVN-3M, 9).
+-- top: dp above the window taken by its category buttons (#categories).
 -- entries(unitID): what the window offers. For outposts also button, its caption, and
--- available(unitID), whether to show it.
-local LIST_H, ROW_H = 38, 90
+-- available(unitID), whether to show it. action instead of entries: no window, the
+-- button gives the unit's command with that action.
+local LIST_H, ROW_H = 38, 90 -- a row of tiles is as high as a row of the list
 local MENUS = {
 	outposts = { w = 380, h = 380, entries = OutpostEntries, title = "Deploy outpost", tip = "Point at an outpost to see what it does." },
 	turrets  = { w = 470, h = 380, button = "DEPLOY TURRETS", available = HasTurretSlots, entries = TurretEntries, title = "Deploy turrets", tip = "Point at a turret to see its details." },
 	upgrades = { w = 420, button = "UPGRADE OUTPOST", available = HasUpgradesLeft, entries = UpgradeEntries },
+	modules  = { w = 380, h = 350, tiles = 8, top = 80, button = "MODIFY MECH", available = HasMech, entries = ModuleEntries, title = "Modify mech", tip = "Point at a module to see what it does.", none = "Nothing here fits this mech." },
+	getout   = { button = "GET OUT", available = HasMech, action = "mechbay_out" },
+	sellmech = { button = "SELL MECH", available = HasMech, action = "mechbay_sell" },
 }
-local OUTPOST_MENUS = { "upgrades", "turrets" } -- top to bottom
+local OUTPOST_MENUS = { "upgrades", "turrets", "modules", "sellmech", "getout" } -- top to bottom
 
 --------------------------------------------------------------------------------
 -- Buttons
@@ -234,11 +321,14 @@ local function PlaceMenu()
 	if not bx then return end
 	local vsx, vsy = Spring.GetViewGeometry()
 	local dp = MCLUI.context.dp_ratio
-	local w, h = MENUS[openKind].w * dp, (MENUS[openKind].h or LIST_H + ROW_H * #entries) * dp
+	local kind = MENUS[openKind]
+	local extraRows = kind.tiles and math.max(0, math.ceil((#entries - kind.tiles) / 4)) or 0
+	local w, h = kind.w * dp, ((kind.h or LIST_H + ROW_H * #entries) + ROW_H * extraRows) * dp
+	local top = (kind.top or 0) * dp
 	local menu = document:GetElementById("menu")
 	menu.style.height = string.format("%dpx", h)
 	menu.style.left = string.format("%dpx", math.max(0, math.min(vsx - w, bx - w / 2)))
-	menu.style.top = string.format("%dpx", math.max(0, math.min(vsy - h, by - h / 2)))
+	menu.style.top = string.format("%dpx", math.max(top, math.min(vsy - h, by - h / 2)))
 end
 
 -- the engine draws a unit as an icon beyond UnitIconDist * sqrt(750) * its icon's distance
@@ -339,10 +429,18 @@ local function FindButtons()
 				local first = #found + 1
 				for _, kind in ipairs(OUTPOST_MENUS) do
 					if MENUS[kind].available(outpostID) then
-						found[#found + 1] = { unitID = outpostID, kind = kind, busy = false, text = MENUS[kind].button, offset = 0 }
+						found[#found + 1] = { unitID = outpostID, kind = kind, action = MENUS[kind].action, busy = false, text = MENUS[kind].button, offset = 0 }
 					end
 				end
-				for i = first, #found do found[i].offset = i - (first + #found) / 2 end -- stacked around the outpost
+				-- stacked around the outpost, in two columns (read left to right) if there are many
+				local count = #found - first + 1
+				local columns = count >= TWO_COLUMNS and 2 or 1
+				local rows = math.ceil(count / columns)
+				for i = 0, count - 1 do
+					local b = found[first + i]
+					b.offset = math.floor(i / columns) - (rows - 1) / 2
+					b.column = i % columns - (columns - 1) / 2
+				end
 			end
 		end
 	end
@@ -353,6 +451,7 @@ local function UpdateButtons()
 	buttons = FindButtons()
 	local vsx, vsy = Spring.GetViewGeometry()
 	local spacing = BUTTON_SPACING * MCLUI.context.dp_ratio
+	local columnSpacing = COLUMN_SPACING * MCLUI.context.dp_ratio
 	local _, activeCmd = Spring.GetActiveCommand()
 	local building = placing or (activeCmd and activeCmd < 0) -- keep the ground free for the placement click
 	local rows, key = {}, {}
@@ -363,7 +462,7 @@ local function UpdateButtons()
 		if b and not building and InRange(b.unitID) then
 			local x, y, sz = ScreenPos(b.unitID)
 			if x and sz < 1 and x > 0 and x < vsx and y > 0 and y < vsy then
-				row = { show = true, x = x, y = math.floor(y + b.offset * spacing + 0.5), busy = b.busy, text = b.text }
+				row = { show = true, x = math.floor(x + (b.column or 0) * columnSpacing + 0.5), y = math.floor(y + b.offset * spacing + 0.5), busy = b.busy, text = b.text }
 			end
 		end
 		rows[i] = row
@@ -381,30 +480,69 @@ end
 --------------------------------------------------------------------------------
 
 local function CostText(e)
-	return e.done and "Installed" or ("C-Bills: " .. Commas(e.cost))
+	return e.costText or e.done and "Installed" or ("C-Bills: " .. Commas(e.cost))
 end
 
 local function ShowInfo()
 	local e = hovered and entries[hovered]
 	local menu = MENUS[openKind]
 	Set("info_name", e and e.name or (menu and menu.title) or "")
-	Set("info_tip", e and e.tip or (menu and menu.tip) or "")
+	Set("info_tip", e and e.tip or (menu and #entries == 0 and not categoryPending and menu.none) or (menu and menu.tip) or "")
 	Set("info_cost", e and CostText(e) or "")
 	Set("info_locked", (e and e.locked) or false)
 end
 
+-- The bay's own command switches the menu. It also stops a repaired mech from walking
+-- out by itself, so the mech stays until GET OUT.
+local function SelectCategory(cmdID)
+	category = cmdID
+	hovered = nil
+	Spring.GiveOrderToUnit(openUnit, cmdID, {}, {})
+end
+
+local function RefreshCategories()
+	categories = CategoryList(openUnit)
+	local chosen, active
+	for _, c in ipairs(categories) do
+		if c.cmdID == category then chosen = c end
+		if c.active then active = c end
+	end
+	-- just opened, or an omnimech was swapped for another config: (re)select
+	local mechID = LoadedMech(openUnit)
+	if #categories > 0 and (not chosen or mechID ~= modifiedMech) then
+		chosen = chosen or active or categories[1]
+		modifiedMech = mechID
+		SelectCategory(chosen.cmdID)
+	end
+	categoryPending = not (chosen and chosen.active)
+	Set("one_row", #categories <= 3) -- omnimechs: two
+	local rows, key = {}, {}
+	maxCategories = math.max(maxCategories, #categories)
+	for i = 1, maxCategories do
+		local c = categories[i]
+		rows[i] = { show = c ~= nil, text = c and c.text or "", on = c ~= nil and c == chosen }
+		key[i] = c and (c.cmdID .. (c == chosen and "+" or "")) or "-"
+	end
+	key = table.concat(key, " ")
+	if key ~= lastCategoryKey then
+		lastCategoryKey = key
+		model.categories = rows
+	end
+end
+
 -- true if there is anything on offer
 local function RefreshEntries()
+	if openKind == "modules" then RefreshCategories() end
 	entries = MENUS[openKind].entries(openUnit)
-	if #entries == 0 then return false end
+	if #entries == 0 and openKind ~= "modules" then return false end
 	local rows, key = {}, {}
 	maxItems = math.max(maxItems, #entries)
 	for i = 1, maxItems do
 		local e = entries[i]
 		rows[i] = { show = e ~= nil, src = e and e.src or (ICON_DIR .. "outpost_uplink.png"),
-			name = e and e.name or "", tip = e and e.tip or "", cost = e and CostText(e) or "",
+			name = e and e.name or "", label = e and e.label or "", tip = e and e.tip or "", cost = e and CostText(e) or "",
 			locked = e and e.locked or false, done = e and e.done or false, leads = e and e.leads or false, newrow = e and e.newrow or false }
-		key[i] = e and (e.cmdID .. (e.locked and "L" or "") .. (e.done and "D" or "")) or "-"
+		key[i] = e and (e.cmdID .. (e.locked and "L" or "") .. (e.done and "D" or "") .. (e.label and e.src or "")) or "-"
 	end
 	key = table.concat(key, " ")
 	if key ~= lastItemKey then
@@ -418,6 +556,7 @@ end
 local function CloseMenu()
 	openUnit, openKind = nil, nil
 	hovered = nil
+	category, modifiedMech, categoryPending = nil, nil, false
 	Set("open", false)
 end
 
@@ -446,7 +585,30 @@ local function PressButton(button)
 	document:PullToFront()
 end
 
+local function PressCategory(button)
+	local c = categories[button]
+	if MCLUI.IsMoveMode() or not openUnit or not c or c.cmdID == category then return end
+	SelectCategory(c.cmdID)
+	RefreshEntries()
+end
+
+-- a mod on (left click) or off (right click) the mech; the window stays open for more
+local function OrderModule(tile, remove)
+	local e = entries[tile]
+	if MCLUI.IsMoveMode() or not openUnit or not e then return end
+	local cmdID = e.cmdID
+	RefreshEntries() -- the last click may have used up the salvage or replaced a mod
+	e = entries[tile]
+	if not e or e.cmdID ~= cmdID then return end
+	if remove and e.removable then
+		Spring.GiveOrderToUnit(openUnit, cmdID, {}, { "right" })
+	elseif not remove and not e.locked and not e.done then
+		Spring.GiveOrderToUnit(openUnit, cmdID, {}, {})
+	end
+end
+
 local function Order(tile)
+	if openKind == "modules" then return OrderModule(tile, false) end
 	local e = entries[tile]
 	if MCLUI.IsMoveMode() or not openUnit or not e or e.locked or e.done then return end
 	if openKind == "turrets" then
@@ -472,8 +634,9 @@ end
 local function PanelPress(x, y)
 	if not openUnit then return end
 	local el = document:GetElementById("menu")
+	local top = (MENUS[openKind].top or 0) * MCLUI.context.dp_ratio
 	if x >= el.absolute_left and x <= el.absolute_left + el.offset_width
-	and y >= el.absolute_top and y <= el.absolute_top + el.offset_height then
+	and y >= el.absolute_top - top and y <= el.absolute_top + el.offset_height then
 		return
 	end
 	CloseMenu()
@@ -497,9 +660,17 @@ function widget:Initialize()
 			kind = "outposts",
 			buttons = {},
 			items = {},
+			categories = {},
+			one_row = false,
 			info_name = "", info_tip = "", info_cost = "", info_locked = false,
 			open_menu = function(event, index) PressButton((tonumber(index) or -1) + 1) end,
 			order = function(event, index) Order((tonumber(index) or -1) + 1) end,
+			press_tile = function(event, index) -- "click" is left only; RmlUi buttons: 0 left, 1 right
+				if openKind == "modules" and tonumber(event.parameters.button) == 1 then
+					OrderModule((tonumber(index) or -1) + 1, true)
+				end
+			end,
+			open_category = function(event, index) PressCategory((tonumber(index) or -1) + 1) end,
 			hover = function(event, index)
 				hovered = (tonumber(index) or -1) + 1
 				ShowInfo()
@@ -545,7 +716,7 @@ function widget:Update(dt)
 			return
 		end
 		PlaceMenu() -- follow the unit when the camera moves
-		if refreshTimer >= REFRESH_TIME then
+		if refreshTimer >= REFRESH_TIME or categoryPending then
 			refreshTimer = 0
 			RefreshEntries()
 		end

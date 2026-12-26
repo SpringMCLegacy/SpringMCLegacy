@@ -145,14 +145,14 @@ local sellMechCmdDesc = {
 	id 		= GetCmdID("CMD_MECHBAY_SELLMECH"),
 	type	= CMDTYPE.ICON,
 	name 	= GG.Pad("Sell","Mech","(+C)"),
-	action	= "mechbay_out",
+	action	= "mechbay_sell", -- LuaUI finds these by action (mcl_gui_outpost_menu.lua), so keep them different
 	tooltip = "Sells the mech for C-Bills",
 }
 local scrapMechCmdDesc = {
 	id 		= GetCmdID("CMD_MECHBAY_SCRAPMECH"),
 	type	= CMDTYPE.ICON,
 	name 	= GG.Pad("Scrap","Mech", "(+S)"),
-	action	= "mechbay_out",
+	action	= "mechbay_scrap",
 	tooltip = "Scraps the mech for Salvage",
 }
 
@@ -247,6 +247,13 @@ local function ShowOmniMenu(unitID, tOrF)
 end
 
 local function ShowOmniOptions(unitID, mechDefID, name, tOrF)
+	-- always clear the old ones first, or choosing the omni menu again would list every config twice
+	for config, cmdDesc in pairs(omniConfigs[name]) do
+		local i = FindUnitCmdDesc(unitID, cmdDesc.id)
+		if i then -- only remove if we find it, otherwise find can be nil but remove still works
+			RemoveUnitCmdDesc(unitID, i)
+		end
+	end
 	if tOrF then
 		for i, letter in ipairs(omniOrder) do
 			local cmdDesc = omniConfigs[name][letter]
@@ -255,13 +262,6 @@ local function ShowOmniOptions(unitID, mechDefID, name, tOrF)
 			end
 		end
 		CheckOmniOptions(unitID, GetUnitTeam(unitID))
-	else
-		for config, cmdDesc in pairs(omniConfigs[name]) do
-			local i = FindUnitCmdDesc(unitID, cmdDesc.id)
-			if i then -- only remove if we find it, otherwise find can be nil but remove still works
-				RemoveUnitCmdDesc(unitID, i)
-			end
-		end
 	end
 end
 
