@@ -16,7 +16,7 @@
 --
 --   PASS 2: Distant exterior terrain
 --     - First ring beyond a safe handoff distance + full second ring
---     - 128-elmo second ring
+--     - 64-elmo second ring
 --     - Fixed far projection used ONLY for distant exterior land
 --     - Radial haze centered on the camera focus point
 --
@@ -34,6 +34,22 @@
 --   far plane shrinks while the custom one stays at 100000).
 --   The playable-terrain ordering test also used an inverted depth
 --   linearization (B/(z - A) instead of B/(ndc + A)); fixed.
+--
+-- r8 (2026-12-26) EDGES + SKY HAZE:
+--   * Every mirrored tile has a lip: one more row of cells all round that dips
+--     under its neighbour. It closes the holes along the playable map's edge
+--     and between the two rings, whose grids do not match.
+--   * Heights are read from the centres of the heightmap's texels. They were
+--     read up to half a texel off, so the two sides of the map edge differed.
+--   * Hidden surfaces past the native far plane are sorted. Their depth was
+--     clamped to 1.0, so whatever was drawn last won and distant hills were cut
+--     up by the ones behind them.
+--   * Exterior behind playable terrain is hidden by the depth test alone. The
+--     old test in the shader threw away whole pixels, which with MSAA left
+--     specks of sky along the ridges and the edge of the map.
+--   * Distance haze: the exterior fades into the sky drawn behind it (a copy
+--     of the screen taken before the exterior), after the FOW tint, so it has
+--     the sky's own colour on every map and at every time of day.
 --
 -- Intentionally excluded:
 --   - Custom water
@@ -55,7 +71,7 @@ function widget:GetInfo()
     }
 end
 
-local SOURCE_VERSION = "2026-12-19-r7"
+local SOURCE_VERSION = "2026-12-26-r8"
 
 --------------------------------------------------------------------------------
 -- Configuration
@@ -68,7 +84,12 @@ local CFG = {
     --------------------------------------------------------------------------
 
     innerGridSize = 32,
-    outerGridSize = 128,
+    outerGridSize = 64,
+
+    -- The lip around every tile: how far it reaches under its neighbour, and
+    -- how far below the ground it ends (elmos).
+    lipWidth = 8,
+    lipDrop  = 48,
 
     --------------------------------------------------------------------------
     -- Exterior FOW presentation
@@ -117,9 +138,8 @@ local CFG = {
     -- no playable terrain at that screen pixel.
     mapDepthClearThreshold = 0.999999,
 
-    -- Small camera-space bias in elmos. Positive values slightly favor the
-    -- playable map only when surfaces are effectively coincident, reducing
-    -- shimmer without forcing playable terrain to always win.
+    -- The exterior's depth is written this many elmos too far, so that the
+    -- playable map wins where the two surfaces meet.
     depthOrderBias = 1.0,
 
     --------------------------------------------------------------------------
@@ -136,13 +156,27 @@ local CFG = {
     exteriorWaterFogAlpha = 0.58,
 
     --------------------------------------------------------------------------
-    -- Unified camera-focus haze
+    -- Distance haze: the exterior fades into the sky behind it
     --------------------------------------------------------------------------
 
-    -- Both rings use this exact same radial haze function.
-    -- Expressed as fractions of the smaller map dimension.
-    focusFogStart = 0.65,
-    focusFogEnd   = 1.65,
+    -- Distance from the camera focus, as fractions of the smaller map
+    -- dimension. Smaller values = thicker, nearer haze.
+    focusFogStart = 0.35,
+    focusFogEnd   = 1.50,
+
+    -- The haze comes in over this distance from the playable map's edge, so
+    -- that the exterior still matches the map where they meet (same units).
+    edgeFogRamp   = 0.30,
+
+    -- Whatever the camera does, the exterior is gone before it ends. In map
+    -- sizes out from the playable map; the geometry ends at 2.
+    outerFogStart = 1.00,
+    outerFogEnd   = 1.90,
+
+    -- Looking down there is less air in the way: the haze thins out between
+    -- these two (0 = level view, 1 = straight down).
+    steepFogStart = 0.45,
+    steepFogEnd   = 0.85,
 
     --------------------------------------------------------------------------
     -- Custom projection
@@ -201,6 +235,11 @@ local STATE = {
 
     projectionLogged = false,
 
+    -- the screen as it was before the exterior was drawn: the sky
+    skyTexture = nil,
+    skySizeX = 0,
+    skySizeY = 0,
+
     layers = {
         inner = {
             gridSize = 32,
@@ -217,7 +256,7 @@ local STATE = {
         },
 
         outer = {
-            gridSize = 128,
+            gridSize = 64,
             sectors = {},
             maxInstances = 16,
             instanceCount = 0,
@@ -303,8 +342,10 @@ local function DetectGroundRange()
         return
     end
 
-    local minY, maxY =
+    local initMinY, maxY, minY =
         Spring.GetGroundExtremes()
+
+    minY = minY or initMinY
 
     if minY then
         STATE.minHeight = minY
@@ -320,6 +361,8 @@ end
 --------------------------------------------------------------------------------
 
 local function UpdateEnvironment()
+    DetectGroundRange()
+
     if Spring.GetWaterPlaneLevel then
         local level =
             SafeCall(
@@ -535,9 +578,10 @@ local function CalculateLayerGeometry(layerName)
         MAP.sizeZ
         / layer.cellsZ
 
+    -- one more row of cells on every side: the lip
     layer.vertexCount =
-        layer.cellsX
-        * layer.cellsZ
+        (layer.cellsX + 2)
+        * (layer.cellsZ + 2)
         * 6
 
     --Spring.Echo(
@@ -570,6 +614,8 @@ uniform sampler2D heightTex;
 uniform vec2 mapSize;
 uniform vec2 gridStep;
 uniform float cellsX;
+uniform float lipWidth;
+uniform float lipDrop;
 
 uniform float waterLevel;
 uniform float waterFogPass;
@@ -614,6 +660,26 @@ float OutsideDistance(vec2 p)
 }
 
 
+// The heightmap has one texel per corner of the map's 8-elmo squares, so the
+// map's edge lies on the centre of its first and last texel.
+float GroundHeight(vec2 xz)
+{
+    vec2 texels =
+        vec2(
+            textureSize(
+                heightTex,
+                0
+            )
+        );
+
+    return
+        textureLod(
+            heightTex,
+            (xz / mapSize * (texels - 1.0) + 0.5) / texels,
+            0.0
+        ).x;
+}
+
 void main()
 {
     int vertexID =
@@ -629,7 +695,8 @@ void main()
     int gridCellsX =
         int(
             cellsX
-        );
+        )
+        + 2;
 
     int cellX =
         cellID
@@ -667,33 +734,63 @@ void main()
         corner = vec2(1.0, 1.0);
     }
 
-    vec2 sourceXZ =
-        vec2(
-            float(cellX) * gridStep.x,
-            float(cellZ) * gridStep.y
+    // The first and last row of cells are the lip; the ground starts at row 1.
+    vec2 gridXZ =
+        (
+            vec2(
+                float(cellX),
+                float(cellZ)
+            )
+            + corner
+            - 1.0
         )
-        +
-        corner * gridStep;
+        * gridStep;
 
-    sourceXZ =
-        min(
-            sourceXZ,
+    vec2 sourceXZ =
+        clamp(
+            gridXZ,
+            vec2(0.0),
             mapSize
         );
 
-    vec2 heightUV =
-        sourceXZ
-        / mapSize;
+    // -1, 0 or 1 per axis: which way this vertex reaches past its tile
+    vec2 lip =
+        sign(gridXZ - sourceXZ)
+        * step(0.5 * gridStep, abs(gridXZ - sourceXZ));
 
     float height =
-        textureLod(
-            heightTex,
-            heightUV,
-            0.0
-        ).x;
+        GroundHeight(
+            sourceXZ
+        );
 
     float sampledTerrainHeight =
         height;
+
+    // Mirrored ground is the same on both sides of a seam, so the neighbour's
+    // height under the lip is this tile's own, as far inside.
+    if (lip != vec2(0.0))
+    {
+        height =
+            min(
+                height,
+                GroundHeight(
+                    sourceXZ - lip * lipWidth
+                )
+            )
+            - lipDrop;
+    }
+
+    uv =
+        sourceXZ
+        / mapSize;
+
+    // the flat water tint is see-through: no lip, or it would be laid on twice
+    if (waterFogPass < 0.5)
+    {
+        sourceXZ +=
+            lip
+            * lipWidth;
+    }
 
     if (waterFogPass > 0.5)
     {
@@ -723,10 +820,6 @@ void main()
             mirroredXZ.y,
             1.0
         );
-
-    uv =
-        sourceXZ
-        / mapSize;
 
     worldPos =
         world.xyz;
@@ -762,6 +855,7 @@ local FRAGMENT_SHADER = [[
 uniform sampler2D colorTex;
 uniform sampler2D hexTex;
 uniform sampler2D mapDepthTex;
+uniform sampler2D skyTex;
 
 uniform vec2 mapSize;
 uniform vec2 viewportSize;
@@ -793,6 +887,12 @@ uniform vec3 distanceFogColor;
 
 uniform float focusFogStart;
 uniform float focusFogEnd;
+uniform float edgeFogRamp;
+uniform vec2 outerFogRange;
+uniform vec2 steepFogRange;
+uniform vec3 cameraPosition;
+uniform float dropFaded;
+uniform float lipWidth;
 
 in DataVS
 {
@@ -806,104 +906,170 @@ in DataVS
 out vec4 fragColor;
 
 
+// Native depth is used up to this share of the native far plane.
+const float NATIVE_DEPTH_SHARE = 0.95;
+
+float NativeDepth(float d)
+{
+    float ndc =
+        -nativeProjectionA
+        + nativeProjectionB
+        / d;
+
+    return
+        (clipZeroToOne > 0.5)
+        ? ndc
+        : (ndc * 0.5 + 0.5);
+}
+
+bool IsSky(vec2 screenUV)
+{
+    return
+        useMapDepthMask < 0.5
+        || texture(mapDepthTex, screenUV).r >= mapDepthClearThreshold;
+}
+
+// What the exterior fades into: the sky in this very pixel. Where playable
+// terrain is there instead, a pixel next to it (the outline of a hill), or
+// else the map's fog colour.
+vec3 SkyColor()
+{
+    vec2 pixel =
+        1.0
+        / max(
+            viewportSize,
+            vec2(1.0)
+        );
+
+    vec2 screenUV =
+        gl_FragCoord.xy
+        * pixel;
+
+    if (IsSky(screenUV))
+        return texture(skyTex, screenUV).rgb;
+
+    vec2 side =
+        vec2(2.0, 0.0);
+
+    if (IsSky(screenUV + side.yx * pixel))
+        return texture(skyTex, screenUV + side.yx * pixel).rgb;
+    if (IsSky(screenUV + side.xy * pixel))
+        return texture(skyTex, screenUV + side.xy * pixel).rgb;
+    if (IsSky(screenUV - side.xy * pixel))
+        return texture(skyTex, screenUV - side.xy * pixel).rgb;
+
+    return distanceFogColor;
+}
+
+// 0 = clear, 1 = nothing left but sky
+float DistanceHaze()
+{
+    float haze =
+        smoothstep(
+            focusFogStart,
+            focusFogEnd,
+            distance(
+                focusPosition,
+                worldPos.xz
+            )
+        );
+
+    haze *=
+        smoothstep(
+            0.0,
+            edgeFogRamp,
+            outsideDistance
+        );
+
+    haze *=
+        1.0
+        - smoothstep(
+            steepFogRange.x,
+            steepFogRange.y,
+            normalize(cameraPosition - worldPos).y
+        );
+
+    vec2 tilesOut =
+        max(
+            -worldPos.xz,
+            worldPos.xz - mapSize
+        )
+        / mapSize;
+
+    return
+        max(
+            haze,
+            smoothstep(
+                outerFogRange.x,
+                outerFogRange.y,
+                max(tilesOut.x, tilesOut.y)
+            )
+        );
+}
+
 void main()
 {
     // Write the depth the NATIVE camera projection would produce for this
     // point, so units/features/dropships drawn later with the native
     // projection depth-test correctly against the exterior terrain.
     // ndc = -A + B / d for the native projection's A (m[10]) and B (m[14]).
-    // Beyond the native far plane this clamps to 1.0 (nothing native is
-    // drawn there anyway).
+    // Past the native far plane that depth would be more than 1, so the last
+    // stretch before 1.0 is shared out over everything farther away: still in
+    // the right order, and still behind all that the engine draws.
     float safeViewDepth =
         max(
-            viewDepth,
+            viewDepth + depthOrderBias,
             0.001
         );
 
-    float nativeNdcDepth =
-        -nativeProjectionA
-        + nativeProjectionB
-        / safeViewDepth;
+    float nativeFar =
+        nativeProjectionB
+        / (nativeProjectionA + 1.0);
 
-    float nativeWindowDepth =
-        (clipZeroToOne > 0.5)
-        ? nativeNdcDepth
-        : (nativeNdcDepth * 0.5 + 0.5);
+    float splitDepth =
+        nativeFar
+        * NATIVE_DEPTH_SHARE;
+
+    float windowDepth;
+
+    if (safeViewDepth <= splitDepth)
+    {
+        windowDepth =
+            NativeDepth(
+                safeViewDepth
+            );
+    }
+    else
+    {
+        windowDepth =
+            mix(
+                1.0,
+                NativeDepth(splitDepth),
+                splitDepth / safeViewDepth
+            );
+    }
 
     gl_FragDepth =
         clamp(
             gl_DepthRange.near
             + gl_DepthRange.diff
-            * nativeWindowDepth,
+            * windowDepth,
             0.0,
             1.0
         );
 
-    // Playable terrain ordering. Now that depth is native this mostly mirrors
-    // the hardware test; it is kept to resolve near-coincident surfaces at the
-    // map edge in favour of the playable map.
-    if (useMapDepthMask > 0.5)
-    {
-        vec2 screenUV =
-            gl_FragCoord.xy
-            / max(
-                viewportSize,
-                vec2(1.0)
-            );
-
-        float nativeMapDepth =
-            texture(
-                mapDepthTex,
-                screenUV
-            ).r;
-
-        // Clear native depth means no playable terrain is present here.
-        if (nativeMapDepth < mapDepthClearThreshold)
-        {
-            float mapWindow =
-                (nativeMapDepth - gl_DepthRange.near)
-                / max(
-                    gl_DepthRange.diff,
-                    0.000001
-                );
-
-            float mapNdc =
-                (clipZeroToOne > 0.5)
-                ? mapWindow
-                : (mapWindow * 2.0 - 1.0);
-
-            float denominator =
-                mapNdc
-                + nativeProjectionA;
-
-            if (abs(denominator) > 0.000001)
-            {
-                float nativeViewDepth =
-                    nativeProjectionB
-                    / denominator;
-
-                // Native playable terrain wins only when it is actually nearer.
-                if (
-                    nativeViewDepth > 0.0
-                    && nativeViewDepth
-                    + depthOrderBias
-                    < safeViewDepth
-                )
-                {
-                    discard;
-                }
-            }
-        }
-    }
-
     // The extension is exterior-only. Even if a mirrored/custom-projection
     // triangle ever overlaps the playable rectangle in screen/depth space,
     // it is never allowed to shade pixels whose world X/Z lie inside it.
+    // Only the lip reaches in, below the ground.
+    float reachIn =
+        (waterFogPass > 0.5)
+        ? 0.0
+        : (lipWidth + 0.5);
+
     bool insidePlayable =
-        worldPos.x >= 0.0
-        && worldPos.x <= mapSize.x
-        && worldPos.z >= 0.0
-        && worldPos.z <= mapSize.y;
+        all(greaterThanEqual(worldPos.xz, vec2(reachIn)))
+        && all(lessThanEqual(worldPos.xz, mapSize - reachIn));
 
     if (insidePlayable)
     {
@@ -922,14 +1088,31 @@ void main()
             discard;
         }
 
-        fragColor = vec4(
-            unexploredFogColor,
+        // The water itself is already drawn, so the haze goes on with the tint.
+        float waterHaze =
+            DistanceHaze();
+
+        float tintAlpha =
             clamp(
                 exteriorWaterFogAlpha,
                 0.0,
                 1.0
             )
-        );
+            * (1.0 - waterHaze);
+
+        float alpha =
+            tintAlpha
+            + waterHaze;
+
+        fragColor =
+            vec4(
+                (
+                    unexploredFogColor * tintAlpha
+                    + SkyColor() * waterHaze
+                )
+                / max(alpha, 0.0001),
+                alpha
+            );
 
         return;
     }
@@ -982,31 +1165,9 @@ void main()
             sampleUV
         ).rgb;
 
-    float focusDistance =
-        distance(
-            focusPosition,
-            worldPos.xz
-        );
-
-    float visibility =
-        1.0
-        - smoothstep(
-            focusFogStart,
-            focusFogEnd,
-            focusDistance
-        );
-
-    color =
-        mix(
-            distanceFogColor,
-            color,
-            visibility
-        );
-
     // Apply the same compositing used by gui_mcl_fow_r27 for Unexplored
-    // terrain. Because this happens after the atmospheric distance haze, the
-    // exterior remains visually locked to the FOW palette instead of inheriting
-    // strong map-specific coloration.
+    // terrain. The distance haze goes on after it, or the exterior would stay
+    // near black right up to a bright sky.
     color =
         mix(
             color,
@@ -1050,6 +1211,24 @@ void main()
             color,
             hexColor,
             hexBlend
+        );
+
+    float haze =
+        DistanceHaze();
+
+    // Nothing left of it: leave the sky and its depth alone, so that the Fog
+    // widget treats these pixels as the sky they show. (Not on maps with
+    // water, where the water plane below would come through.)
+    if (haze > 0.995 && dropFaded > 0.5)
+    {
+        discard;
+    }
+
+    color =
+        mix(
+            color,
+            SkyColor(),
+            haze
         );
 
     fragColor =
@@ -1100,6 +1279,13 @@ local REQUIRED_UNIFORMS = {
 
     "focusFogStart",
     "focusFogEnd",
+    "edgeFogRamp",
+    "outerFogRange",
+    "steepFogRange",
+    "cameraPosition",
+    "dropFaded",
+    "lipWidth",
+    "lipDrop",
 
 }
 
@@ -1115,6 +1301,7 @@ local function InitShader()
                 colorTex    = 1,
                 hexTex      = 2,
                 mapDepthTex = 3,
+                skyTex      = 4,
             },
         })
 
@@ -1284,6 +1471,74 @@ local function UpdateLayerInstances(layerName)
 end
 
 --------------------------------------------------------------------------------
+-- The sky the exterior fades into
+--------------------------------------------------------------------------------
+
+local function DeleteSkyTexture()
+    if STATE.skyTexture then
+        gl.DeleteTexture(
+            STATE.skyTexture
+        )
+
+        STATE.skyTexture = nil
+    end
+end
+
+-- The engine draws the sky before DrawWorldPreUnit, so at this point the
+-- screen holds the playable map and, everywhere else, the sky.
+local function CopySky()
+    local sizeX, sizeY, posX, posY =
+        Spring.GetViewGeometry()
+
+    if
+        STATE.skySizeX ~= sizeX
+        or STATE.skySizeY ~= sizeY
+    then
+        DeleteSkyTexture()
+    end
+
+    if not STATE.skyTexture then
+        STATE.skyTexture =
+            gl.CreateTexture(
+                sizeX,
+                sizeY,
+                {
+                    min_filter = GL.NEAREST,
+                    mag_filter = GL.NEAREST,
+                    wrap_s     = GL.CLAMP_TO_EDGE,
+                    wrap_t     = GL.CLAMP_TO_EDGE,
+                }
+            )
+
+        STATE.skySizeX = sizeX
+        STATE.skySizeY = sizeY
+    end
+
+    if not STATE.skyTexture then
+        return false
+    end
+
+    gl.CopyToTexture(
+        STATE.skyTexture,
+        0,
+        0,
+        posX,
+        posY,
+        sizeX,
+        sizeY
+    )
+
+    return true
+end
+
+-- Anything under water? If not, two of the three passes have nothing to draw.
+local function HasWater()
+    return
+        STATE.minHeight
+        <= ENV.waterLevel + CFG.waterSplitBias
+end
+
+--------------------------------------------------------------------------------
 -- Texture binding
 --------------------------------------------------------------------------------
 
@@ -1309,6 +1564,11 @@ local function BindTextures()
             "$map_gbuffer_zvaltex"
         )
     end
+
+    gl.Texture(
+        4,
+        STATE.skyTexture
+    )
 end
 
 
@@ -1317,6 +1577,7 @@ local function UnbindTextures()
     gl.Texture(1, false)
     gl.Texture(2, false)
     gl.Texture(3, false)
+    gl.Texture(4, false)
 end
 
 --------------------------------------------------------------------------------
@@ -1630,6 +1891,48 @@ local function UploadSharedUniforms(focusX, focusZ)
         CFG.focusFogEnd * MAP.minSize
     )
 
+    gl.Uniform(
+        U.edgeFogRamp,
+        CFG.edgeFogRamp * MAP.minSize
+    )
+
+    gl.Uniform(
+        U.outerFogRange,
+        CFG.outerFogStart,
+        CFG.outerFogEnd
+    )
+
+    gl.Uniform(
+        U.steepFogRange,
+        CFG.steepFogStart,
+        CFG.steepFogEnd
+    )
+
+    local cameraX, cameraY, cameraZ =
+        Spring.GetCameraPosition()
+
+    gl.Uniform(
+        U.cameraPosition,
+        cameraX,
+        cameraY,
+        cameraZ
+    )
+
+    gl.Uniform(
+        U.dropFaded,
+        HasWater() and 0.0 or 1.0
+    )
+
+    gl.Uniform(
+        U.lipWidth,
+        CFG.lipWidth
+    )
+
+    gl.Uniform(
+        U.lipDrop,
+        CFG.lipDrop
+    )
+
 end
 
 --------------------------------------------------------------------------------
@@ -1730,8 +2033,7 @@ local function DrawExtension()
         focusZ
     )
 
-    -- Pass 1: dry exterior terrain. This is the normal terrain path and
-    -- continues to write custom-projection depth exactly as before.
+    -- Pass 1: dry exterior terrain, with depth.
     gl.Uniform(
         U.underwaterPass,
         0.0
@@ -1750,36 +2052,38 @@ local function DrawExtension()
         "inner"
     )
 
-    -- Pass 2: submerged mirrored seabed. Keep depth testing enabled but stop
-    -- writing its incompatible custom-projection depth into the shared depth
-    -- buffer. Native Recoil water can therefore render over it afterward while
-    -- still having actual terrain colour/geometry beneath its translucency.
-    gl.DepthMask(
-        false
-    )
+    if HasWater() then
+        -- Pass 2: submerged mirrored seabed. Keep depth testing enabled but stop
+        -- writing its incompatible custom-projection depth into the shared depth
+        -- buffer. Native Recoil water can therefore render over it afterward while
+        -- still having actual terrain colour/geometry beneath its translucency.
+        gl.DepthMask(
+            false
+        )
 
-    gl.Uniform(
-        U.underwaterPass,
-        1.0
-    )
+        gl.Uniform(
+            U.underwaterPass,
+            1.0
+        )
 
-    gl.Uniform(
-        U.waterFogPass,
-        0.0
-    )
+        gl.Uniform(
+            U.waterFogPass,
+            0.0
+        )
 
-    DrawLayer(
-        "outer"
-    )
+        DrawLayer(
+            "outer"
+        )
 
-    DrawLayer(
-        "inner"
-    )
+        DrawLayer(
+            "inner"
+        )
 
-    -- Restore the state expected by the caller before leaving this helper.
-    gl.DepthMask(
-        true
-    )
+        -- Restore the state expected by the caller before leaving this helper.
+        gl.DepthMask(
+            true
+        )
+    end
 
     gl.UseShader(
         0
@@ -2087,6 +2391,10 @@ function widget:DrawWorldPreUnit()
 
     UpdateEnvironment()
 
+    if not CopySky() then
+        return
+    end
+
     if gl.ResetState then
         gl.ResetState()
     end
@@ -2133,6 +2441,13 @@ function widget:DrawWorld()
     if
         STATE.layers.inner.instanceCount <= 0
         and STATE.layers.outer.instanceCount <= 0
+    then
+        return
+    end
+
+    if
+        not STATE.skyTexture
+        or not HasWater()
     then
         return
     end
@@ -2218,6 +2533,8 @@ function widget:Shutdown()
 
         STATE.shader = nil
     end
+
+    DeleteSkyTexture()
 
     DestroyLayer(
         "inner"
