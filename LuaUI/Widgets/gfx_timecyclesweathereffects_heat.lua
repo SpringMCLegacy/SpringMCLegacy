@@ -97,7 +97,7 @@ local vertSrc = [[
 	}
 ]]
 
-local fragSrc = [[
+local fragSrc = "#define DEPTH_CLIP01 " .. ((Platform and Platform.glSupportClipSpaceControl) and "1" or "0") .. "\n" .. [[
 	uniform sampler2D screenTex;
 	uniform sampler2D depthTex;
 	uniform sampler2D heightTex;   // $heightmap, R = terrain height in elmos
@@ -125,7 +125,12 @@ local fragSrc = [[
 		}
 
 		// reconstruct world position from depth (same trick as GFX Fog)
-		vec4 ppos      = vec4(vec3(uv, z) * 2.0 - 1.0, 1.0);
+		// the engine uses a 0..1 clip-space depth where the driver allows it
+		#if DEPTH_CLIP01
+			vec4 ppos  = vec4(uv * 2.0 - 1.0, z, 1.0);
+		#else
+			vec4 ppos  = vec4(vec3(uv, z) * 2.0 - 1.0, 1.0);
+		#endif
 		vec4 worldPos4 = viewProjectionInv * ppos;
 		vec3 worldPos  = worldPos4.xyz / worldPos4.w;
 
