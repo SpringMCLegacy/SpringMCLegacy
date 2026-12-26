@@ -22,4 +22,38 @@
    ground=1;
    count=1;
    }
+   [smoke]
+   {
+   // Faint smoke trail, the dropships' (effects/Dropship/dropship_main_engine_stage2.tdf) much
+   // reduced: one puff per jet and frame, blown down the flame and left hanging.
+   // How visible: colorMap (r g b alpha, premultiplied). How long: particleLife (frames).
+   class=CSimpleParticleSystem;
+
+   [properties]
+         {
+            Texture=GenericSmokeCloud;
+            colorMap=0.012 0.011 0.010 0.012   0.062 0.058 0.055 0.078   0.070 0.068 0.067 0.092   0.058 0.057 0.057 0.078   0.044 0.044 0.044 0.060   0.028 0.028 0.028 0.038   0.013 0.013 0.013 0.018   0 0 0 0;
+            pos=0, 0, 0;
+            emitVector=dir;
+            emitRot=0;
+            emitRotSpread=8;
+            directional=0;
+            rotParams=-1 r2, 0, -180 r360;
+            gravity=0, 0.01, 0;
+            airdrag=0.88;
+            numParticles=1;
+            particleLife=24;
+            particleLifeSpread=20;
+            particleSpeed=1.6;
+            particleSpeedSpread=1;
+            particleSize=2;
+            particleSizeSpread=1.5;
+            sizeGrowth=0.1 r0.08;
+            sizeMod=1;
+         }
+   water=1;
+   air=1;
+   ground=1;
+   count=1;
+   }
 }
