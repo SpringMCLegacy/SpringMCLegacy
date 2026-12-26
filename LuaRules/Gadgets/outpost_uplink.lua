@@ -470,6 +470,12 @@ local function ClampRadius(strikeType, radius)
 	return math.max(area.minRadius, math.min(area.maxRadius, radius))
 end
 
+-- counted so the targeting widget can tell that a strike was turned down
+local function RefuseStrike(teamID)
+	SetTeamRulesParam(teamID, "UPLINK_REFUSED", (Spring.GetTeamRulesParam(teamID, "UPLINK_REFUSED") or 0) + 1)
+	return false
+end
+
 local function ArtyStrike(unitID, teamID, x, y, z, cost, strikeType, radius)
 	local canFireFrame = artyCanFire[teamID]
 	local currFrame = GetGameFrame()
@@ -477,13 +483,13 @@ local function ArtyStrike(unitID, teamID, x, y, z, cost, strikeType, radius)
 	if canFireFrame and canFireFrame > currFrame then -- still cooling
 		local minutes, seconds = FramesToMinutesAndSeconds(canFireFrame - currFrame)
 		Spring.SendMessageToTeam(teamID, "Not yet! " .. minutes .. " min " .. seconds .. " seconds left")
-		return false
+		return RefuseStrike(teamID)
 	end
 	local money = GG.GetTeamResource(teamID, "cbills")
 	if money < cost then  -- not enough C-Bills (TODO: Should never get this far, button disabled by unit_purchasing.lua?)
 		GG.PlaySoundForTeam(teamID, "bb_insufficient_cbills", 1)
 		Spring.SendMessageToTeam(teamID, "Not enough C-Bills for artillery strike!")
-		return false
+		return RefuseStrike(teamID)
 	end
 	GG.ChangeTeamResource(teamID, "cbills", -cost)
 	artyCanFire[teamID] = currFrame + weapInfo.cooldown

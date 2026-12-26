@@ -47,6 +47,8 @@ local glBeginEnd			= gl.BeginEnd
 local glVertex				= gl.Vertex
 local glTexCoord			= gl.TexCoord
 local spGetGroundHeight		= Spring.GetGroundHeight
+local spGetMyTeamID			= Spring.GetMyTeamID
+local spGetTeamRulesParam	= Spring.GetTeamRulesParam
 local GL_QUAD_STRIP			= GL.QUAD_STRIP
 local GL_SRC_ALPHA			= GL.SRC_ALPHA
 local GL_ONE				= GL.ONE
@@ -54,8 +56,11 @@ local GL_ONE_MINUS_SRC_ALPHA = GL.ONE_MINUS_SRC_ALPHA
 local sqrt, max, min, sin, cos, ceil, pi = math.sqrt, math.max, math.min, math.sin, math.cos, math.ceil, math.pi
 
 local DRAG_DEADZONE = 8	-- pixels the mouse must move while held before the drag sizes the zone
-local LOCK_TIME	= 1.6	-- seconds the zone flashes red after the strike is ordered
-local LOCK_COLOUR	= {1, 0.12, 0.08}	-- red
+local FLASH_TIME	= 1.6	-- seconds the zone flashes and fades once the strike is called, refused or cancelled
+local FLASH_SHARP	= 0.75	-- of which this long is spent on the three sharp flashes
+local CALLED_COLOUR	= {0.1, 1, 0.2}		-- green: the strike is on its way
+local REFUSED_COLOUR	= {1, 0.12, 0.08}	-- red: cancelled, or it can't be carried out
+local ANSWER_TIME	= 5		-- seconds to wait for the gadget's answer before taking the strike as refused
 
 local area		-- STRIKE_AREAS entry of the active strike command, or nil
 local cmdID		-- its command ID
@@ -65,7 +70,8 @@ local resizing	-- true once the held mouse has left the dead zone
 local radius	-- current radius
 local cursor	-- {x, y, z} ground position under the cursor
 local startTimer = spGetTimer()
-local locked	-- {x, z, r, timer}: the zone just fired, flashing red
+local flash		-- {x, z, r, timer, colour}: the zone just called, refused or cancelled
+local pending	-- the zone just ordered, until the gadget has accepted or refused the strike
 
 local function Reset()
 	centre, pressX, pressY, resizing = nil, nil, nil, false
@@ -79,18 +85,48 @@ local function GroundUnderMouse(mx, my)
 	end
 end
 
+local function Flash(x, z, r, colour)
+	flash = {x, z, r, spGetTimer(), colour}
+end
+
+-- outpost_uplink.lua moves UPLINK_ARTILLERY on when it accepts a strike and counts up
+-- UPLINK_REFUSED when it turns one down
+local function StrikeAnswers(teamID)
+	return spGetTeamRulesParam(teamID, "UPLINK_ARTILLERY"), spGetTeamRulesParam(teamID, "UPLINK_REFUSED")
+end
+
+local function CheckPending()
+	local ready, refused = StrikeAnswers(pending.teamID)
+	local colour
+	if ready ~= pending.ready then -- first: with several uplinks selected one fires and the others are refused
+		colour = CALLED_COLOUR
+	elseif refused ~= pending.refused or spDiffTimers(spGetTimer(), pending.timer) > ANSWER_TIME then
+		colour = REFUSED_COLOUR
+	end
+	if colour then
+		Flash(pending.x, pending.z, pending.r, colour)
+		pending = nil
+	end
+end
+
 local function Fire()
 	local _, ctrl, _, shift = spGetModKeyState()
 	local opts = {}
 	if shift then opts[#opts + 1] = "shift" end
 	if ctrl then opts[#opts + 1] = "ctrl" end
+	local teamID = spGetMyTeamID()
+	local ready, refused = StrikeAnswers(teamID)
+	pending = {x = centre[1], z = centre[3], r = radius, colour = area.colour, timer = spGetTimer(),
+		teamID = teamID, ready = ready, refused = refused}
+	flash = nil
 	spGiveOrder(cmdID, {centre[1], centre[2], centre[3], radius}, opts)
-	locked = {centre[1], centre[3], radius, spGetTimer()}
 	spSetActiveCommand(nil)
+	area, cmdID = nil, nil -- so Update does not take the end of the command for a cancel
 	Reset()
 end
 
 function widget:Update()
+	if pending then CheckPending() end
 	local cmdIndex, activeID = spGetActiveCommand()
 	local newArea
 	if activeID then
@@ -98,6 +134,8 @@ function widget:Update()
 		newArea = desc and desc.action and STRIKE_AREAS[desc.action]
 	end
 	if newArea ~= area or (newArea and activeID ~= cmdID) then
+		local pos = area and not newArea and (centre or cursor)
+		if pos then Flash(pos[1], pos[3], radius, REFUSED_COLOUR) end -- the command ended without firing
 		area, cmdID = newArea, newArea and activeID or nil
 		Reset()
 	end
@@ -121,6 +159,7 @@ function widget:MousePress(mx, my, button)
 		radius = area.defaultRadius
 		return true -- capture the mouse: MouseMove / MouseRelease come to us
 	elseif button == 3 and centre then -- right click while sizing: drop the zone, keep the command
+		Flash(centre[1], centre[3], radius, REFUSED_COLOUR)
 		Reset()
 		return true
 	end
@@ -156,7 +195,7 @@ end
 
 -- The stripe mesh: rings of vertices out to just inside the ring, with ground heights, texture
 -- coordinates and the text fade baked in. Rebuilt only when the zone moves or resizes.
--- Two caches: the zone being placed and the locked-in flash can be on screen together.
+-- Two caches: the zone being placed and the one ordered or flashing can be on screen together.
 local meshCache = {}
 local function BuildMesh(cx, cz, r, slot)
 	local cache = meshCache[slot]
@@ -219,27 +258,36 @@ local function DrawZone(cx, cz, r, c, alpha, slot)
 	glBeginEnd(GL_QUAD_STRIP, BandVerts, cx, cz, r - 21, r - 19, c, 0.45 * alpha, 0.45 * alpha)			-- thin inner ring
 end
 
--- "Locked in": three sharp red flashes, then the red zone fades away.
-local function DrawLocked()
-	local t = spDiffTimers(spGetTimer(), locked[4])
-	if t >= LOCK_TIME then locked = nil return end
+-- Three sharp flashes, green or red, then the zone fades away.
+local function DrawFlash()
+	local t = spDiffTimers(spGetTimer(), flash[4])
+	if t >= FLASH_TIME then flash = nil return end
 	local alpha
-	if t < 0.75 then
+	if t < FLASH_SHARP then
 		alpha = 0.6 + 0.4 * cos(t * 2 * pi / 0.25)
 	else
-		alpha = 1 - (t - 0.75) / (LOCK_TIME - 0.75)
+		alpha = 1 - (t - FLASH_SHARP) / (FLASH_TIME - FLASH_SHARP)
 	end
 	glBlending(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
-	DrawZone(locked[1], locked[2], locked[3], LOCK_COLOUR, alpha, 2)
+	DrawZone(flash[1], flash[2], flash[3], flash[5], alpha, 2)
 	glBlending(GL_SRC_ALPHA, GL_ONE)
-	DrawZone(locked[1], locked[2], locked[3], LOCK_COLOUR, alpha * 0.5, 2)
+	DrawZone(flash[1], flash[2], flash[3], flash[5], alpha * 0.5, 2)
+end
+
+local function DrawPending()
+	glBlending(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+	DrawZone(pending.x, pending.z, pending.r, pending.colour, 0.85, 2)
+	glBlending(GL_SRC_ALPHA, GL_ONE)
+	DrawZone(pending.x, pending.z, pending.r, pending.colour, 0.85 * 0.3, 2)
 end
 
 function widget:DrawWorldPreUnit()
-	if not (area or locked) then return end
+	if not (area or flash or pending) then return end
 	glDepthTest(false)
-	if locked then DrawLocked() end
+	if pending then DrawPending() elseif flash then DrawFlash() end
 	local pos = area and (centre or cursor)
+	-- a zone dropped while sizing flashes where the cursor is: keep the next one out of its way
+	if flash and not centre and spDiffTimers(spGetTimer(), flash[4]) < FLASH_SHARP then pos = nil end
 	if not pos then
 		glBlending(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
 		glColor(1, 1, 1, 1)
