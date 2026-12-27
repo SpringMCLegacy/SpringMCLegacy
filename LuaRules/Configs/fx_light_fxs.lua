@@ -10,6 +10,8 @@ local FIRE = { 1.0, 0.72, 0.38 }
 local HOT  = { 1.0, 0.80, 0.52 }
 local BLUE = { 0.45, 0.65, 1.0 }
 local PLASMA = { 0.16, 0.44, 1.0 }
+local TRACER = { 1.0, 0.42, 0.11 }
+local MG = { color = { 0.85, 0.46, 0.20 }, radius = 0.36, length = 11, brightness = 0.50, glow = 0.08, fine = true }
 
 return {
 	-- The flash as a weapon fires, by its muzzle effect (customparams.cegflare). gap: frames before
@@ -52,6 +54,27 @@ return {
 		meteor      = { light = 0.2, radius = 80, height = 160, color = FIRE },
 		ppc   = { light = 0.75, radius = 130, color = BLUE },
 		gauss = { light = 0.25, radius = 80,  color = { 0.65, 0.78, 1.0 } },
+	},
+
+	-- The shells of autocannons (by muzzle effect, so by calibre) and of the rest by weapon name. The
+	-- engine draws nothing for them: their weapon files have stages = 0.
+	--   radius, length      of the hot tracer                brightness  of it
+	--   smoke, smokiness    length of the smoke, how thick   glow        of the air round it
+	--   fine                stays thinner than the others when seen from far away
+	shells = {
+		ac2_muzzleflash  = { color = TRACER, radius = 0.8, length = 85,  brightness = 0.9,  glow = 0.6 },
+		ac5_muzzleflash  = { color = TRACER, radius = 1.1, length = 70,  brightness = 1.0,  glow = 0.7 },
+		ac10_muzzleflash = { color = TRACER, radius = 1.6, length = 85,  brightness = 1.15, glow = 0.8, smoke = 70, smokiness = 0.27 },
+		ac20_muzzleflash = { color = TRACER, radius = 2.3, length = 100, brightness = 1.3,  glow = 0.9, smoke = 95, smokiness = 0.37 },
+		lbx_cluster      = { color = TRACER, radius = 0.6, length = 26,  brightness = 0.9,  glow = 0.5 },
+		mg               = MG,
+		infmg            = MG,
+		mortar           = { color = TRACER, radius = 1.7, length = 46, brightness = 1, glow = 0.7, smoke = 70, smokiness = 0.4 },
+		thumper          = { color = TRACER, radius = 2.2, length = 62, brightness = 1.1, glow = 0.75, smoke = 100, smokiness = 0.45 },
+		sniper           = { color = TRACER, radius = 2.5, length = 78, brightness = 1.2, glow = 0.8, smoke = 125, smokiness = 0.48 },
+		longtom          = { color = TRACER, radius = 3.2, length = 105, brightness = 1.35, glow = 0.9, smoke = 175, smokiness = 0.52 },
+		nac10            = { color = TRACER, radius = 5, length = 230, brightness = 1.4, glow = 0.9, smoke = 260, smokiness = 0.55 },
+		nac40            = { color = TRACER, radius = 8, length = 340, brightness = 1.5, glow = 1, smoke = 380, smokiness = 0.6 },
 	},
 
 	-- Plasma round the shots of PPCs, by weapon name: a small cousin of the orbital strike's pillar.

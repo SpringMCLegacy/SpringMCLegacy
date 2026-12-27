@@ -48,6 +48,7 @@ local CRISP = 0.5 -- edges and contrast of fire and smoke, 0 to 1: 0 is soft, as
 local MAX_ARCS = 240 -- bolts of lightning, short ones round a hit included
 local MAX_SHEATHS = 100 -- shots with plasma round them
 local MAX_COILS, COIL = 500, 96 -- corkscrews, rings and balls of plasma; pieces in the thread of each
+local MAX_SHELLS, SHELL = 400, 14 -- shells in flight; pieces in the strip of each
 local MAX_LIGHTS = 500 -- muzzle flashes, beams and projectiles in flight
 local AIRBURST = 20 -- elmos above ground from which a blast counts as in the air
 
@@ -1027,6 +1028,140 @@ void main()
 ]]
 
 --------------------------------------------------------------------------------
+-- Shells and bullets in flight: a white-hot slug drawing a cooling tracer and a wisp of smoke. The
+-- strip bends along the arc it has flown.
+--------------------------------------------------------------------------------
+
+local vsShellSrc = [[
+#version 420
+#extension GL_ARB_uniform_buffer_object : require
+#extension GL_ARB_shading_language_420pack: require
+//__DEFINES__
+#line 100000
+
+layout (location = 0) in vec4 corner;    // xy: -1..1, which piece of the strip; the last is the glow round the shell
+layout (location = 1) in vec4 posStart;  // where it is as the frame starts, that frame
+layout (location = 2) in vec4 velGrav;   // how far it moves in a frame, how much faster it falls each frame
+layout (location = 3) in vec4 form;      // radius, length of the tracer, of the smoke, how thin it may get far away
+layout (location = 4) in vec4 colHeat;   // colour of the tracer, brightness
+layout (location = 5) in vec4 extra;     // how far it has flown, random seed, how thick the smoke is, glow
+
+//__ENGINEUNIFORMBUFFERDEFS__
+
+out DataVS {
+	vec4 uv;         // behind the middle of the shell and across, in elmos (glow: -1..1); depth; 1: the glow
+	flat vec4 shape; // form
+	flat vec4 color;
+	flat vec4 more;  // extra
+};
+
+void main()
+{
+	float age = timeInfo.x + timeInfo.w - posStart.w;
+	gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+	uv = vec4(0.0);
+	shape = form; color = colHeat; more = extra;
+	if (age < 0.0 || age > 2.0) return;
+	vec3 camPos = cameraViewInv[3].xyz;
+	vec3 now = posStart.xyz + velGrav.xyz * age;
+	float dist = length(camPos - now);
+	shape.x = max(form.x, dist * form.w); // never much thinner than a pixel
+	float r = shape.x;
+	if (corner.z > float(SHELL) - 0.5) {
+		uv = vec4(corner.xy, 0.0, 1.0);
+		vec4 view = cameraView * vec4(now, 1.0);
+		uv.z = -view.z;
+		view.xy += corner.xy * r * 7.0;
+		gl_Position = cameraProj * view;
+		return;
+	}
+	float speed = max(length(velGrav.xyz), 0.01);
+	float front = r * 2.5;
+	float s = mix(-front, max(form.y, form.z), (corner.z + corner.x * 0.5 + 0.5) / float(SHELL));
+	float back = max(s, 0.0) / speed;
+	vec3 pos = now - velGrav.xyz * (s / speed) - vec3(0.0, 0.5 * velGrav.w * back * back, 0.0);
+	vec3 along = normalize(-velGrav.xyz - vec3(0.0, velGrav.w * back, 0.0));
+	vec3 side = cross(along, normalize(camPos - pos));
+	side /= max(length(side), 0.05);
+	uv = vec4(s, corner.y * r * 4.0, 0.0, 0.0);
+	pos += side * uv.y;
+	uv.z = -(cameraView * vec4(pos, 1.0)).z;
+	gl_Position = cameraViewProj * vec4(pos, 1.0);
+}
+]]
+
+local fsShellSrc = [[
+#version 420
+#extension GL_ARB_uniform_buffer_object : require
+#extension GL_ARB_shading_language_420pack: require
+//__DEFINES__
+#line 110000
+
+//__DEPTHDEFS__
+//__ENGINEUNIFORMBUFFERDEFS__
+
+in DataVS {
+	vec4 uv;
+	flat vec4 shape;
+	flat vec4 color;
+	flat vec4 more;
+};
+out vec4 fragColor;
+
+float Rand(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float Noise(vec2 p) {
+	vec2 i = floor(p), f = p - i;
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(Rand(i), Rand(i + vec2(1, 0)), f.x), mix(Rand(i + vec2(0, 1)), Rand(i + vec2(1, 1)), f.x), f.y);
+}
+
+void main()
+{
+	float r = shape.x;
+	float scene = cameraProj[3][2] / (SceneNDC(ivec2(gl_FragCoord.xy - viewGeometry.zw)) + cameraProj[2][2]);
+	float soft = clamp((scene - uv.z) / (r * 2.0) + 0.4, 0.0, 1.0);
+	if (uv.w > 0.5) { // the glow in the air
+		float d2 = dot(uv.xy, uv.xy);
+		vec3 c = color.rgb * more.w * (0.55 * exp(-d2 * 14.0) + 0.16 * exp(-d2 * 3.5)) * smoothstep(1.0, 0.5, d2);
+		fragColor = vec4(c * soft, 0.0);
+		return;
+	}
+	float s = uv.x, u = uv.y;
+	float air = more.x - s; // a place in the air, so that smoke stays where it is while the shell flies on
+	vec3 c = vec3(0.0);
+	float alpha = 0.0;
+
+	// smoke
+	if (shape.z > 0.0 && s > 0.0) {
+		float k = s / shape.z;
+		float wide = r * mix(0.8, 2.5, sqrt(clamp(k, 0.0, 1.0)));
+		float drift = (Noise(vec2(air * 0.035, more.y * 50.0)) - 0.5) * r * 1.6 * k;
+		float x = (u - drift) / wide;
+		float puffs = Noise(vec2(air * 0.10, x * 0.9 + more.y * 90.0)) * 0.6 + Noise(vec2(air * 0.27, x * 2.0)) * 0.4;
+		alpha = more.z * exp(-x * x * 1.6) * smoothstep(0.0, 0.12, k) * pow(max(1.0 - k, 0.0), 1.2) * (0.35 + 1.2 * puffs);
+		c = vec3(0.62, 0.60, 0.57) * (sunDiffuseMap.rgb * 0.45 + sunAmbientMap.rgb * 0.7) * alpha;
+	}
+
+	// the tracer: white-hot at the shell, cooling to a dull red behind it
+	float k = clamp(s / shape.y, 0.0, 1.0);
+	float w = r * mix(1.0, 0.25, sqrt(k));
+	float x = u / w;
+	float streak = 0.65 + 0.7 * Noise(vec2(air * 0.09, u / r * 1.6 + more.y * 70.0));
+	float head = smoothstep(-r * 2.4, r * 0.4, s - abs(u) * 0.9);
+	float cool = 1.0 - k;
+	vec3 hot = mix(vec3(0.75, 0.10, 0.02), color.rgb, smoothstep(0.0, 0.65, cool));
+	vec3 fire = hot * exp(-x * x * 1.1) * 1.7 * cool * cool * streak
+		+ vec3(1.0, 0.90, 0.68) * exp(-x * x * 3.0) * 2.2 * pow(cool, 7.0);
+	fire += hot * exp(-abs(u) / r * 1.3) * 0.28 * cool * cool * cool;
+	fire *= head * color.a;
+	c += 1.0 - exp(-fire);
+
+	float edge = smoothstep(r * 4.0, r * 3.0, abs(u));
+	fragColor = vec4(c, alpha) * edge * soft;
+}
+]]
+
+--------------------------------------------------------------------------------
 -- State
 --------------------------------------------------------------------------------
 
@@ -1037,6 +1172,8 @@ local beamShader, beamVBO, beamInstances
 local arcShader, arcInstances
 local coilShader, coilVBO, coilInstances
 local coils = {}   -- list of instance values
+local shellShader, shellVBO, shellInstances
+local shells = {}  -- list of instance values, replaced every game frame
 local arcs = {}    -- list of instance values, oldest first
 local sheaths = {} -- the same for plasma round shots in flight, replaced every game frame
 local screenTex, depthTex
@@ -1058,7 +1195,7 @@ local function MakeShader(fs, light, uniformInt, name, vs)
 	local LuaShader = gl.LuaShader
 	local engineDefs = LuaShader.GetEngineUniformBufferDefs()
 	local clip01 = (not Platform or Platform.glSupportClipSpaceControl) and "1" or "0"
-	local defines = LuaShader.CreateShaderDefinesString({ LIGHT = light, CRISP = string.format("%.3f", CRISP), DEPTH_CLIP01 = clip01, RING = RING, COIL = COIL })
+	local defines = LuaShader.CreateShaderDefinesString({ LIGHT = light, CRISP = string.format("%.3f", CRISP), DEPTH_CLIP01 = clip01, RING = RING, COIL = COIL, SHELL = SHELL })
 	local function Fill(src)
 		src = src:gsub("//__DEPTHDEFS__", function() return depthDefs end)
 		src = src:gsub("//__ENGINEUNIFORMBUFFERDEFS__", function() return engineDefs end)
@@ -1103,7 +1240,8 @@ function Explosions.Init(fxConfigs)
 	beamShader = MakeShader(fsBeamSrc, 0, { depthTex = 9 }, "MCL Orbital Beam GL4", vsBeamSrc)
 	arcShader = MakeShader(fsArcSrc, 0, { depthTex = 9 }, "MCL Lightning GL4", vsArcSrc)
 	coilShader = MakeShader(fsCoilSrc:gsub("//__NOISE__", coilNoise), 0, { depthTex = 9 }, "MCL Plasma Coils GL4", vsCoilSrc:gsub("//__NOISE__", coilNoise))
-	if not (lightShader and shader and beamShader and arcShader and coilShader) then
+	shellShader = MakeShader(fsShellSrc, 0, { depthTex = 9 }, "MCL Shells GL4", vsShellSrc)
+	if not (lightShader and shader and beamShader and arcShader and coilShader and shellShader) then
 		spEcho("fx_explosions_gl4: shader compile failed, explosions disabled")
 		return false
 	end
@@ -1175,6 +1313,22 @@ function Explosions.Init(fxConfigs)
 	}, MAX_COILS, "MCL plasma coils GL4")
 	if not coilInstances then return false end
 	coilInstances.VAO = IVT.makeVAOandAttach(coilVBO, coilInstances.instanceVBO)
+
+	verts = {}
+	Quads(0, SHELL + 1)
+	shellVBO = gl.GetVBO(GL.ARRAY_BUFFER, false)
+	if not shellVBO then return false end
+	shellVBO:Define(#verts / 4, { { id = 0, name = "corner", size = 4 } })
+	shellVBO:Upload(verts)
+	shellInstances = IVT.makeInstanceVBOTable({
+		{ id = 1, name = "posStart", size = 4 },
+		{ id = 2, name = "velGrav", size = 4 },
+		{ id = 3, name = "form", size = 4 },
+		{ id = 4, name = "colHeat", size = 4 },
+		{ id = 5, name = "extra", size = 4 },
+	}, MAX_SHELLS, "MCL shells GL4")
+	if not shellInstances then return false end
+	shellInstances.VAO = IVT.makeVAOandAttach(shellVBO, shellInstances.instanceVBO)
 
 	local layout = {
 		{ id = 1, name = "posStart", size = 4 },
@@ -1403,11 +1557,21 @@ function Explosions.Flash(x, y, z, r, g, b, radius, life, ex, ey, ez)
 end
 
 -- The lights of everything in flight: a list of rows from LightRow, good until the next call.
--- plasma: a list of rows from PlasmaRow, likewise
-function Explosions.SetLights(rows, plasma)
-	plasma = plasma or {}
-	if rows[1] or flying[1] or plasma[1] or sheaths[1] then dirty = true end
-	flying, sheaths = rows, plasma
+-- plasma: a list of rows from PlasmaRow, rounds: a list of rows from ShellRow, likewise
+function Explosions.SetLights(rows, plasma, rounds)
+	plasma, rounds = plasma or {}, rounds or {}
+	if rows[1] or flying[1] or plasma[1] or sheaths[1] or rounds[1] or shells[1] then dirty = true end
+	flying, sheaths, shells = rows, plasma, rounds
+end
+
+-- An autocannon or artillery shell drawn at x, y, z as the frame starts, that moves by vx, vy, vz a
+-- frame. gravity: how much faster it falls each frame; flown: how far it has come, so that nothing
+-- trails out behind the gun. cfg: an entry of shells in LuaRules/Configs/fx_light_fxs.lua
+function Explosions.ShellRow(cfg, x, y, z, vx, vy, vz, gravity, flown, seed)
+	local c = cfg.color
+	return { x, y, z, spGetGameFrame(), vx, vy, vz, gravity,
+		cfg.radius, math.min(cfg.length, flown + 4), math.min(cfg.smoke or 0, flown), cfg.fine and 0.00065 or 0.0009,
+		c[1], c[2], c[3], cfg.brightness or 1, flown, seed, cfg.smokiness or 0, cfg.glow or 1 }
 end
 
 -- Plasma round a shot drawn at x, y, z as the frame starts, that moves by vx, vy, vz a frame, reaching half of length ahead of it and half behind;
@@ -1606,6 +1770,14 @@ local function Upload()
 	arcInstances.usedElements = an
 	if an > 0 then IVT.uploadAllElements(arcInstances) end
 
+	local sData = shellInstances.instanceData
+	local sn = math.min(#shells, MAX_SHELLS)
+	for i = 1, sn do
+		for j = 1, 20 do sData[(i - 1) * 20 + j] = shells[i][j] end
+	end
+	shellInstances.usedElements = sn
+	if sn > 0 then IVT.uploadAllElements(shellInstances) end
+
 	local cData = coilInstances.instanceData
 	for i = 1, #coils do
 		for j = 1, 24 do cData[(i - 1) * 24 + j] = coils[i][j] end
@@ -1616,7 +1788,7 @@ local function Upload()
 end
 
 function Explosions.Draw()
-	if not instances or not (live[1] or flashes[1] or flying[1] or arcs[1] or sheaths[1] or coils[1] or next(beams) or next(falling)) then return end
+	if not instances or not (live[1] or flashes[1] or flying[1] or arcs[1] or sheaths[1] or coils[1] or shells[1] or next(beams) or next(falling)) then return end
 	if dirty then Upload() end
 	local count, lights = instances.usedElements, lightInstances.usedElements
 
@@ -1644,6 +1816,13 @@ function Explosions.Draw()
 		shader:Activate()
 		instances.VAO:DrawArrays(GL.TRIANGLES, numVertices - 6, 6, count, 0)
 		shader:Deactivate()
+	end
+
+	if shellInstances.usedElements > 0 then
+		gl.Blending(GL.ONE, GL.ONE_MINUS_SRC_ALPHA)
+		shellShader:Activate()
+		shellInstances.VAO:DrawArrays(GL.TRIANGLES, (SHELL + 1) * 6, 0, shellInstances.usedElements, 0)
+		shellShader:Deactivate()
 	end
 
 	local burning = beamInstances.usedElements
@@ -1703,6 +1882,13 @@ function Explosions.Shutdown()
 	end
 	if coilVBO then coilVBO:Delete(); coilVBO = nil end
 	if coilShader then coilShader:Finalize(); coilShader = nil end
+	if shellInstances then
+		if shellInstances.VAO then shellInstances.VAO:Delete() end
+		if shellInstances.instanceVBO then shellInstances.instanceVBO:Delete() end
+		shellInstances = nil
+	end
+	if shellVBO then shellVBO:Delete(); shellVBO = nil end
+	if shellShader then shellShader:Finalize(); shellShader = nil end
 	if arcShader then arcShader:Finalize(); arcShader = nil end
 	if beamVBO then beamVBO:Delete(); beamVBO = nil end
 	if beamShader then beamShader:Finalize(); beamShader = nil end
@@ -1711,7 +1897,7 @@ function Explosions.Shutdown()
 	if shader then shader:Finalize(); shader = nil end
 	for i = 1, #TEXTURES do gl.DeleteTexture(TEXTURES[i]) end
 	FreeScreenTextures()
-	live, pending, beams, falling, flashes, flying, arcs, sheaths, coils = {}, {}, {}, {}, {}, {}, {}, {}, {}
+	live, pending, beams, falling, flashes, flying, arcs, sheaths, coils, shells = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
 end
 
 return Explosions

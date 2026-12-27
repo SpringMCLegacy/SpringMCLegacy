@@ -269,6 +269,19 @@ for id, wd in pairs(WeaponDefs) do
   end
 end
 
+local shells = {}  -- weaponDefID -> look of an autocannon or artillery shell
+local gravity = {} -- weaponDefID -> how much faster that falls each frame
+for id, wd in pairs(WeaponDefs) do
+  local cp = wd.customParams or {}
+  local class = cp.weaponclass
+  shells[id] = lights.shells[wd.name] or lights.shells[wd.name:find("^lbx") and class or ""] -- (gauss flechettes are lbx_cluster too)
+    or (class == "autocannon" or class == "lbx") and lights.shells[(cp.cegflare or ""):lower()] or nil
+  if shells[id] then
+    local g = wd.myGravity or 0
+    gravity[id] = g > 0 and g or (Game.gravity or 0) / (Game.gameSpeed or 30) ^ 2
+  end
+end
+
 local function Flash(_, weaponID, x, y, z, ownerID, dx, dy, dz)
   local fx = flashes[weaponID]
   if not (GG.FXExplosions and fx) then return end
@@ -291,26 +304,36 @@ end
 
 -- Once per game frame, after everything has moved: collects the lights of what is in view.
 local lastFrame = -1
-local plasmaShots = {} -- proID -> where it was first seen {x, y, z}
+local firedAt = {} -- proID -> where it was first seen {x, y, z}
 function gadget:DrawGenesis()
   local frame = Spring.GetGameFrame()
   if frame == lastFrame or not GG.FXExplosions then return end
   lastFrame = frame
   local Row = GG.FXExplosions.LightRow
   local rows, low, salvo, beams = {}, {}, {}, {}
-  local plasma, shots = {}, {}
+  local plasma, rounds, seen = {}, {}, {}
   for _, proID in ipairs(Spring.GetVisibleProjectiles(-1, true, true, false) or {}) do
     local defID = Spring.GetProjectileDefID(proID)
-    local fx = defID and flying[defID]
+    local fx, shell = defID and flying[defID], defID and shells[defID]
     local x, y, z
-    if fx then x, y, z = Spring.GetProjectilePosition(proID) end
+    if fx or shell then x, y, z = Spring.GetProjectilePosition(proID) end
     if x then
       local vx, vy, vz = Spring.GetProjectileVelocity(proID)
-      if fx.kind ~= "beam" then
+      local way = 0 -- how far it has come
+      if not fx or fx.kind ~= "beam" then
         -- the engine draws a projectile on its way from its last place to this one, so start there
         x, y, z = x - vx, y - vy, z - vz
       end
-      if fx.kind == "beam" then
+      if shell or fx.plasma then
+        local p = firedAt[proID] or { x, y, z }
+        seen[proID] = p
+        way = math.sqrt((x - p[1]) ^ 2 + (y - p[2]) ^ 2 + (z - p[3]) ^ 2)
+      end
+      if shell then
+        rounds[#rounds + 1] = GG.FXExplosions.ShellRow(shell, x, y, z, vx, vy, vz, gravity[defID], way, (proID * 0.381) % 1)
+      end
+      if not fx then -- a shell that casts no light
+      elseif fx.kind == "beam" then
         -- the velocity of a beam reaches to its other end. One beam can be two projectiles for a
         -- moment, the last frame's and this one's: light it once
         local key = defID .. ":" .. math.floor(x / 12) .. ":" .. math.floor(y / 12) .. ":" .. math.floor(z / 12)
@@ -328,10 +351,7 @@ function gadget:DrawGenesis()
       else
         rows[#rows + 1] = Row(x, y, z, fx.r, fx.g, fx.b, fx.radius, 0, vx, vy, vz, true)
         if fx.plasma then
-          local p = plasmaShots[proID] or { x, y, z }
-          shots[proID] = p
           -- behind it no longer than the way it has come, so it doesn't stick out behind the gun
-          local way = math.sqrt((x - p[1]) ^ 2 + (y - p[2]) ^ 2 + (z - p[3]) ^ 2)
           plasma[#plasma + 1] = GG.FXExplosions.PlasmaRow(fx.plasma, x, y, z, vx, vy, vz, way + 10, (proID * 0.381) % 1)
         end
       end
@@ -345,8 +365,8 @@ function gadget:DrawGenesis()
     rows[#rows + 1] = Row(m[4] - m[7] * 0.3, m[5] - m[8] * 0.3, m[6] - m[9] * 0.3, fx.r * k, fx.g * k, fx.b * k, fx.radius, 0, m[7], m[8], m[9], true)
   end
   if GG.FXJets then GG.FXJets.CollectLights(rows, Row) end -- engines and jump jets
-  plasmaShots = shots
-  GG.FXExplosions.SetLights(rows, plasma)
+  firedAt = seen
+  GG.FXExplosions.SetLights(rows, plasma, rounds)
 end
 
 function gadget:Initialize()
