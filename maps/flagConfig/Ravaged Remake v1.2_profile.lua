@@ -14,7 +14,7 @@ local resources = {
 local temps = {
 	ambient = 8,
 	water = 2,
-	weather = { ash = 1, dust = 1, wind = 1 },
+	weather = { ash = 1, dust = 1, wind = 1, meteor = 1},
 }
 
 return resources, temps

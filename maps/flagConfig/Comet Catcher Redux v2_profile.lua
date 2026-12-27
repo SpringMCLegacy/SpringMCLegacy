@@ -29,7 +29,7 @@ local resources = {
 local temps = {
 	ambient = 0,
 	water = 0,
-	weather = { dust = 1, fog = 0.5 },
+	weather = { dust = 1, fog = 0.5, meteor = 3},
 	dustcolor = { 0.60, 0.53, 0.46 },
 	hovers = false,
 }
