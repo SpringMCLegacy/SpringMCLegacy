@@ -157,7 +157,7 @@ for unitName, ud in pairs(UnitDefs) do
 				--Spring.Echo("[WeaponDefs_post.lua]:" .. unitName .. " has a corpse (" .. ud.corpse .. ")")
 				local modelPath = ud.objectname:match("^(.*[/\\])") or ""
 				-- First level corpse
-				local corpseModelBase = modelPath .. "corpse/" .. unitName:sub(4,-1) .. "_x"
+				local corpseModelBase = modelPath .. "corpse/" .. unitName:gsub("^%w%w_", "") .. "_x" -- without the faction prefix, if it has one
 				local corpseModels = {
 					_x = corpseModelBase .. ".s3o",
 				}

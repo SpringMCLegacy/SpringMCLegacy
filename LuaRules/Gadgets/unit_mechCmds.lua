@@ -216,13 +216,13 @@ local CMD_DESCS_TO_ADD = {
 	runToggleCmdDesc,
 }
 
-local VPAD_CMD_DESCS_TO_ADD = {
-	moveCmdDesc, 
-	fightCmdDesc, guardCmdDesc, patrolCmdDesc,
-}
-
 local SUPPORT_CMD_DESCS_TO_ADD = {
 	moveCmdDesc,
+}
+
+local VPAD_CMD_DESCS_TO_ADD = {
+	moveCmdDesc, stopCmdDesc,
+	fightCmdDesc, guardCmdDesc, patrolCmdDesc,
 }
 
 local wantedCmdDescs = {}
@@ -248,11 +248,6 @@ local function AddMechMenu(unitID)
 	AddCmdDescs(unitID, CMD_DESCS_TO_ADD)
 end
 
-local function AddVpadCmds(unitID)
-	AddCmdDescs(unitID, VPAD_CMD_DESCS_TO_ADD)
-end
-GG.AddVpadCmds = AddVpadCmds
-
 local function AddSupportCmds(unitID, extras)
 	AddCmdDescs(unitID, SUPPORT_CMD_DESCS_TO_ADD)
 	if extras then
@@ -260,6 +255,11 @@ local function AddSupportCmds(unitID, extras)
 	end
 end
 GG.AddSupportCmds = AddSupportCmds
+
+local function AddVpadCmds(unitID)
+	AddCmdDescs(unitID, VPAD_CMD_DESCS_TO_ADD)
+end
+GG.AddVpadCmds = AddVpadCmds
 
 local lookup = {}
 

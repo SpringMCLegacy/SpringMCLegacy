@@ -495,6 +495,7 @@ void main(void)
 	// Also mix in buildprogress into health fraction:
 	#if ENABLE_OPTION_HEALTH_TEXTURING
 		float buildProgress = UNITUNIFORMS.userDefined[0].x;
+		if (buildProgress > 1.5) buildProgress -= 2.0; // rising buildings, see RISING_BUILDING
 		if (buildProgress > -0.5){
 			// healthFraction, cannot, in theory be more than buildProgress
 			aoterm_fogFactor_selfIllumMod_healthFraction.w = clamp(aoterm_fogFactor_selfIllumMod_healthFraction.w / max(0.00000001,buildProgress), 0.0, 1.0);
@@ -689,6 +690,13 @@ void main(void)
 	
 	worldVertexPos.w = UNITUNIFORMS.userDefined[3].x; // cloakTime
 	#elif (RENDERING_MODE == 2) //shadow pass
+
+		#ifdef RISING_BUILDING
+			// the shadow of a building going up is only as tall as what stands so far
+			if (UNITUNIFORMS.userDefined[0].x > 1.5) {
+				worldPos.y -= max(0.0, modelPos.y - (UNITUNIFORMS.userDefined[0].x - 2.0) * max(1.0, UNITUNIFORMS.userDefined[2].w));
+			}
+		#endif
 
 		vec4 lightVertexPos = shadowView * worldPos;
 		vec3 lightVertexNormal = normal;

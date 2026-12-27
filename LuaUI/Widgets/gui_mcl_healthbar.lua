@@ -74,6 +74,7 @@ local unitBars = {}
 
 local ICON_TYPE = {}
 local SHOW_ICON = {}
+local ICON_SCALE = {} -- [unitDefID] = size of the type icon, if not 1
 
 local spectatedTeam
 
@@ -83,7 +84,10 @@ for defID, defs in ipairs(UnitDefs) do
 	if defs.iconType ~= "default" and iconTypes[defs.iconType] then
 		ICON_TYPE[defID] = iconTypes[defs.iconType].bitmap
 	end
-	if (not defs.customParams.ignoreatbeacon) then
+	-- Militia buildings get theirs like outposts do; a Militia turret is two units, only the gun shows one
+	local cp = defs.customParams
+	if cp.baseclass == "building" or cp.mounted then ICON_SCALE[defID] = 0.66 end
+	if (not cp.ignoreatbeacon or cp.baseclass == "building" or cp.mounted) and not cp.foundation then
 		SHOW_ICON[defID] = true
 	end
 end
@@ -521,6 +525,7 @@ local function GenerateUnitGraphics(uid, udid, getAuras)
 	or ud.name:find("beacon") -- TODO: cache IDs rather than string comp!
 	or ud.name:find("dropzone")
 	or ud.name:find("crate")
+	or ud.customParams.foundation
 	or ud.customParams.invincible then
         return false
 	end
@@ -690,10 +695,11 @@ local function PushTypeIcon(uid, udid, radius, display)
 	if IsUnitSelected(uid) then
 		r, g, b = 1, 1, 1
 	end
+	local scale = ICON_SCALE[udid] or 1
 	-- old: TexRect(radius*-0.65 - 16h, -8h, radius*-0.65, 8h)
 	PushQuad(uid,
 		radius * -0.65, -radius, radius * -0.65, -radius,
-		-16, -8, 0, 8,
+		-16 * scale, -8 * scale, 0, 8 * scale,
 		r, g, b, 1, uv, 0, 0, 1, 0, 0, display and 1 or 0, 0)
 end
 

@@ -1,0 +1,40 @@
+// Dust round a Bot Buddy building while it goes up (LuaRules/Configs/bot_buddy.lua, dust)
+[botbuddy_build_dust]
+{
+	usedefaultexplosions=0;
+	[cloud]
+		{
+			class=CSimpleParticleSystem;
+			[properties]
+			{
+			sizeGrowth=0.30;
+			sizeMod=1.0;
+			pos=-6 r12, 1 r8, -6 r12;
+			gravity=0, 0.015, 0;
+
+			Texture=smoke;
+			airdrag=0.94;
+			colorMap=0.0 0.0 0.0 0.01	0.32 0.26 0.18 0.55	0.27 0.22 0.15 0.45	0 0 0 0.0;
+
+			particleLifeSpread=25;
+			particleSpeedSpread=0.4;
+			particleSizeSpread=5;
+
+			particleLife=55;
+			numParticles=2;
+			particleSpeed=0.5;
+			particleSize=11;
+
+			emitVector=0, 1, 0;
+			emitRot=20;
+			emitRotSpread=70;
+			directional=0;
+			alwaysVisible=0;
+
+			}
+		air=1;
+		water=0;
+		ground=1;
+		count=1;
+		}
+}

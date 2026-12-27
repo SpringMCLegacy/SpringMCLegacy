@@ -718,6 +718,48 @@ if unitDef.name == "brv" then
 	end
 end
 
+if unitDef.name == "excavator" then -- ai_botBuddy.lua calls these around a construction job
+	local turret, arm, shovel = piece("turret", "armr1", "shovel")
+	local ARM_SPEED, SHOVEL_SPEED = math.rad(28), math.rad(70)
+	local SIG_DIG = {}
+	
+	local function Dig(x, z)
+		Signal(SIG_DIG)
+		SetSignalMask(SIG_DIG)
+		while true do
+			local ux, _, uz = Spring.GetUnitPosition(unitID)
+			local heading = math.atan2(x - ux, z - uz) - GG.Vector.HeadingToRadians(Spring.GetUnitHeading(unitID))
+			-- reach down and scoop
+			Turn(turret, y_axis, heading + math.rad(math.random(-25, 25)), TURRET_SPEED)
+			WaitForTurn(turret, y_axis)
+			Turn(arm, x_axis, math.rad(16), ARM_SPEED)
+			Turn(shovel, x_axis, math.rad(20), SHOVEL_SPEED)
+			WaitForTurn(arm, x_axis)
+			Turn(shovel, x_axis, -math.rad(45), SHOVEL_SPEED)
+			WaitForTurn(shovel, x_axis)
+			-- lift, swing and tip it out
+			Turn(arm, x_axis, -math.rad(28), ARM_SPEED)
+			WaitForTurn(arm, x_axis)
+			Turn(turret, y_axis, heading + math.rad(math.random(-25, 25)), TURRET_SPEED)
+			WaitForTurn(turret, y_axis)
+			Turn(shovel, x_axis, math.rad(40), SHOVEL_SPEED * 1.5)
+			WaitForTurn(shovel, x_axis)
+			Sleep(400)
+		end
+	end
+	
+	function StartDig(x, z)
+		StartThread(Dig, x, z)
+	end
+	
+	function StopDig()
+		Signal(SIG_DIG)
+		Turn(turret, y_axis, 0, TURRET_SPEED)
+		Turn(arm, x_axis, 0, ARM_SPEED)
+		Turn(shovel, x_axis, 0, SHOVEL_SPEED)
+	end
+end
+
 function script.Create()
 	if wakepoint then
 		local fxStages = { {1, "hovercraft", EMPTY}, }

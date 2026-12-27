@@ -447,7 +447,7 @@ return {
 				id = GetCmdID('PERK_VPAD_3'),
 				action = 'perkvpaddirector',
 				name = GG.Pad("Militia", "Director"),
-				tooltip = 'Allows issuing orders to the vehicle pad in order to direct the militia. Also increases chance of heavier units & VTOLs.',
+				tooltip = 'Allows issuing orders to the vehicle pad in order to direct the militia: Move or Guard to gather, Fight or Patrol to attack, Stop to let it decide again. Also increases chance of heavier units & VTOLs.',
 				texture = 'bitmaps/ui/upgrade.png',	
 			},
 			valid = function (unitDefID) return (not GG.hoverMap) and UnitDefs[unitDefID].name:find("vehiclepad") end,

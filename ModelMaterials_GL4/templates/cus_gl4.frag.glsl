@@ -767,6 +767,13 @@ vec3 NormalBlendUnpackedRNM(vec3 n1, vec3 n2) {
 void main(void){
 	#line 30540
 
+	#ifdef RISING_BUILDING
+		// Bot Buddy construction: the building appears from the ground up. For these the construction
+		// progress arrives as 2 + progress, so the team coloured nanoframe effect below stays off.
+		// This shader is only used for baseclass "building", so nobody else pays for the discard.
+		if (shadowVertexPos.w > 1.5 && pieceVertexPosOrig.w > shadowVertexPos.w - 2.0) discard;
+	#endif
+
 	vec2 myUV = uvCoords.xy;
 	float unitID = floor(uvCoords.z + 0.5); // Because it sometimes interpolated to a bit below integer value
 
@@ -1149,7 +1156,7 @@ void main(void){
 		// Under Construction effect
 		// We really need to know the full height of the model here :/
 		float buildProgress = shadowVertexPos.w;
-		if (buildProgress > -0.5){
+		if (buildProgress > -0.5 && buildProgress < 1.5){
 			// myPerlin contains 4 channels of noise with decreasing frequency from r to a
 			myPerlin= myPerlin;
 			

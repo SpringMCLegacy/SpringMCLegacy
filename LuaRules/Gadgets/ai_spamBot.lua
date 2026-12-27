@@ -31,7 +31,6 @@ local DROPZONE_IDS = GG.DROPZONE_IDS
 
 local AI_OUTPOST_OPTIONS = {
 	"OUTPOST_C3ARRAY",
-	"OUTPOST_VEHICLEPAD",
 	"OUTPOST_GARRISON",
 	"OUTPOST_UPLINK",
 	"OUTPOST_AIRCON",
@@ -43,6 +42,9 @@ local AI_OUTPOST_OPTIONS = {
 	"OUTPOST_LAUNCHER",
 	"OUTPOST_TURRETCONTROL",
 }
+if UnitDefNames["outpost_vehiclepad"] then -- only in a game without Militia
+	table.insert(AI_OUTPOST_OPTIONS, "OUTPOST_VEHICLEPAD")
+end
 
 local AI_OUTPOST_DEFS = {}
 for i, name in pairs(AI_OUTPOST_OPTIONS) do
@@ -73,7 +75,7 @@ local orderSizes = {}
 
 local flagSpots = {} --VFS.Include("maps/flagConfig/" .. Game.mapName .. "_profile.lua")
 
-local teamOutpostCounts = {} -- teamOutpostCounts[teamID] = {c3_id = 1, vpad_id = 1} etc
+local teamOutpostCounts = {} -- teamOutpostCounts[teamID] = {c3_id = 1, uplink_id = 1} etc
 local teamOutpostIDs = {} -- teamOutpostIDs[teamID] = {unitDefID1 = {unit1 = true, ...}, ...}
 
 local teamDropshipOutposts = {} -- teamDropshipOutposts[teamID] = 1
@@ -2816,10 +2818,10 @@ TAC.OUTPOST_ROLES = { -- weight = function(f, info) for frontness f and beacon i
 	OUTPOST_GARRISON      = function(f, info) return 2.0 * f * f * (info.threatened and 2 or 1) end,
 	OUTPOST_TURRETCONTROL = function(f, info) return 1.6 * f * f * (info.threatened and 1.5 or 1) end,
 	OUTPOST_MECHBAY       = function(f, info) return 1.5 * TAC.Bell(f, 0.6, 0.4) * (info.typeCounts.OUTPOST_MECHBAY == 0 and 2 or 1) end,
-	OUTPOST_VEHICLEPAD    = function(f, info) return 1.0 * TAC.Bell(f, 0.65, 0.35) end,
 	OUTPOST_SENSOR        = function(f, info) return 1.0 * TAC.Bell(f, 0.7, 0.3) * (info.dEnemy <= TAC.SENSOR_USEFUL and 1 or 0.2) end,
 	OUTPOST_EWAR          = function(f, info) return 0.9 * TAC.Bell(f, 0.7, 0.3) * (info.dEnemy <= TAC.SENSOR_USEFUL and 1 or 0.2) end,
 	OUTPOST_ARTILLERY     = function(f, info) return info.dEnemyBeacon <= TAC.ARTY_REACH and 1.2 * TAC.Bell(f, 0.6, 0.35) or 0 end,
+	OUTPOST_VEHICLEPAD    = function(f, info) return 1.0 * TAC.Bell(f, 0.65, 0.35) end,
 	OUTPOST_AIRCON        = function(f, info) return 1.3 * (1 - f) ^ 2 end,
 	OUTPOST_UPLINK        = function(f, info) return 1.3 * (1 - f) ^ 2 end,
 	OUTPOST_LAUNCHER      = function(f, info) return info.dEnemyBeacon <= TAC.LAUNCHER_REACH and 1.0 * (1 - f) ^ 2 or 0 end,
@@ -3495,7 +3497,7 @@ local function UnitIdleCheck(unitID, unitDefID, teamID)
 	if cp.baseclass == "mech" and LanceUnitIdle(unitID) and not teamMechsNeedingBays[unitID] then
 		return -- the lance layer will give it new orders on its next tick
 	end
-	if cp.baseclass == "mech" then -- vehicles handled by unit_vehiclePad as they are always 'automated'
+	if cp.baseclass == "mech" then -- vehicles belong to the Bot Buddy, see ai_botBuddy.lua
 		local mechbayID = next(teamOutpostIDs[teamID]["OUTPOST_MECHBAY"])--teamMechbayIDs[teamID]) 
 		if mechbayID and not Spring.GetUnitIsDead(mechbayID) and teamMechsNeedingBays[unitID] then -- in need of repair, go to a mechbay first
 			Spring.GiveOrderToUnit(unitID, CMD.LOAD_ONTO, {mechbayID}, {"alt"})

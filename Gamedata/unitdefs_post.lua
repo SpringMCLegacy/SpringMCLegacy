@@ -177,41 +177,40 @@ local spawnTable = {
 	},
 }
 					
--- DROPZONES, spawn pads & aero control
+-- DROPZONES, Bot Buddy factories & aero control
 local DROPZONE_UDS = {} --DZ_IDS = {shortSideName = unitDef}
 local DROPZONE_BUILDOPTIONS = {} -- D_B = {shortSideName = {unitname1, ...}}
 
-local VPAD_UD
-local VPAD_SPAWNOPTIONS = {} -- V_S = {shortSideName = {unitname1, ...}}
-local VPAD_HOUSE_REMOVE = {} -- V_R = {shortSideName = {oldUnitName = newUnitName}}
+local BUDDY_FACTORY_UD
+local GROUND_VEHICLES = {} -- V_S = {shortSideName = {unitname1, ...}}
+local GROUND_HOUSE_REMOVE = {} -- V_R = {shortSideName = {oldUnitName = newUnitName}}
 
-local HPAD_UD
-local HPAD_SPAWNOPTIONS = {} -- H_S = {shortSideName = {unitname1, ...}}
-local HPAD_HOUSE_REMOVE = {} -- H_R = {shortSideName = {oldUnitName = newUnitName}}
+local ALLTERRAIN_VEHICLES = {} -- H_S = {shortSideName = {unitname1, ...}}
+local ALLTERRAIN_HOUSE_REMOVE = {} -- H_R = {shortSideName = {oldUnitName = newUnitName}}
 
 local AEROCON_UD
 local AEROCON_BUILDOPTIONS = {}
 
 for i, sideName in pairs(Sides) do
 	DROPZONE_BUILDOPTIONS[sideName] = {}
-	VPAD_HOUSE_REMOVE[sideName] = {}
-	HPAD_HOUSE_REMOVE[sideName] = {}
+	GROUND_HOUSE_REMOVE[sideName] = {}
+	ALLTERRAIN_HOUSE_REMOVE[sideName] = {}
 
-	table.copy(spawnTable, VPAD_HOUSE_REMOVE[sideName])
-	table.copy(spawnTable, HPAD_HOUSE_REMOVE[sideName])
-	VPAD_SPAWNOPTIONS[sideName] = {
-		{}, -- light & medium lvl 1
-		{}, -- heavy outpost lvl 2
-		{}, -- assault outpost lvl 3
+	table.copy(spawnTable, GROUND_HOUSE_REMOVE[sideName])
+	table.copy(spawnTable, ALLTERRAIN_HOUSE_REMOVE[sideName])
+	GROUND_VEHICLES[sideName] = {
+		{}, -- light & medium factory level 1
+		{}, -- heavy factory level 2
+		{}, -- assault factory level 3
 	}
-	HPAD_SPAWNOPTIONS[sideName] = {
-		{}, -- light hover lvl 1
-		{}, -- medium hover lvl 2
-		{}, -- vtols lvl 3
+	ALLTERRAIN_VEHICLES[sideName] = {
+		{}, -- light hover factory level 1
+		{}, -- medium hover factory level 2
+		{}, -- vtols factory level 3
 	}
 	for i = 1, 3 do 
-		table.copy(spawnTable, VPAD_SPAWNOPTIONS[sideName][i])
-		table.copy(spawnTable, HPAD_SPAWNOPTIONS[sideName][i])
+		table.copy(spawnTable, GROUND_VEHICLES[sideName][i])
+		table.copy(spawnTable, ALLTERRAIN_VEHICLES[sideName][i])
 	end
 end
 
@@ -517,16 +516,16 @@ for name, ud in pairs(UnitDefs) do
 				local class = (ud.transportcapacity and "apc") or (cp.artillery and "arty") or (vtol and "vtol") or "regular"
 				if cp.replaces then
 					if hover or vtol then
-						HPAD_HOUSE_REMOVE[side][class][cp.weightclass][cp.replaces] = true
+						ALLTERRAIN_HOUSE_REMOVE[side][class][cp.weightclass][cp.replaces] = true
 					else
-						VPAD_HOUSE_REMOVE[side][class][cp.weightclass][cp.replaces] = true
+						GROUND_HOUSE_REMOVE[side][class][cp.weightclass][cp.replaces] = true
 					end
 				end
 				for i = startTier, 3 do
 					if hover or vtol then
-						table.insert(HPAD_SPAWNOPTIONS[side][i][class][cp.weightclass], name)
+						table.insert(ALLTERRAIN_VEHICLES[side][i][class][cp.weightclass], name)
 					else
-						table.insert(VPAD_SPAWNOPTIONS[side][i][class][cp.weightclass], name)
+						table.insert(GROUND_VEHICLES[side][i][class][cp.weightclass], name)
 					end
 				end
 				ud.maxdamage = ud.maxdamage * 0.5
@@ -551,6 +550,8 @@ for name, ud in pairs(UnitDefs) do
 	
 	if name:find("dropzone") then
 		DROPZONE_UDS[side] = ud
+	elseif name == "botbuddy_factory" then
+		BUDDY_FACTORY_UD = ud
 	end
 		
 	if name == "beacon" or cp.baseclass == "outpost" or cp.dropship then 
@@ -564,10 +565,6 @@ for name, ud in pairs(UnitDefs) do
 		elseif cp.dropship or name:find("dropzone") then
 			ud.canselfdestruct = false
 			ud.levelground = false
-		elseif name:find("vehiclepad") then
-			VPAD_UD = ud
-		elseif name:find("hoverpad") then
-			HPAD_UD = ud
 		end
 		ud.canattack = ud.canattack or ud.weapons or false
 		ud.canmove = ud.canmove or false
@@ -618,6 +615,32 @@ if VALID_SIDES["mc"] then
 	end
 end
 
+-- Bot Buddy's turrets are the standard deployable turrets (not the heavy ones, not TAG) without their
+-- drop base: the same weapons and stats, with a model that sits on units/buildings/BotBuddy_Turret.lua.
+-- customparams.mounted makes Turret.lua skip the drop from orbit.
+local mountedTurrets = {}
+for name, ud in pairs(UnitDefs) do
+	local cp = ud.customparams
+	if cp and cp.baseclass == "turret" and tonumber(cp.slotcost) == 1 and name ~= "turret_tag" then
+		mountedTurrets[name] = ud
+	end
+end
+for name, source in pairs(mountedTurrets) do
+	local ud = {}
+	table.copy(source, ud)
+	ud.unitname = "botbuddy_" .. name
+	ud.name = "Militia Turret"
+	ud.icontype = "building_turret"
+	ud.objectname = "BotBuddy/Turret/BotBuddy_" .. name:gsub("^t", "T") .. ".s3o"
+	ud.buildpic = source.buildpic or (name .. ".png")
+	ud.footprintx, ud.footprintz = 2, 2
+	ud.collisionvolumescales = "16 14 18"
+	ud.collisionvolumeoffsets = "0 0 0"
+	ud.cantbetransported = true
+	ud.customparams.mounted = true
+	UnitDefs["botbuddy_" .. name] = ud
+end
+
 local function sorter(a, b)
 	local tonnageA = tonumber(UnitDefs[a].customparams.tonnage)
 	local tonnageB = tonumber(UnitDefs[b].customparams.tonnage)
@@ -634,26 +657,26 @@ for side, dropZoneOptions in pairs(DROPZONE_BUILDOPTIONS) do
 end
 
 -- remove replaced versions in all tiers
--- VPAD_HOUSE_REMOVE[side][cp.weightclass][cp.replaces] = true
--- VPAD_HOUSE_REMOVE sideName = {light = {unitName = true, unitName2 = true , ... }, medium = {...}, ...}
+-- GROUND_HOUSE_REMOVE[side][cp.weightclass][cp.replaces] = true
+-- GROUND_HOUSE_REMOVE sideName = {light = {unitName = true, unitName2 = true , ... }, medium = {...}, ...}
 
-for side, sideTable in pairs(VPAD_HOUSE_REMOVE) do
+for side, sideTable in pairs(GROUND_HOUSE_REMOVE) do
 	for tier = 1, 3 do
 		for class, weightTable in pairs(sideTable) do
 			for weightClass, weightTable in pairs(weightTable) do
 				for removed in pairs(weightTable) do
-					table.removeElement(VPAD_SPAWNOPTIONS[side][tier][class][weightClass], removed)
+					table.removeElement(GROUND_VEHICLES[side][tier][class][weightClass], removed)
 				end			
 			end
 		end
 	end
 end
-for side, sideTable in pairs(HPAD_HOUSE_REMOVE) do
+for side, sideTable in pairs(ALLTERRAIN_HOUSE_REMOVE) do
 	for tier = 1, 3 do
 		for class, weightTable in pairs(sideTable) do
 			for weightClass, weightTable in pairs(weightTable) do
 				for removed in pairs(weightTable) do
-					table.removeElement(HPAD_SPAWNOPTIONS[side][tier][class][weightClass], removed)
+					table.removeElement(ALLTERRAIN_VEHICLES[side][tier][class][weightClass], removed)
 				end			
 			end
 		end
@@ -664,11 +687,9 @@ table.sort(TCONTROL_BUILDOPTIONS)
 TCONTROL_UD["buildoptions"] = TCONTROL_BUILDOPTIONS
 table.sort(AEROCON_BUILDOPTIONS)
 AEROCON_UD["buildoptions"] = AEROCON_BUILDOPTIONS
-VPAD_UD.customparams.hpadspawn = HPAD_SPAWNOPTIONS
-VPAD_UD.customparams.vpadspawn = VPAD_SPAWNOPTIONS
---HPAD_UD.customparams.spawn = HPAD_SPAWNOPTIONS
---table.echo(VPAD_UD.customparams.spawn)
---table.echo(HPAD_UD.customparams.spawn)
+-- what the Bot Buddy's factories can build at each level, see LuaRules/Gadgets/ai_botBuddy.lua
+BUDDY_FACTORY_UD.customparams.groundvehicles = GROUND_VEHICLES
+BUDDY_FACTORY_UD.customparams.allterrainvehicles = ALLTERRAIN_VEHICLES
 
 -- Mechs with a hand-made wreck model fall into that wreck's pose when they die and leave that model
 -- (scripts/Anims/MechWreckPose.lua, Gamedata/wreckposes.lua): customparams.wreckpose names their entry.

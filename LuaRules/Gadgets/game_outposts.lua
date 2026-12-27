@@ -118,8 +118,12 @@ function gadget:GamePreload()
 	end
 	-- sort the defs for a static order
 	--table.sort(outpostDefsSorteds, AlphaNameSort)
-	for position, name in ipairs(menuOrder) do
-		outpostDefsSorteds[position] = UnitDefNames[name].id
+	local position = 0
+	for _, name in ipairs(menuOrder) do
+		if UnitDefNames[name] then -- there is no Vehicle Pad in a game with Militia
+			position = position + 1
+			outpostDefsSorteds[position] = UnitDefNames[name].id
+		end
 	end
 end
 

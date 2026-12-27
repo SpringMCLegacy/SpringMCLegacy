@@ -292,6 +292,31 @@ local cusUnitIDtoDrawFlag = {} -- {unitID = drawFlag,...}, these remain positive
 
 -- For managing under construction units:
 local buildProgresses = {} -- keys unitID, value buildprogress, updated each frame for units being built
+
+-- Bot Buddy buildings are not engine nanoframes: ai_botBuddy.lua sets the rules param "bb_build" (0 to 1)
+-- and the shader hides everything above that share of the height. The uniform is 2 + progress for these.
+local risingBuildings = {} -- keys unitID, value the share that is showing, runs smoothly after bb_build
+local RISE_SPEED = 0.004 -- smallest step per frame
+local riseUniform = {0}
+
+local function GetBuildUniform(unitID, build)
+	if risingBuildings[unitID] then return 2 + risingBuildings[unitID] end
+	return build and build < 1 and build or -1
+end
+
+local function UpdateRisingBuildings()
+	for unitID, shown in pairs(risingBuildings) do
+		local goal = Spring.ValidUnitID(unitID) and Spring.GetUnitRulesParam(unitID, "bb_build")
+		if goal and (goal < 1 or shown < 1) then
+			risingBuildings[unitID] = math.min(goal, shown + math.max(RISE_SPEED, (goal - shown) * 0.1))
+			riseUniform[1] = 2 + risingBuildings[unitID]
+		else -- done, or it was never under construction
+			risingBuildings[unitID] = nil
+			riseUniform[1] = -1
+		end
+		if Spring.ValidUnitID(unitID) then gl.SetUnitBufferUniforms(unitID, riseUniform, 0) end
+	end
+end
 local uniformCache = {}
 local spGetUnitHealth = Spring.GetUnitHealth
 -- local processedUnits = {}
@@ -377,6 +402,7 @@ end
 
 local featuresDefsWithAlpha = {}
 local unitDefsUseSkinning = {}
+local unitDefsRising = {} -- baseclass "building": can appear from the ground up while a Bot Buddy builds them
 
 local function GetShader(drawPass, objectDefID)
 	if objectDefID == nil then
@@ -385,6 +411,8 @@ local function GetShader(drawPass, objectDefID)
 	if objectDefID >= 0 then
 		if unitDefsUseSkinning[objectDefID] then 
 			return shaders[drawPass]['unitskinning']
+		elseif unitDefsRising[objectDefID] then
+			return shaders[drawPass]['unitrising']
 		else
 			return shaders[drawPass]['unit']
 		end
@@ -405,6 +433,8 @@ local function GetShaderName(drawPass, objectDefID)
 	if objectDefID >= 0 then
 		if unitDefsUseSkinning[objectDefID] then 
 			return 'unitskinning'
+		elseif unitDefsRising[objectDefID] then
+			return 'unitrising'
 		else
 			return 'unit'
 		end
@@ -474,6 +504,7 @@ end
 local defaultMaterialTemplate
 local unitsNormalMapTemplate
 local unitsSkinningTemplate -- This is reserved for units with skinning animations
+local unitsRisingTemplate -- Bot Buddy buildings
 local featuresNormalMapTemplate
 local treesNormalMapTemplate
 
@@ -564,6 +595,34 @@ local function initMaterials()
 			"#define ENABLE_OPTION_TREADS 1",
 			"#define ENABLE_OPTION_HEALTH_DISPLACE 1",
 			"#define USESKINNING",
+			itsXmas and "#define XMAS 1" or "#define XMAS 0",
+		},
+	})
+
+	unitsRisingTemplate = appendShaderDefinitionsToTemplate(defaultMaterialTemplate, {
+		shaderDefinitions = {
+			"#define ENABLE_OPTION_HEALTH_TEXTURING 1",
+			"#define ENABLE_OPTION_TREADS 1",
+			"#define ENABLE_OPTION_HEALTH_DISPLACE 1",
+			"#define RISING_BUILDING",
+			itsXmas and "#define XMAS 1" or "#define XMAS 0",
+		},
+		deferredDefinitions = {
+			"#define ENABLE_OPTION_HEALTH_TEXTURING 1",
+			"#define ENABLE_OPTION_TREADS 1",
+			"#define ENABLE_OPTION_HEALTH_DISPLACE 1",
+			"#define RISING_BUILDING",
+			itsXmas and "#define XMAS 1" or "#define XMAS 0",
+		},
+		shadowDefinitions = {
+			"#define RISING_BUILDING",
+			itsXmas and "#define XMAS 1" or "",
+		},
+		reflectionDefinitions = {
+			"#define ENABLE_OPTION_HEALTH_TEXTURING 1",
+			"#define ENABLE_OPTION_TREADS 1",
+			"#define ENABLE_OPTION_HEALTH_DISPLACE 1",
+			"#define RISING_BUILDING",
 			itsXmas and "#define XMAS 1" or "#define XMAS 0",
 		},
 	})
@@ -869,6 +928,21 @@ local function UnitUsesTexmod(unitID, unitDefID)
 	return not texmodConfig.UnitDefExplicitlyDisabled(UnitDefs[unitDefID])
 end
 
+-- faction of a team as it is used in the texture names ("FS"), nil if it has none
+local GetTeamFactionFolder
+
+-- vehicles belong to the Militia: always in their nation's paint, whatever the player picked for the Mechs.
+-- The players' own support vehicles are left as they are
+local function GetUnitTexmod(unitID, unitDefID, GetTeamTexmod)
+	local teamID = Spring.GetUnitTeam(unitID)
+	local cp = UnitDefs[unitDefID].customParams
+	if teamID and (cp.baseclass == "vehicle" or cp.baseclass == "vtol") and not cp.support then
+		local faction = GetTeamFactionFolder(teamID)
+		if faction then return faction end
+	end
+	return GetTeamTexmod(teamID)
+end
+
 local function GetTeamTexmod(teamID)
 	if teamID == nil then
 		return texmodConfig.DEFAULT_TEXMOD
@@ -897,7 +971,7 @@ local function GetTexmodFactionFolder(texmod)
 	return nil
 end
 
-local function GetTeamFactionFolder(teamID)
+function GetTeamFactionFolder(teamID)
 	local side, sideEntry = texmodConfig.GetEffectiveTeamSide(teamID, texmodState.sideData)
 	local _, factionKey = texmodConfig.GetTexmodEntry(side, texmodState.texmodData, sideEntry)
 	if factionKey then
@@ -948,6 +1022,11 @@ local function BuildTexmodTexturePath(unitDef, texmod, teamID)
 	-- metadata. Team side is used only when the scheme has no configured faction.
 	local schemePath = "unittextures/texmods/" .. faction .. "/" .. stem .. "_" .. texmod .. ".dds"
 	local factionPath = "unittextures/texmods/" .. faction .. "/" .. stem .. "_" .. faction .. ".dds"
+	-- some older vehicles (Schrek) come with one texture for every faction next to the native one
+	local base, nativeFaction = stem:match("^(.+)_(%u%u)$")
+	if base and texmodState.texmodData[nativeFaction] then
+		factionPath = "unittextures/" .. base .. "_" .. faction .. ".dds"
+	end
 	return schemePath, factionPath
 end
 
@@ -1008,7 +1087,7 @@ local function GetUnitTexmodTextureKey(unitID, unitDefID)
 		return defaultKey
 	end
 
-	local texmod = GetTeamTexmod(Spring.GetUnitTeam(unitID))
+	local texmod = GetUnitTexmod(unitID, unitDefID, GetTeamTexmod)
 	if texmod == texmodConfig.DEFAULT_TEXMOD then
 		return defaultKey
 	end
@@ -1215,6 +1294,8 @@ local function initBinsAndTextures()
 			if unitDef.customParams and unitDef.customParams.useskinning then 
 				unitDefsUseSkinning[unitDefID] = true
 				objectDefToUniformBin[unitDefID]  = 'defaultunit' -- This will temporarily disable raptor shader
+			elseif unitDef.customParams and (unitDef.customParams.baseclass == "building" or unitDef.customParams.mounted) then
+				unitDefsRising[unitDefID] = true
 			end
 			
 			local texKeyFast = GenFastTextureKey(unitDefID, unitDef, normalTex, textureTable)
@@ -1485,7 +1566,11 @@ local function AddObject(objectID, drawFlag, reason)
 		cusUnitIDtoDrawFlag[objectID] = drawFlag
 		local health, maxHealth, paralyzeDamage, capture, build = spGetUnitHealth(objectID)
 		if health then 
-			uniformCache[1] = ((build < 1) and build) or -1
+			if unitDefsRising[objectDefID] and not risingBuildings[objectID] then
+				local progress = Spring.GetUnitRulesParam(objectID, "bb_build")
+				if progress and progress < 1 then risingBuildings[objectID] = progress end
+			end
+			uniformCache[1] = GetBuildUniform(objectID, build)
 			gl.SetUnitBufferUniforms(objectID, uniformCache, 0) -- buildprogress (0.x)
 			if build < 1 then buildProgresses[objectID] = build end
 			
@@ -1745,7 +1830,7 @@ end
 
 local shaderactivations = 0
 
-local shaderOrder = {'tree','feature','unit','unitskinning'} -- this forces ordering, no real reason to do so, just for testing
+local shaderOrder = {'tree','feature','unit','unitskinning','unitrising'} -- this forces ordering, no real reason to do so, just for testing
 
 local drawpassstats = {} -- a table of drawpass number and the actual number of units and batches performed by that pass
 for drawpass, _ in pairs(overrideDrawFlagsCombined) do drawpassstats[drawpass] = {shaders = 0, batches = 0, units = 0} end
@@ -1846,6 +1931,7 @@ local function RecompileShaders(recompilation)
 	-- shaders[0]['unit_deferred'] = LuaShaderObject
 	compileMaterialShader(unitsNormalMapTemplate, "unit", recompilation)
 	compileMaterialShader(unitsSkinningTemplate, "unitskinning", recompilation)
+	compileMaterialShader(unitsRisingTemplate, "unitrising", recompilation)
 	compileMaterialShader(featuresNormalMapTemplate, "feature", recompilation)
 	compileMaterialShader(treesNormalMapTemplate, "tree",recompilation)
 end
@@ -1930,6 +2016,7 @@ function gadget:GameFrame(n)
 		initiated = false
 		ReloadCUSGL4(nil,nil,nil, Spring.GetMyPlayerID())
 	end
+	UpdateRisingBuildings()
 	for unitID, buildProgress in pairs(buildProgresses) do 
 		local health, maxHealth, paralyzeDamage, capture, build = spGetUnitHealth(unitID)
 		if health and build ~= buildProgress then  
@@ -2253,7 +2340,7 @@ function gadget:RenderUnitDestroyed(unitID, unitDefID)
 end
 
 function gadget:UnitFinished(unitID)
-	gl.SetUnitBufferUniforms(unitID, {-1}, 0) -- set build progress to built
+	gl.SetUnitBufferUniforms(unitID, {GetBuildUniform(unitID)}, 0) -- set build progress to built
 	buildProgresses[unitID] = nil
 	UpdateUnit(unitID,Spring.GetUnitDrawFlag(unitID))
 end
@@ -2268,6 +2355,7 @@ function gadget:UnitCreated(unitID, unitDefID)
 	end
 	uniformCache[1] = unitDefModelMaxY[unitDefID]
 	gl.SetUnitBufferUniforms(unitID, uniformCache, 11) -- set unit height
+	if unitDefsRising[unitDefID] then risingBuildings[unitID] = 0 end -- the next frame knows if it is really going up
 	uniformCache[1] = 0 
 	gl.SetUnitBufferUniforms(unitID, uniformCache, 12) -- clear cloak effect
 	gl.SetUnitBufferUniforms(unitID, uniformCache, 6) -- clear selectedness effect

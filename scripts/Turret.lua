@@ -229,7 +229,16 @@ function fx()
 	end
 end
 
+-- ai_botBuddy.lua calls this once the turret under a mounted gun is finished
+local armed = false
+function Arm()
+	if armed then return end
+	armed = true
+	RealBoy()
+end
+
 function script.Create()
+	if unitDef.customParams.mounted then return end -- part of a Bot Buddy turret: no drop, waits for Arm()
 	if unitDef.name == "hturret_cc" then
 		GG.EnableAmmo(unitID, true, "lrm", "thunder")
 	elseif unitDef.name == "hturret_arrow" then
@@ -564,6 +573,8 @@ function script.Killed(recentDamage, maxHealth)
 	--	Explode(base, math.bit_or({SFX.FALL, SFX.SMOKE, SFX.FIRE, SFX.EXPLODE_ON_HIT, SFX.BITMAP1}))
 	--	return 3
 	--end
-	GG.PlaySoundForTeam(Spring.GetUnitTeam(unitID), "bb_turret_destroyed", 1)
+	if not unitDef.customParams.mounted then -- the player's own turrets only
+		GG.PlaySoundForTeam(Spring.GetUnitTeam(unitID), "bb_turret_destroyed", 1)
+	end
 	return 1
 end

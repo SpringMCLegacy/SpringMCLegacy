@@ -50,7 +50,7 @@ function Crashed()
 	Explode(rwing, SFX.FIRE + SFX.FALL)
 	Explode(body, SFX.SHATTER)
 	-- delay next dropship by extra 60 seconds
-	GG.LCLeft(beaconID, callerID, teamID, true)
+	if GG.LCLeft then GG.LCLeft(beaconID, callerID, teamID, true) end
 	Spring.DestroyUnit(unitID, true, false)
 end
 
@@ -114,7 +114,7 @@ function TakeOff()
 		PlaySound("dropship_burn")
 	end)
 	-- We're out of the atmosphere, bye bye!
-	GG.LCLeft(beaconID, callerID, teamID) -- let the world know
+	if GG.LCLeft then GG.LCLeft(beaconID, callerID, teamID) end -- let the world know
 	Spring.DestroyUnit(unitID, false, true)
 end
 

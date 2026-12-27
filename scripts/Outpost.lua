@@ -65,7 +65,7 @@ end
 
 function Unpack(ry)
 	if unitDef.isFactory then
-		-- AirCon and Vehiclepad are actual structure with yardmap as it needs factory buildoptions / commands
+		-- AirCon is an actual structure with yardmap as it needs factory buildoptions / commands
 		-- Engine forces it to grid on unload, so turn model instead
 		Turn(base, y_axis, (ry and ry - math.pi/2) or 0)
 	end
