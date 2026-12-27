@@ -23,6 +23,7 @@
 --   burst       a ball of plasma that comes apart, with a ring blasted out across the line of fire and
 --               rings (how many) more round it: radius, life, width of a ring's core, brightness
 --   shockwave   ripples the view: its speed
+--   sight       true: only shown where the player has sight (left out: explosions show everywhere)
 --   pops        smaller blasts that follow: name, count, delay {from, to}, spread, rise
 --------------------------------------------------------------------------------
 
@@ -125,6 +126,12 @@ fxs.ppc_heavy.arcs = { count = 6, length = 22, width = 0.35, life = 12, brightne
 fxs.ppc_light.bolt = { width = 0.7, stray = 13, strikes = 11, light = 0.30, lightRadius = 90 }
 fxs.ppc.bolt       = { width = 1.0, stray = 17, strikes = 14, light = 0.38, lightRadius = 120 }
 fxs.ppc_heavy.bolt = { width = 1.3, stray = 21, strikes = 17, light = 0.46, lightRadius = 150 }
+
+-- the torches of a Mech Bay at work, one every 4 frames for each (scripts/Anims/Outposts/Outpost_MechBay.lua)
+fxs.weld = {
+	radius = 0, life = 1, color = { 0.55, 0.78, 1.0 }, light = 0.75, lightRadius = 48, lightLife = 6, glow = 5.5,
+	sparks = 7, sparkSpeed = 1.15, sparkColor = { 1.0, 0.86, 0.62 }, sheet = "air", groundReach = 0, sight = true,
+}
 
 -- a bolt from the clouds in a lightning storm (weather_seed.lua)
 fxs.skylightning = Beam(0.55, 0.68, 1.0, 40, 0)

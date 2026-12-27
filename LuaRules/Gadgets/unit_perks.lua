@@ -301,6 +301,12 @@ local function CloneMechApps(oldID, oldUnitDefID, newID, newUnitDefID)
 end
 GG.CloneMechApps = CloneMechApps
 
+-- the arms of the Mech Bay set to work (scripts/Anims/Outposts/Outpost_MechBay.lua)
+local function ShowModWork(mechBayID)
+	local env = Spring.UnitScript.GetScriptEnv(mechBayID)
+	if env and env.MechBayFitModule then Spring.UnitScript.CallAsUnit(mechBayID, env.MechBayFitModule) end
+end
+
 function gadget:AllowCommand(unitID, unitDefID, teamID, cmdID, cmdParams, cmdOptions)
 	local appType = appDefTypes[cmdID]
 	local rightClick = cmdOptions.right
@@ -317,12 +323,15 @@ function gadget:AllowCommand(unitID, unitDefID, teamID, cmdID, cmdParams, cmdOpt
 			unitID = (Spring.GetUnitIsTransporting(unitID) or EMPTY_TABLE)[1]
 			if not unitID then return false end
 			if rightClick then -- removing mod
-				return RemoveMod(unitID, unitDefID, appDef, applierID)
+				local removed = RemoveMod(unitID, unitDefID, appDef, applierID)
+				if removed then ShowModWork(applierID) end
+				return removed
 			end
 		end
 		-- the menu disables perks a pilot has no point for, but orders from LuaUI (Unit Card perk window) skip that check
 		if appType == "perks" and not Spring.IsNoCostEnabled() and GetUnitExperience(unitID) < appDef.price then return false end
 		local success = ApplyAppToUnit(unitID, unitDefID, appType, appDef, cmdID, applierID)
+		if success and appType == "mods" then ShowModWork(applierID) end
 		-- return false for mechs (so command queue is not changed), true otherwise (to clear stack for dropzone?)
 		return success and appType ~= "perks"
 	end

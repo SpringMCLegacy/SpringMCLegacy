@@ -101,9 +101,16 @@ else
   end
 
   local fxConfigs = include("LuaRules/Configs/fx_explosion_fxs.lua")
+  local function Seen(x, y, z)
+    local _, fullView = Spring.GetSpectatingState()
+    local allyTeam = Spring.GetLocalAllyTeamID()
+    return fullView or Spring.IsPosInLos(x, y, z, allyTeam) or Spring.IsPosInAirLos(x, y, z, allyTeam)
+  end
+
   local beams = {} -- weaponDefID -> is a beam, which hits again every frame
   local function SpawnExplosion(_, name, px, py, pz, ownerID, weaponID, ox, oy, oz)
     if not GG.FXExplosions then return end
+    if fxConfigs[name] and fxConfigs[name].sight and not Seen(px, py, pz) then return end
     local key
     if weaponID then
       if beams[weaponID] == nil then beams[weaponID] = WeaponDefs[weaponID].type == "BeamLaser" end
@@ -121,12 +128,7 @@ else
   -- seen by whoever can see one of its ends
   local function SpawnLightning(_, name, x1, y1, z1, x2, y2, z2)
     if not GG.FXExplosions then return end
-    local _, fullView = Spring.GetSpectatingState()
-    local allyTeam = Spring.GetLocalAllyTeamID()
-    local function Seen(x, y, z)
-      return Spring.IsPosInLos(x, y, z, allyTeam) or Spring.IsPosInAirLos(x, y, z, allyTeam)
-    end
-    if fullView or Seen(x1, y1, z1) or Seen(x2, y2, z2) then GG.FXExplosions.Arc(name, x1, y1, z1, x2, y2, z2) end
+    if Seen(x1, y1, z1) or Seen(x2, y2, z2) then GG.FXExplosions.Arc(name, x1, y1, z1, x2, y2, z2) end
   end
 
   function gadget:Initialize()

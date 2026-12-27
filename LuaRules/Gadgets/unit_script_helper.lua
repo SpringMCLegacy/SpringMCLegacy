@@ -60,6 +60,39 @@ local function FindPieceProgenitor(unitID, pieceName, extra)
 	return nil
 end
 
+-- boxes round the pieces of a mech's hull, in model space: what the arms of the Mech Bay reach for
+-- (scripts/Anims/Outposts/Outpost_MechBay.lua reads info.hullBoxes)
+local function GetHullBoxes(pieceMap, pieceInfos, limbTrees)
+	local boxes = {}
+	for name, num in pairs(pieceMap) do
+		local inf = pieceInfos[name]
+		local lo, hi = inf.min, inf.max
+		if lo and hi and not inf.isEmpty then
+			local sx, sy, sz = hi[1] - lo[1], hi[2] - lo[2], hi[3] - lo[3]
+			-- leave out antennas and other bits
+			local thin = (sx < 1.5 and 1 or 0) + (sy < 1.5 and 1 or 0) + (sz < 1.5 and 1 or 0)
+			if sx >= 0 and sy >= 0 and sz >= 0 and thin < 2 and math.max(sx, sy, sz) >= 3 then
+				local x, y, z, guard = 0, 0, 0, 0
+				while inf and guard < 32 do
+					local o = inf.offset or {0, 0, 0}
+					x, y, z = x + (o[1] or 0), y + (o[2] or 0), z + (o[3] or 0)
+					local parent = inf.parent
+					if not parent or parent == "" or parent == inf.name then break end
+					inf = pieceInfos[parent]
+					guard = guard + 1
+				end
+				local limb
+				for limbName, tree in pairs(limbTrees) do
+					if tree[num] then limb = limbName end
+				end
+				boxes[#boxes + 1] = {x1 = x + lo[1], y1 = y + lo[2], z1 = z + lo[3], x2 = x + hi[1], y2 = y + hi[2], z2 = z + hi[3], limb = limb, num = num}
+			end
+		end
+	end
+	table.sort(boxes, function(a, b) return a.num < b.num end) -- same order for every player
+	return boxes[1] and boxes or nil
+end
+
 -- mech leg analysis for the walk animation (scripts/Anims/MechGait.lua reads info.gait)
 -- pieceInfos[pieceName] = GetUnitPieceInfo result, gathered in UnitCreated's piece loop
 local function GetMechLegs(unitID, pieceMap, pieceInfos)
@@ -384,6 +417,7 @@ function gadget:UnitCreated(unitID, unitDefID, teamID, builderID)
 				left_leg = Tree(g and g.legs[1] and NameOf(g.legs[1].lower) or "llowerleg", {}),
 				right_leg = Tree(g and g.legs[2] and NameOf(g.legs[2].lower) or "rlowerleg", {}),
 			}
+			info.hullBoxes = GetHullBoxes(pieceMap, pieceInfos, info.limbTrees)
 			-- every piece's descendants (not itself), for the death fall (scripts/Anims/MechWreckPose.lua)
 			info.pieceDescendants = {}
 			for name, num in pairs(pieceMap) do
