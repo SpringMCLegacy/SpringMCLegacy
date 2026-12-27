@@ -25,6 +25,9 @@ local AMPLITUDE_PX     = 3.0    -- max UV wobble at 1080p-ish, in pixels (scaled
 local DIST_NEAR        = 700    -- elmos; no shimmer closer than this to the camera...
 local DIST_FAR         = 2800   -- ...full shimmer beyond this
 local SHIMMER_HEIGHT   = 500    -- elmos above the terrain over which the shimmer fades out
+local ZOOM_FADE        = 1200   -- elmos above the ground; with the camera higher than this it fades with the square of
+                                -- the height (a quarter at twice this), as the ripples shrink on screen but the wobble
+                                -- did not, so from far up they folded over each other
 local SPEED            = 1.0    -- animation speed multiplier
 
 -- Top-down view. Real haze is a grazing-angle effect, so from the usual ~70deg
@@ -278,8 +281,10 @@ function widget:DrawScreenEffects()
 	local heat = CurrentHeat()
 	if heat < MIN_VISIBLE then return end
 
-	local t = spDiffTimers(spGetTimer(), startTimer) * SPEED
 	local cx, cy, cz = spGetCameraPosition()
+	local zoom = math.min(1, ZOOM_FADE / math.max(1, cy - math.max(0, Spring.GetGroundHeight(cx, cz)))) ^ 2
+	if zoom < 0.02 then return end -- too high up to see it
+	local t = spDiffTimers(spGetTimer(), startTimer) * SPEED
 
 	-- how steeply we are looking down: 0 along the ground, 1 straight down
 	local _, dy = spGetCameraDirection()
@@ -304,7 +309,7 @@ function widget:DrawScreenEffects()
 	glUniform(uTime, t)
 	glUniform(uHeat, heat)
 	-- amplitude in UV units, scaled so AMPLITUDE_PX means "pixels at 1080p"
-	local px = AMPLITUDE_PX * (vsy / 1080)
+	local px = AMPLITUDE_PX * (vsy / 1080) * zoom
 	glUniform(uAmp, px / vsx, px / vsy)
 	glUniform(uDistRange, DIST_NEAR, DIST_FAR)
 	glUniform(uShimmerHeight, SHIMMER_HEIGHT)
@@ -312,7 +317,7 @@ function widget:DrawScreenEffects()
 	glUniformMatrix(uViewPrjInv, "viewprojectioninverse")
 	glUniform(uTopDown, topDown)
 	glUniform(uCell, 1 / CELL_SIZE, CELL_DRIFT, TOPDOWN_AMP_MULT)
-	glUniform(uRippleLight, RIPPLE_LIGHT)
+	glUniform(uRippleLight, RIPPLE_LIGHT * zoom)
 
 	glDepthTest(false)
 	glDepthMask(false)
