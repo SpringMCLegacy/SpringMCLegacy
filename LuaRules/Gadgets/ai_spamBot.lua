@@ -2956,8 +2956,10 @@ local function Outpost(beaconID, teamID)
 	if not AI_TEAMS[teamID] or beaconTeam ~= teamID then
 		return false
 	end
-	local outpostPointID = GG.beaconOutpostPointIDs[beaconID] and FreeOutpostPoint(beaconID)
-	if not outpostPointID then -- beacon's not deployed yet, fully outposted, or every free point already has an order queued
+	if not GG.beaconOutpostPointIDs[beaconID] then return false end -- beacon's not deployed yet
+	local outpostPointID = FreeOutpostPoint(beaconID)
+	-- a beacon without points (points = 0 in the map profile) can still take the dropzone
+	if not outpostPointID and dropZoneIDs[teamID] then -- fully outposted, or every free point already has an order queued
 		--Spring.Echo("Outpost 1 (return false, full count) BID:", beaconID, "TID:", teamID, beaconOutpostCounts[beaconID], #(GG.beaconOutpostPointIDs[beaconID]))
 		return false 
 	end 

@@ -231,11 +231,7 @@ function gadget:GameStart()
 				unSelectedStarts[closePosID] = nil
 				--Spring.Echo("Outer Loop", teamID, "closest position was ", closePosID, shortest)
 				local pos = teamStarts[closePosID]
-				sortedStarts[teamID] = {
-					["x"] = pos.x,
-					["y"] = pos.y,
-					["z"] = pos.z,
-				}
+				sortedStarts[teamID] = pos -- the whole entry, game_flagManager reads points, radiusmult etc. from it
 			end
 			teamStarts = sortedStarts
 		end

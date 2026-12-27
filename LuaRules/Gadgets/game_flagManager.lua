@@ -236,6 +236,16 @@ function PlaceFlag(spot, flagType, newFlag, spotNum)
 	SetUnitRulesParam(newFlag, "BEACON_SPOT_NUM", spotNum, {public = true})
 end
 
+-- is this position too close to a team's start to get a beacon of its own? (2D, so never keeps a spot PlaceFlag would drop)
+local function NearTeamStart(x, z)
+	for teamID, startPos in pairs(GG.teamStarts) do
+		if math.sqrt((x - startPos.x)^2 + (z - startPos.z)^2) < 1.5 * CAP_RADIUS then
+			return true
+		end
+	end
+	return false
+end
+
 local function LoadProfile()
 	local flagSpots = {}
 	local startPos = {}
@@ -247,7 +257,8 @@ local function LoadProfile()
 		end
 		if startPos then
 			for t, start in pairs(startPos) do
-				if not GG.teamStarts[t] and start.alwaysbeacon then
+				-- compare positions, not indices: random and chosen starts are not in profile order
+				if start.alwaysbeacon and not NearTeamStart(start.x, start.z) then
 					table.insert(flagSpots, start)
 				end
 			end
@@ -504,7 +515,12 @@ function gadget:UnitCreated(unitID, unitDefID, unitTeam, builderID)
 	end
 	if unitDefID == BEACON_ID and unitTeam ~= GAIA_TEAM_ID then
 		local x,_, z = Spring.GetUnitPosition(unitID)
-		local newSpot = {["x"] = x, ["z"] = z}
+		local newSpot = {}
+		local startPos = GG.teamStarts[unitTeam]
+		if startPos and math.abs(startPos.x - x) < 50 and math.abs(startPos.z - z) < 50 then
+			table.copy(startPos, newSpot) -- start beacons take the same profile settings as any other (points, radiusmult, gaiaoutposts)
+		end
+		newSpot.x, newSpot.z = x, z
 		local spotNum = #flagTypeSpots["beacon"] + 1
 		table.insert(flagTypeSpots["beacon"], newSpot)
 		--Spring.Echo("Oh mai, new beacon, teamID", teamID, "spotNum", spotNum)
