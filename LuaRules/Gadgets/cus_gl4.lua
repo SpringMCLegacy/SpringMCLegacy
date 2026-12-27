@@ -1137,6 +1137,16 @@ local function initBinsAndTextures()
 			objectDefToUniformBin[-1 * featureDefID] = binOverride
 			if binOverride == "tree" then
 				featuresDefsWithAlpha[-1 * featureDefID] = "yes"
+			elseif binOverride == "feature" then
+				-- Some map models name their colour texture as tex2 too (Cactus1 on Green River Confluence).
+				-- Its alpha is the team colour mask, but as tex2 it is read as opacity, so the model turns
+				-- invisible and still hides whatever is behind it. This bin ignores the rest of tex2
+				-- (OPTION_PBROVERRIDE), so any fully opaque texture will do.
+				local tex1 = string.lower(featureDef.model.textures.tex1 or "")
+				local tex2 = string.lower(featureDef.model.textures.tex2 or "")
+				if tex1 ~= "" and tex1 == tex2 then
+					textureTable[1] = blankNormalMap
+				end
 			end
 			--Spring.Echo("Assigned feature", featureDef.name, "to uniformBin", binOverride)
 			local texKeyFast = GenFastTextureKey(-1 * featureDefID, featureDef, normalTex, textureTable)
