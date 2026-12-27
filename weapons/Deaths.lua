@@ -88,7 +88,7 @@ local MeltDown = Death_Class:New{
 
 local DFA = Death_Class:New{
 	soundHit             	= "dropship_stomp",
-	explosionGenerator    	= "custom:mech_jump_dust",
+	explosionGenerator    	= "custom:mech_dfa_hit", -- nothing to see: Mech.lua makes the landing dust
 	areaOfEffect			= 100,
 	edgeEffectiveness 		= 0.98,
 	damage = {

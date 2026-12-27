@@ -77,3 +77,141 @@
 		count=1;
 		}
 }
+
+// A mech coming down from a jump (StopJump in scripts/Mech.lua). d, the damage argument, is the
+// mech's weight: 0 at 20 tons to 1 at 100 tons, so "12 d27" is 12 puffs for the lightest, 39 for the
+// heaviest. How far it spreads: particleSpeed and sizeGrowth.
+[mech_land_dust]
+{
+	usedefaultexplosions=0;
+	[ring]
+	{
+		class=CSimpleParticleSystem;
+		[properties]
+		{
+			Texture=smoke;
+			directional=0;
+			emitVector=0, 1, 0;
+			pos=0, 1, 0;
+			gravity=0, 0.05, 0;
+			airdrag=0.87;
+			sizeMod=1.0;
+			emitRot=80;
+			emitRotSpread=5;
+			colorMap=0.25 0.20 0.10 0.5   0 0 0 0.0;
+			numParticles=12 d27;
+			particleSpeed=2.2 d2.8;
+			particleSpeedSpread=0.8 d1.7;
+			particleLife=16 d26;
+			particleLifeSpread=8 d22;
+			particleSize=5 d8;
+			particleSizeSpread=1 d2;
+			sizeGrowth=0.3 d0.32;
+		}
+		air=1;
+		water=1;
+		ground=1;
+		count=1;
+	}
+	[cloud]
+	{
+		class=CSimpleParticleSystem;
+		[properties]
+		{
+			Texture=smoke;
+			directional=0;
+			emitVector=0, 1, 0;
+			pos=0, 1, 0;
+			gravity=0, 0.05, 0;
+			airdrag=0.87;
+			sizeMod=1.0;
+			emitRot=30;
+			emitRotSpread=45;
+			colorMap=0.25 0.20 0.10 0.5   0 0 0 0.0;
+			numParticles=3 d15;
+			particleSpeed=1 d2.2;
+			particleSpeedSpread=0.4 d1.2;
+			particleLife=14 d30;
+			particleLifeSpread=6 d30;
+			particleSize=4 d9;
+			particleSizeSpread=1 d2;
+			sizeGrowth=0.25 d0.35;
+		}
+		air=1;
+		water=1;
+		ground=1;
+		count=1;
+	}
+}
+
+// The landing damage (the DFA weapon in weapons/Deaths.lua) shows nothing of its own.
+[mech_dfa_hit]
+{
+	usedefaultexplosions=0;
+}
+
+// Jump jets blowing on the ground, once per frame while they burn (JetDust in scripts/Mech.lua):
+// dust, or steam over water. d, the damage argument, is how hard: 1 is the heaviest mech with its
+// feet on the ground, falling to 0 as it climbs. "0 d8 r1" is 8 puffs a frame at full strength.
+[mech_jet_dust]
+{
+	usedefaultexplosions=0;
+	[dust]
+	{
+		class=CSimpleParticleSystem;
+		[properties]
+		{
+			Texture=smoke;
+			directional=0;
+			emitVector=0, 1, 0;
+			pos=0, 2, 0;
+			gravity=0, 0.05, 0;
+			airdrag=0.87;
+			sizeMod=1.0;
+			emitRot=80;
+			emitRotSpread=5;
+			colorMap=0.10 0.08 0.04 0.2   0.25 0.20 0.10 0.5   0.17 0.135 0.07 0.34   0.08 0.065 0.035 0.17   0 0 0 0;
+			numParticles=0 d8 r1;
+			particleSpeed=1.2 d4.3;
+			particleSpeedSpread=1.8 d4;
+			particleLife=18 d27;
+			particleLifeSpread=10 d25;
+			particleSize=5 d8;
+			particleSizeSpread=1 d3;
+			sizeGrowth=0.3 d0.35;
+		}
+		air=0;
+		water=0;
+		ground=1;
+		count=1;
+	}
+	[steam]
+	{
+		class=CSimpleParticleSystem;
+		[properties]
+		{
+			Texture=smoke;
+			directional=0;
+			emitVector=0, 1, 0;
+			pos=0, 2, 0;
+			gravity=0, 0.05, 0;
+			airdrag=0.87;
+			sizeMod=1.0;
+			emitRot=80;
+			emitRotSpread=5;
+			colorMap=0.04 0.04 0.04 0.04   0.24 0.25 0.27 0.26   0.16 0.17 0.18 0.18   0.08 0.08 0.09 0.09   0 0 0 0;
+			numParticles=0 d8 r1;
+			particleSpeed=1.2 d4.3;
+			particleSpeedSpread=1.8 d4;
+			particleLife=18 d27;
+			particleLifeSpread=10 d25;
+			particleSize=5 d8;
+			particleSizeSpread=1 d3;
+			sizeGrowth=0.3 d0.35;
+		}
+		air=0;
+		water=1;
+		ground=0;
+		count=1;
+	}
+}

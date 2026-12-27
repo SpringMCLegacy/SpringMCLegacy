@@ -98,6 +98,11 @@ local excessHeat = 0
 SetUnitRulesParam(unitID, "heat", 0)
 SetUnitRulesParam(unitID, "excess_heat", 0)
 local jumpHeat = 2
+-- dust from jumps: 0 for a 20 ton mech to 1 for 100 tons
+local dustWeight = math.max(0, math.min(1, (unitDef.customParams.tonnage - 20) / 80))
+local JET_DUST_HEIGHT = 80 -- the jets blow up dust when the mech is lower than this
+local JET_DUST_LIGHT = 0.35 -- jet dust of the lightest mech, the heaviest is 1
+local dustJet = 0 -- the jet that blew up dust last, they take turns
 local SlowDownRate = 2
 
 --piece defines
@@ -650,8 +655,17 @@ function StartJump()
 	jumping = true
 	StartThread(anim_StartJump)
 	JumpJets(true)
-	local x,y,z = GetUnitPosition(unitID)
-	SpawnCEG("mech_jump_dust", x,y,z)
+end
+
+local function JetDust() -- one burning jet blows on the ground, harder the lower the mech is
+	dustJet = dustJet % info.jumpjets + 1
+	local _, y = GetUnitPosition(unitID)
+	local x, _, z = Spring.GetUnitPiecePosDir(unitID, jets[dustJet])
+	local ground = math.max(Spring.GetGroundHeight(x, z), 0) -- steam off the water surface
+	local blow = math.min(1, 1 - (y - ground) / JET_DUST_HEIGHT)
+	if blow > 0 then
+		SpawnCEG("mech_jet_dust", x,ground,z, 0,1,0, 0, blow * (JET_DUST_LIGHT + (1 - JET_DUST_LIGHT) * dustWeight))
+	end
 end
 
 function Jumping()-- Gets called throughout by gadget
@@ -659,6 +673,7 @@ function Jumping()-- Gets called throughout by gadget
 		for i = 1, info.jumpjets do -- emit JumpJetTrail
 			EmitSfx(jets[i], SFX.CEG)
 		end
+		JetDust()
 	end
 end
 
@@ -672,7 +687,7 @@ function StopJump(pause)
 	landingPause = pause -- frames until the mech may walk, read by MechGait.lua
 	GG.RemoveLupsSfx(unitID, "jumpjets")
 	local x,y,z = GetUnitPosition(unitID)
-	SpawnCEG("mech_jump_dust", x,y,z)
+	SpawnCEG("mech_land_dust", x,y,z, 0,1,0, 0, dustWeight)
 	Spring.SpawnExplosion(x,y,z, 0,0,0, {weaponDef = WeaponDefNames["dfa"].id, owner = unitID,  damageAreaOfEffect = unitDef.customParams.tonnage, explosionSpeed = 100})
 	StartThread(anim_StopJump)
 end
