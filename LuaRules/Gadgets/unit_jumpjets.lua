@@ -125,6 +125,7 @@ local MANUAL_REFILL    = 0.6    -- fastest refill in the air (1 = as fast as bur
 local MANUAL_REIGNITE  = 3      -- frames of fuel an empty tank needs before the jets relight
 local MANUAL_CROUCH    = 6      -- longest crouch before leaving the ground (frames)
 local MANUAL_BACK      = 0.6    -- backward speed, relative to forward
+local MANUAL_TURN_EASE = 15     -- frames to build up to the full turn rate, and to stop turning
 local MANUAL_RAMP      = 0.15   -- time to reach full air speed, as a fraction of the flight time
 local MANUAL_DRIFT     = 0.99   -- air speed kept per frame while coasting
 local MANUAL_STEP      = 12     -- ground this much higher than the feet is a wall (elmos)
@@ -570,6 +571,7 @@ local function StartManualJump(unitID, strafe, forward)
 
 		vy = kick
 		local burning, falling = true, false
+		local turn = 0 -- heading units per frame
 		local launchForward = state.forward -- without Directional Thrusters the jump keeps to this
 		while true do
 			-- jets: an empty tank only refills once Space is released
@@ -599,8 +601,11 @@ local function StartManualJump(unitID, strafe, forward)
 			-- the jets only push the way the mech took off, and it coasts once they are off.
 			local steerable = unitJumpInstant[unitID]
 			local forward = steerable and state.forward or burning and launchForward or 0
-			if steerable and state.strafe ~= 0 then
-				heading = (heading - state.strafe * turnRate + 2^15) % 2^16 - 2^15
+			if steerable and (state.strafe ~= 0 or turn ~= 0) then
+				local wanted = state.strafe > 0 and -turnRate or state.strafe < 0 and turnRate or 0
+				local ease = turnRate / MANUAL_TURN_EASE
+				turn = turn + math.max(-ease, math.min(ease, wanted - turn))
+				heading = (heading + turn + 2^15) % 2^16 - 2^15
 				fwdX, fwdZ = math.sin(heading * pi2 / 2^16), math.cos(heading * pi2 / 2^16)
 				MoveCtrl.SetHeading(unitID, heading)
 			end

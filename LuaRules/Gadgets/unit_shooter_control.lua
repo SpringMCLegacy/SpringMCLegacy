@@ -31,7 +31,7 @@
 --      * A/D is moving chassis-yaw input rather than lateral translation
 --      * moving yaw uses GG.GetUnitTurnRate() from revised unit_turn.lua
 --      * running reduces effective moving yaw according to current speedMod
---      * stationary A/D still uses the native MCL CMD_TURN
+--      * stationary A/D turns the chassis directly, see UpdateYaw
 --      * AIM messages carry the direct world-space pointer position
 --
 --  Mech-only validation, radar, jump ownership and weapon policy from r19
@@ -253,13 +253,14 @@ local MOVE_LOOKAHEAD = 300
 local MOVE_GOAL_RADIUS = 16
 local MOVE_UPDATE_FRAMES = 3
 
--- Stationary A/D still uses the existing MCL Turn command.
-local TURN_TARGET_DISTANCE = 300
+-- How long a turn takes to build up to the full turn rate, and to come to rest.
+local YAW_EASE_IN_FRAMES = 18
+local YAW_EASE_OUT_FRAMES = 10
 
--- While translating, A/D asks GroundMoveType to steer 90 degrees left/right
--- from current chassis heading. The moving turnRate itself is overridden from
--- GG.GetUnitTurnRate(), so A/D is yaw authority rather than lateral motion.
-local MOVING_STEER_ANGLE = math.rad(90)
+-- While translating, the move goal lies this far off to the side during a turn; how
+-- fast the Mech turns toward it is set by the turnRate (UpdateYaw). Must stay below
+-- turnInPlaceAngleLimit (90), or the engine brakes for the turn.
+local MOVING_STEER_ANGLE = math.rad(75)
 
 local MIN_RUN_SPEED_MULTIPLIER = 1.0
 
@@ -2975,202 +2976,108 @@ local function UnitIsUsingMoveCtrl(unitID)
 		) == true
 end
 
-local function ApplyMovingTurnRate(unitID, unitDefID)
-	if
-		not spSetGMTData
-		or UnitIsUsingMoveCtrl(unitID)
-	then
+-- A/D set a wanted yaw rate and the Mech's own rate eases toward it, so a tap nudges the
+-- heading by a degree or two and a held key builds up to the full turn rate. The heading
+-- is turned directly instead of with CMD_TURN: that order was visible, always ran its
+-- whole 90 degrees and blocked W/S until it was done.
+
+-- Steps the Mech round on the spot (Mech.lua StartTurn/StopTurn).
+local function SetTurningInPlace(controller, enable)
+	if controller.turningInPlace == enable then
 		return
 	end
 
-	local effectiveTurnRate =
-		GetEffectiveMovingTurnRate(
-			unitID,
-			unitDefID
-		)
+	controller.turningInPlace = enable
 
-	if effectiveTurnRate <= 0 then
+	local env = GetMechScriptEnv(controller.unitID)
+
+	if not env then
 		return
 	end
 
-	spSetGMTData(
-		unitID,
-		"turnRate",
-		effectiveTurnRate
-	)
+	if enable and env.StartTurn then
+		-- positive headings are counter-clockwise, as in unit_turn.lua
+		spCallAsUnit(controller.unitID, env.StartTurn, controller.yawRate < 0)
+	elseif not enable and env.StopTurn then
+		spCallAsUnit(controller.unitID, env.StopTurn)
+	end
+end
+
+-- While driving the engine does the turning, toward a goal off to the side (steering =
+-- which side, set by ApplyMovement). Its turn rate is what limits it to yawRate.
+local function ApplyMovingTurnRate(controller)
+	local unitID = controller.unitID
+
+	if not spSetGMTData or UnitIsUsingMoveCtrl(unitID) then
+		return
+	end
+
+	local turnRate = GetEffectiveMovingTurnRate(unitID, spGetUnitDefID(unitID))
+
+	if controller.steering ~= 0 then
+		turnRate = min(turnRate, max(1, controller.yawRate * controller.steering))
+	end
+
+	if turnRate > 0 then
+		spSetGMTData(unitID, "turnRate", turnRate)
+	end
+end
+
+-- Every frame.
+local function UpdateYaw(controller)
+	local unitID = controller.unitID
+
+	-- Jumps and shutdowns hold the Mech with MoveCtrl.
+	if UnitIsUsingMoveCtrl(unitID) or Spring.GetUnitTransporter(unitID) then
+		controller.yawRate = 0
+		SetTurningInPlace(controller, false)
+		return
+	end
+
+	local unitDefID = spGetUnitDefID(unitID)
+	local strafe = controller.strafe or 0
+	local driving = abs(controller.forward or 0) >= 0.01
+	local fullRate = GetCurrentChassisTurnRate(unitID, unitDefID)
+	local wanted = 0
+
+	-- A (-1) turns toward positive headings
+	if abs(strafe) >= 0.01 then
+		wanted = driving and GetEffectiveMovingTurnRate(unitID, unitDefID) or fullRate
+
+		if strafe > 0 then
+			wanted = -wanted
+		end
+	end
+
+	local yawRate = controller.yawRate
+	local speedingUp = wanted * yawRate >= 0 and abs(wanted) > abs(yawRate)
+	local step = fullRate / (speedingUp and YAW_EASE_IN_FRAMES or YAW_EASE_OUT_FRAMES)
+
+	yawRate = yawRate + max(-step, min(step, wanted - yawRate))
+	controller.yawRate = yawRate
+
+	if driving then
+		SetTurningInPlace(controller, false)
+		ApplyMovingTurnRate(controller)
+		return
+	end
+
+	SetTurningInPlace(controller, yawRate ~= 0)
+
+	if yawRate ~= 0 then
+		-- headings are whole numbers; the rest is kept for the next frame
+		local turn = yawRate + controller.yawRest
+		local whole = math.floor(turn + 0.5)
+		local heading = (spGetUnitHeading(unitID) or 0) + whole
+
+		controller.yawRest = turn - whole
+		Spring.SetUnitCOBValue(unitID, COB.HEADING, (heading + 32768) % 65536 - 32768)
+	end
 end
 
 --------------------------------------------------------------------------------
 -- Movement
 --------------------------------------------------------------------------------
-
-local function GetTurnCommandID()
-	if
-		GG
-		and GG.CustomCommands
-		and GG.CustomCommands.GetCmdID
-	then
-		return
-			GG.CustomCommands.GetCmdID(
-				"CMD_TURN"
-			)
-	end
-
-	return nil
-end
-
-local function CancelDirectTurn(controller)
-	if
-		not controller
-		or not controller.directTurnActive
-	then
-		return
-	end
-
-	local unitID =
-		controller.unitID
-
-	-- unit_turn.lua cancels an active Turn command when it receives another
-	-- direct command such as STOP, then disables its temporary MoveCtrl state.
-	if
-		unitID
-		and spValidUnitID(unitID)
-		and not spGetUnitIsDead(unitID)
-		and GG
-		and GG.turning
-		and GG.turning[unitID]
-	then
-		spGiveOrderToUnit(
-			unitID,
-			CMD.STOP,
-			{},
-			0
-		)
-	end
-
-	controller.directTurnActive = false
-end
-
-local function ApplyTurnInPlace(controller, strafe)
-	if
-		not controller
-		or abs(strafe) < 0.01
-	then
-		return false
-	end
-
-	local unitID =
-		controller.unitID
-
-	if
-		not unitID
-		or not spValidUnitID(unitID)
-		or spGetUnitIsDead(unitID)
-	then
-		return false
-	end
-
-	local cmdTurn =
-		GetTurnCommandID()
-
-	if not cmdTurn then
-		return false
-	end
-
-	-------------------------------------------------------------------------
-	-- If our previous 90-degree Turn command is still running, simply leave
-	-- it alone. When it completes, the next shooter update while A/D remains
-	-- held starts the next 90-degree turn.
-	-------------------------------------------------------------------------
-
-	if
-		GG
-		and GG.turning
-		and GG.turning[unitID]
-	then
-		controller.directTurnActive = true
-		return true
-	end
-
-	local springHeading =
-		spGetUnitHeading(unitID) or 0
-
-	local heading =
-		springHeading * HEADING_TO_RAD
-
-	-- Use the exact same unit-local right basis as normal direct movement so
-	-- A and D continue turning toward the same side they previously steered.
-	local rightX =
-		-cos(heading)
-
-	local rightZ =
-		sin(heading)
-
-	local ux, uy, uz =
-		spGetUnitPosition(unitID)
-
-	if not ux then
-		return false
-	end
-
-	local tx =
-		ux +
-		rightX *
-		strafe *
-		TURN_TARGET_DISTANCE
-
-	local tz =
-		uz +
-		rightZ *
-		strafe *
-		TURN_TARGET_DISTANCE
-
-	tx =
-		max(
-			0,
-			min(
-				Game.mapSizeX,
-				tx
-			)
-		)
-
-	tz =
-		max(
-			0,
-			min(
-				Game.mapSizeZ,
-				tz
-			)
-		)
-
-	local ty =
-		spGetGroundHeight(
-			tx,
-			tz
-		)
-
-	SetForcedReverse(
-		controller,
-		false
-	)
-
-	spClearUnitGoal(unitID)
-
-	spGiveOrderToUnit(
-		unitID,
-		cmdTurn,
-		{
-			tx,
-			ty,
-			tz,
-		},
-		0
-	)
-
-	controller.directTurnActive = true
-
-	return true
-end
 
 local function StopMovement(controller)
 	if not controller then
@@ -3182,9 +3089,9 @@ local function StopMovement(controller)
 		false
 	)
 
-	CancelDirectTurn(
-		controller
-	)
+	controller.yawRate = 0
+	controller.yawRest = 0
+	controller.steering = 0
 
 	SetForcedReverse(
 		controller,
@@ -3199,7 +3106,17 @@ local function StopMovement(controller)
 		and spValidUnitID(unitID)
 		and not spGetUnitIsDead(unitID)
 	then
+		SetTurningInPlace(controller, false)
 		spClearUnitGoal(unitID)
+
+		-- turns leave the engine's turn rate lowered
+		if spSetGMTData and not UnitIsUsingMoveCtrl(unitID) then
+			spSetGMTData(
+				unitID,
+				"turnRate",
+				max(1, GetCurrentChassisTurnRate(unitID, spGetUnitDefID(unitID)))
+			)
+		end
 	end
 end
 
@@ -3222,7 +3139,7 @@ local function ApplyMovement(controller)
 	-- Yield to ScriptMoveType / MoveCtrl ownership.
 	--
 	-- unit_jumpjets.lua enables MoveCtrl while crouching/flying/landing, and
-	-- unit_turn.lua enables it during stationary CMD_TURN pivots. While that
+	-- unit_turn.lua enables it during a CMD_TURN from before direct control. While that
 	-- is active the Mech no longer has a GroundMoveType, so any call to
 	-- SetGroundMoveTypeData would be invalid.
 	--
@@ -3234,29 +3151,18 @@ local function ApplyMovement(controller)
 		return
 	end
 
-	local strafe =
-		controller.strafe or 0
-
 	local forward =
 		controller.forward or 0
-
-	local hasTurnInput =
-		abs(strafe) >= 0.01
 
 	local hasDriveInput =
 		abs(forward) >= 0.01
 
 	if
-		not hasTurnInput
-		and not hasDriveInput
+		not hasDriveInput
 	then
 		SetDirectRun(
 			controller,
 			false
-		)
-
-		CancelDirectTurn(
-			controller
 		)
 
 		SetForcedReverse(
@@ -3264,31 +3170,15 @@ local function ApplyMovement(controller)
 			false
 		)
 
-		spClearUnitGoal(unitID)
-		return
-	end
+		controller.steering = 0
 
-	-------------------------------------------------------------------------
-	-- A/D without W/S: pivot in place using the original MCL turn system.
-	-------------------------------------------------------------------------
-
-	if
-		not hasDriveInput
-		and hasTurnInput
-	then
-		SetDirectRun(
-			controller,
-			false
-		)
-
-		if
-			ApplyTurnInPlace(
-				controller,
-				strafe
-			)
-		then
-			return
+		-- Not again while turning on the spot: it could stop the stepping animation.
+		if controller.hasGoal or not controller.turningInPlace then
+			controller.hasGoal = false
+			spClearUnitGoal(unitID)
 		end
+
+		return
 	end
 
 	-------------------------------------------------------------------------
@@ -3307,24 +3197,20 @@ local function ApplyMovement(controller)
 		shouldRun
 	)
 
-	CancelDirectTurn(
-		controller
-	)
-
 	SetForcedReverse(
 		controller,
 		forward < -0.01
 	)
 
-	local unitDefID =
-		spGetUnitDefID(
-			unitID
-		)
+	-- Which side to steer to: where the Mech is still turning, not which key is down.
+	local yawRate = controller.yawRate
 
-	ApplyMovingTurnRate(
-		unitID,
-		unitDefID
-	)
+	controller.steering =
+		yawRate >= 1 and 1
+		or yawRate <= -1 and -1
+		or 0
+
+	ApplyMovingTurnRate(controller)
 
 	local springHeading =
 		spGetUnitHeading(unitID) or 0
@@ -3332,15 +3218,9 @@ local function ApplyMovement(controller)
 	local heading =
 		springHeading * HEADING_TO_RAD
 
-	-- Preserve r19 A/D direction semantics: A (-1) requests +90 degrees;
-	-- D (+1) requests -90 degrees.
-	local steerAngle = 0
-
-	if hasTurnInput then
-		steerAngle =
-			-strafe *
-			MOVING_STEER_ANGLE
-	end
+	local steerAngle =
+		controller.steering *
+		MOVING_STEER_ANGLE
 
 	local desiredFacing =
 		heading +
@@ -3416,6 +3296,8 @@ local function ApplyMovement(controller)
 		goalZ,
 		MOVE_GOAL_RADIUS
 	)
+
+	controller.hasGoal = true
 end
 
 --------------------------------------------------------------------------------
@@ -3606,7 +3488,11 @@ local function CreateController(playerID, unitID)
 		laneTorsoYawFrame = spGetGameFrame() or 0,
 
 		reverseOverride = false,
-		directTurnActive = false,
+		yawRate = 0,          -- heading units per frame
+		yawRest = 0,
+		steering = 0,
+		turningInPlace = false,
+		hasGoal = false,
 
 		runRequested = false,
 		runApplied = false,
@@ -3986,6 +3872,12 @@ end
 --------------------------------------------------------------------------------
 
 function gadget:GameFrame(frame)
+	for playerID, controller in pairs(controllers) do
+		if IsValidOwnedUnit(playerID, controller.unitID) then
+			UpdateYaw(controller)
+		end
+	end
+
 	if
 		frame % MOVE_UPDATE_FRAMES
 		~= 0
