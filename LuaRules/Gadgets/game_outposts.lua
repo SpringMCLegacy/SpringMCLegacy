@@ -237,7 +237,8 @@ end
 
 local lastDamaged = {} -- lastDamaged[unitID] = lastDamagedFrame
 local MIN_LAST_DAMAGED = 20 * 30 -- 20s
-function gadget:UnitDamaged(unitID, unitDefID, teamID, damage)
+function gadget:UnitDamaged(unitID, unitDefID, teamID, damage, paralyzer, weaponDefID)
+	if weaponDefID == WeaponDefNames["micrometeor"].id or weaponDefID == WeaponDefNames["lightningstrike"].id then return end -- the weather is not an attack
 	if outpostDefs[unitDefID] or GG.dropShipCache[unitDefID] == "mech" then -- unit is an outpost or dropship
 		local lastDamagedFrame = lastDamaged[unitID] or 0
 		local currFrame = GetGameFrame()

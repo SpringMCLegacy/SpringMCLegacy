@@ -49,6 +49,7 @@ return {
 		autocannon  = { light = 0.13, radius = 65, height = 90, color = FIRE, flash = true },
 		lbx         = { light = 0.13, radius = 65, height = 90, color = FIRE, flash = true },
 		lbx_cluster = { light = 0.13, radius = 65, height = 90, color = FIRE, flash = true, shared = true },
+		meteor      = { light = 0.2, radius = 80, height = 160, color = FIRE },
 		ppc   = { light = 0.75, radius = 130, color = BLUE },
 		gauss = { light = 0.25, radius = 80,  color = { 0.65, 0.78, 1.0 } },
 	},

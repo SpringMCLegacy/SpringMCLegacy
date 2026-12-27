@@ -438,6 +438,16 @@ local Sounds = {
 			maxdist = 10000,
 			rolloff = 0.2,
 		},
+		Meteor_Hit = {
+			file = "sounds/weather/meteor_mono.wav", -- meteor.wav in mono: stereo sounds don't fade with distance
+			maxconcurrent = 24,
+			gain = 5,
+			gainmod = 0.3,
+			pitchmod = 0.25, -- each one up to a quarter higher or lower
+			priority = -0.2, -- never pushes out the sound of a weapon
+			maxdist = 8000,
+			rolloff = 0.6,
+		},
 		NPPC_Hit = {
 			file = "sounds/weapons/NPPC_Hit.wav",
 			gainmod = 0.25,

@@ -52,7 +52,7 @@ local TUNE = {
 
 	-- the haze: thin, even air over the whole map that hides the distance
 	-- (Weather strengthens it for dust storms, blizzards and the like)
-	hazeDensity   = 0.00007, -- extinction per elmo at the lowest ground
+	hazeDensity   = 0.000035, -- extinction per elmo at the lowest ground
 	hazeHeight    = 900,    -- it thins by e every this much above that
 
 	-- the banks: huge patches of fog with clearer land between them
@@ -63,7 +63,7 @@ local TUNE = {
 	bankSoft      = 0.09,   -- how soft its edge is
 
 	-- density
-	densityFull   = 0.0042, -- extinction per elmo at the fog base when the amount is 1
+	densityFull   = 0.0010, -- extinction per elmo at the fog base when the amount is 1
 	falloff       = 120,    -- scale height (elmos): the fog thins by e every this much above its base
 	blurRadius    = 520,    -- the base is the terrain blurred over this radius (elmos)
 	baseBias      = -0.25,  -- base offset in scale heights (negative = thinner on level ground)

@@ -1,7 +1,7 @@
 function widget:GetInfo()
 	return {
 		name      = "Weather",
-		desc      = "Day/night cycle, per-map weather (rain, lightning storms, fog, heat, wind, dust, blizzards, ash), war-weariness tinting and flashes",
+		desc      = "Day/night cycle, per-map weather (rain, lightning storms, fog, heat, wind, dust, blizzards, ash, meteors), war-weariness tinting and flashes",
 		author    = "Doo (rewritten 2026)",
 		date      = "2026-08-02",
 		version   = "2.2",
@@ -15,7 +15,6 @@ end
 -- Tuning
 --------------------------------------------------------------------------------
 
-local WEATHER_TIME_SCALE = 1   -- speeds up EVERYTHING (sun + rain) for testing; set 5 to fast-forward
 local DAY_CYCLE_SPEED = 0.0168   -- sun angular speed multiplier: a full day and night takes about 100 minutes
                                  -- (1.675 / this). The match's seed picks the time of day it starts at.
 local WAR_RAMP_RATE   = 2000    -- how fast the visible war tint chases accumulated damage (per second)
@@ -23,44 +22,11 @@ local WAR_DECAY       = 0.9995  -- per-simframe-equivalent decay of accumulated 
 local WAR_K_DIVISOR   = 3500    -- larger => war tint saturates slower (scaled by map area * player count)
 local DAMAGE_CAP      = 1500    -- per-event damage cap fed into the war accumulator
 
--- Weather comes in spells. For each spell one type is drawn from the map's whitelist, which is the
--- weather table in maps/flagConfig/<map>_profile.lua, next to the ambient temperature:
---
---     local temps = {
---         ambient = 24,
---         water = 12,
---         weather = { dust = 2, wind = 1, heat = 1, clear = 1 },
---         dustcolor = { 0.78, 0.50, 0.30 }, -- optional
---         haze = 1,                         -- optional, strength of the standing distance haze
---     }
---
--- The numbers are how often each type comes up next to the others; a type that is not listed never
--- happens there. clear (default 1) is a spell of no weather. A map that lists fog also gets the
--- standing mist between spells. Maps with no weather table get DEFAULT_WEATHER.
--- To try a type out: /luaui weather dust   (/luaui weather auto goes back to the schedule)
-local SPELL_TIME      = 210     -- seconds each spell lasts
-local FRONT_TIME      = 35      -- seconds it takes to build up, and again to clear
-local SPELL_MIN       = 0.55    -- weakest a spell can be (strongest: 1)
-local DEFAULT_WEATHER = { rain = 1, fog = 1, wind = 0.5 }
+-- What weather there is, what each type is made of and when it comes. weather_seed.lua works from the
+-- same file, so the bolts and meteors that do damage fall when this widget shows a storm.
+local Weather = VFS.Include("LuaRules/Configs/weather_types.lua")
 local DEFAULT_DUST    = { 0.76, 0.60, 0.42 }
-
--- What each type is made of, at full strength. rain, snow, dust, ash, wind and heat are drawn by GFX
--- Rain and GFX Heat Shimmer; bolts are strikes of lightning (weather_seed.lua); fog adds ground fog and
--- cover spreads the fog banks over more of the map; haze thickens the air everywhere; gloom darkens;
--- clears is the share of the standing mist that goes away meanwhile
-local TYPES = {
-	{ name = "rain",      rain = 1.0, wind = 0.25, fog = 0.15, cover = 0.10, haze = 0.6, clears = 0.6 },
-	{ name = "lightning", rain = 0.9, wind = 0.60, fog = 0.10, cover = 0.10, haze = 0.7, clears = 0.6, bolts = 1, gloom = 1 },
-	{ name = "fog",       fog = 0.70, cover = 0.40, haze = 0.8 },
-	{ name = "heat",      heat = 1.0 },
-	{ name = "wind",      wind = 1.0, haze = 0.2, clears = 0.7 },
-	{ name = "dust",      dust = 1.0, wind = 0.90, fog = 0.30, cover = 0.15, haze = 2.4, clears = 0.6 },
-	{ name = "blizzard",  snow = 1.0, wind = 0.80, fog = 0.22, cover = 0.20, haze = 2.0, clears = 0.6 },
-	{ name = "snow",      snow = 0.55, wind = 0.05, haze = 0.5, clears = 0.6 }, -- calm snowfall
-	{ name = "ash",       ash = 1.0,  wind = 0.10, fog = 0.10, cover = 0.15, haze = 1.7, clears = 0.6 },
-}
 local MIST_COLOR = { 0.74, 0.78, 0.82 } -- what the wind drags along the ground where there is no dust
-local CHANNELS = { "rain", "snow", "dust", "ash", "wind", "heat", "bolts", "gloom", "fog", "cover", "haze", "clears" }
 
 -- The colour these pull the scene, the fog and the haze toward by day, and how far
 local STORM_LOOK = {
@@ -258,12 +224,10 @@ local base       = nil   -- scene lighting captured at init, restored on shutdow
 local baseSunDir = nil
 
 local sunSeed    = 0     -- day/night phase offset for this match (from the shared seed)
-local seedA, seedB = 0, 0 -- the match's seed split in two, for Rand
 local mapWeather         -- this map's whitelist: type name -> weight
 local dustColor  = DEFAULT_DUST
 local dustShade  = DEFAULT_DUST -- the same, darker: the thick of the cloud, against which the blown grains show
 local mapHaze    = 1
-local forced     = nil   -- type picked with /luaui weather
 local sky        = {}    -- strength of each channel now
 local windX, windZ = 1, 0
 local seeded     = false
@@ -404,85 +368,25 @@ end
 local function ApplySeed(seed)
 	-- combined period of the 1/15 and 1/16 sun oscillators is 2*pi*240
 	sunSeed  = (seed * 7.137) % (TWO_PI * 240)
-	seedA, seedB = seed % 4093, mathFloor(seed / 4093) % 4093
+	Weather.SetSeed(seed)
 	seeded   = true
 	if DEBUG then
 		spEcho(string.format("[Weather] seed %d -> sun %.2f", seed, sunSeed))
 	end
 end
 
--- 0..1 from the match's seed and two whole numbers, the same on every client. Lua numbers here are
--- floats, exact only up to 2^24, so everything stays below 4093 * 4093.
-local function Rand(k, n)
-	local h = (seedA + k) % 4093
-	h = (h * h + 17 * n + seedB) % 4093
-	h = (h * 3001 + 1223) % 4093
-	h = (h * h + seedA) % 4093
-	return ((h * 2089 + n) % 4093) / 4093
-end
-
--- The type of spell k: a draw from the whitelist, drawn again once if the last spell was the same
-local function DrawSpell(k, n)
-	local total = mapWeather.clear
-	for i = 1, #TYPES do total = total + (mapWeather[TYPES[i].name] or 0) end
-	local pick = Rand(k, n) * total
-	for i = 1, #TYPES do
-		pick = pick - (mapWeather[TYPES[i].name] or 0)
-		if pick < 0 then return TYPES[i] end
-	end
-end
-
-local function Spell(k)
-	local spell = DrawSpell(k, 1)
-	if spell and spell == DrawSpell(k - 1, 1) then spell = DrawSpell(k, 2) end
-	return spell
-end
-
--- Fills sky with what the weather is at this game time
-local function UpdateSky(gameTime)
-	local spell, power = forced, 1
-	if not spell then
-		local t = gameTime / SPELL_TIME + Rand(0, 3)
-		local k = mathFloor(t)
-		local into = (t - k) * SPELL_TIME
-		spell = Spell(k + 1)
-		local e = mathMin(1, into / FRONT_TIME, (SPELL_TIME - into) / FRONT_TIME)
-		power = e * e * (3 - 2 * e) * (SPELL_MIN + (1 - SPELL_MIN) * Rand(k + 1, 4))
-	end
-	for i = 1, #CHANNELS do
-		local c = CHANNELS[i]
-		sky[c] = (spell and spell[c] or 0) * power
-	end
-	return spell
-end
-
--- Reads the map's whitelist from its beacon profile
+-- Reads the map's whitelist and colours from its beacon profile
 local function LoadMapWeather()
-	local path = "maps/flagConfig/" .. Game.mapName .. "_profile.lua"
 	local temps
-	if VFS.FileExists(path) then
-		local _
-		_, temps = VFS.Include(path)
-	end
-	temps = temps or {}
+	mapWeather, temps = Weather.LoadMap(true)
 	dustColor = temps.dustcolor or DEFAULT_DUST
 	local grey = (dustColor[1] + dustColor[2] + dustColor[3]) / 3 * 0.25
 	dustShade = { dustColor[1] * 0.6 + grey, dustColor[2] * 0.6 + grey, dustColor[3] * 0.6 + grey }
 	mapHaze = temps.haze or 1
-	mapWeather = { clear = 1 }
-	local known = { clear = true }
-	for i = 1, #TYPES do known[TYPES[i].name] = true end
-	for name, weight in pairs(temps.weather or DEFAULT_WEATHER) do
-		if known[name] then
-			mapWeather[name] = weight == true and 1 or tonumber(weight) or 0
-		else
-			spEcho("[Weather] " .. path .. ": there is no weather type called " .. tostring(name))
-		end
-	end
 end
 
 local function GameTime()
-	return (spGetGameFrame() + (spGetFrameTimeOffset() or 0)) / GAME_SPEED * WEATHER_TIME_SCALE
+	return (spGetGameFrame() + (spGetFrameTimeOffset() or 0)) / GAME_SPEED * Weather.TIME_SCALE
 end
 
 local function RecalcMapK()
@@ -557,7 +461,6 @@ function widget:Initialize()
 	WG.weather = WG.weather or {}
 	LoadMapWeather()
 	-- for weather_seed.lua, which draws the bolts of a lightning storm
-	widgetHandler:RegisterGlobal("WeatherBolts", function() return sky.bolts or 0 end)
 	widgetHandler:RegisterGlobal("WeatherFlash", function(strength)
 		flashPeak, flashAge = strength, 0
 	end)
@@ -597,21 +500,15 @@ function widget:GameStart()
 	RecalcMapK()
 end
 
--- /luaui weather <type>: holds one type of weather, on this screen only
+-- /weather <type>: the engine hands commands it doesn't know to LuaUI. weather_seed.lua holds the type
+-- for every player, as storms do damage.
 function widget:TextCommand(command)
 	local name = command:match("^weather%s*(%a*)$")
 	if not name then return end
-	forced = nil
-	local names = {}
-	for i = 1, #TYPES do
-		names[i] = TYPES[i].name
-		if names[i] == name then forced = TYPES[i] end
-	end
-	if name == "clear" then forced = {} end
-	if forced then
-		spEcho("[Weather] holding " .. name .. "; /luaui weather auto goes back to the schedule")
+	if Spring.IsCheatingEnabled() then
+		Spring.SendCommands("luarules weather " .. name)
 	else
-		spEcho("[Weather] following the schedule. Types: clear, " .. table.concat(names, ", "))
+		spEcho("[Weather] /weather needs cheats on: type /cheat first")
 	end
 	return true
 end
@@ -841,11 +738,11 @@ end
 -- One wind direction per match. The big fog banks move with it by game time, not by time spent
 -- watching, so they lie over the same ground for every player.
 local function UpdateWind(gameTime)
-	local a = Rand(0, 5) * TWO_PI
+	local a = Weather.Rand(0, 5) * TWO_PI
 	windX, windZ = mathCos(a), mathSin(a)
 	local wg = WG.weather
-	wg.bankX = Rand(0, 6) * 16000 - windX * BANK_DRIFT * gameTime
-	wg.bankZ = Rand(0, 7) * 16000 - windZ * BANK_DRIFT * gameTime
+	wg.bankX = Weather.Rand(0, 6) * 16000 - windX * BANK_DRIFT * gameTime
+	wg.bankZ = Weather.Rand(0, 7) * 16000 - windZ * BANK_DRIFT * gameTime
 end
 
 function widget:Update(dt)
@@ -892,7 +789,7 @@ function widget:Update(dt)
 	if not options.wartint.value then w = 0 end
 
 	-- The weather: a pure function of the match's seed and the game time, like the sun
-	UpdateSky(gameTime)
+	Weather.Fill(sky, gameTime)
 	UpdateWind(gameTime)
 	local rain = options.rain.value and sky.rain or 0
 
@@ -920,7 +817,6 @@ end
 -- Real time, so it still fades while paused; client-local by design.
 
 function widget:Shutdown()
-	widgetHandler:DeregisterGlobal("WeatherBolts")
 	widgetHandler:DeregisterGlobal("WeatherFlash")
 	if not base then return end
 	spSetSunLighting({

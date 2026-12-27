@@ -382,6 +382,39 @@ local NAC40 = AC_Class:New{
     },
 }
 
+-- What falls in bad weather (LuaRules/Gadgets/weather_seed.lua): each hits like the autocannon it is made
+-- from and follows its damage, blast and scar.
+local Micrometeor = AC2:New{
+	name                    = "Micrometeor",
+	soundHit              	= "Meteor_Hit",
+	alwaysVisible			= true,
+	size					= 1.8,
+	stages					= 36,
+	separation				= 4,
+	intensity				= 0.35,
+	rgbcolor				= "1 0.62 0.28",
+	scarAlpha				= 0.8, 		-- an AC/2's own mark is hard to see
+	scarTtl					= 40,
+	customparams = {
+		weaponclass			= "meteor",
+		specialammo			= false,
+		cegflare			= "",
+    },
+}
+
+-- Carries the damage of a lightning strike; the bolt itself is drawn by fx_explosions_gl4.lua
+local LightningStrike = AC10:New{
+	name                    = "Lightning",
+	size					= 0.1,
+	stages					= 1,
+	intensity				= 0.01,
+	customparams = {
+		weaponclass			= "lightning",
+		specialammo			= false,
+		cegflare			= "",
+    },
+}
+
 -- Return the weapons
 return lowerkeys({ 
 	-- AC2 & Variants
@@ -413,4 +446,7 @@ return lowerkeys({
 	--Naval Autocannons
 	NAC10 = NAC10,
 	NAC40 = NAC40,
+	-- Weather
+	Micrometeor = Micrometeor,
+	LightningStrike = LightningStrike,
 })
