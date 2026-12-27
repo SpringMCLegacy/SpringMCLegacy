@@ -29,7 +29,7 @@ local Turret_AC2 = Turret:New{
 		maxammo 		= {ac2 = 2},
 		turretturnspeed = 450,
 		elevationspeed  = 500,
-		chainfiredelays = {[2] = 100, [3] = 200, [4] = 300},
+		chainfiredelays = {[2] = 133, [3] = 265, [4] = 375},
 		turrettype = "turret",
     },
 }

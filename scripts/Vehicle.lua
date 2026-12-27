@@ -826,6 +826,12 @@ function script.Deactivate()
 	activated = false
 end
 
+local GetGameFrame = Spring.GetGameFrame
+local volleyFrame = -100000 -- when the current volley of chain fired guns started
+local function ChainFireFrames(weaponID)
+	return math.floor((info.chainFireDelays[weaponID] or 0) * 0.03 + 0.5)
+end
+
 local function WeaponCanFire(weaponID)
 	if playerDisabled[weaponID] or weaponID == numWeapons + 1 then
 		return false
@@ -856,7 +862,6 @@ local function WeaponCanFire(weaponID)
 				return spinState == 2
 			end
 		end
-		Sleep(info.chainFireDelays[weaponID])
 		return true
 	end
 end
@@ -955,6 +960,9 @@ end
 
 function script.BlockShot(weaponID, targetID, userTarget)
 	if amsIDs[weaponID] then return false end
+	-- chainfiredelays are counted from the first gun's shot. Not a Sleep in AimWeapon: the engine
+	-- re-aims every 15 frames, which kills the sleep, so delays of 0.5 seconds or more never fired
+	if GetGameFrame() < volleyFrame + ChainFireFrames(weaponID) then return true end
 	local minRange = minRanges[weaponID]
 	if minRange then
 		local distance
@@ -987,6 +995,7 @@ function script.BlockShot(weaponID, targetID, userTarget)
 end
 
 function script.FireWeapon(weaponID)
+	volleyFrame = GetGameFrame() - ChainFireFrames(weaponID)
 	local targetType, user, targetID = Spring.GetUnitWeaponTarget(unitID, weaponID)
 	if targetType == 1 then
 		if unitDef.transportCapacity > 0 then -- apc

@@ -27,6 +27,7 @@ local Partisan = Tank:New{
 		armor			= 7,
 		maxammo 		= {ac5 = 8},
 		barrelrecoildist = {[1] = 3, [2] = 3, [3] = 3, [4] = 3},
+		chainfiredelays = {[2] = 150, [3] = 300, [4] = 450},
 		squadsize 		= 1,
     },
 }
