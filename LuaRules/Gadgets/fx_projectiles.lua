@@ -52,6 +52,22 @@ for id, wd in pairs(WeaponDefs) do
 	end
 end
 
+-- Parts blown off Mechs wear the Mech's wreck texture: <Mech>_1_Team.dds -> <Mech>_1_x.dds or
+-- <Mech>_1_Team_x.dds. Mechs without one keep their own texture.
+local wreckTextures = {} -- unitDefID -> texture
+for id, ud in pairs(UnitDefs) do
+	if ud.customParams.baseclass == "mech" and ud.model and ud.model.textures then
+		local stem = (ud.model.textures.tex1 or ""):gsub("%.%w+$", "")
+		for _, name in ipairs({(stem:gsub("_[Tt][Ee][Aa][Mm]$", "")), stem}) do
+			local path = "unittextures/" .. name .. "_x.dds"
+			if name ~= "" and VFS.FileExists(path) then
+				wreckTextures[id] = path
+				break
+			end
+		end
+	end
+end
+
 --------------------------------------------------------------------------------
 --------------------------------------------------------------------------------
 if (gadgetHandler:IsSyncedCode()) then
@@ -80,7 +96,14 @@ local function MuzzleFlash(proID, ownerID, weaponID)
 end
 
 function gadget:ProjectileCreated(proID, proOwnerID, weaponID)
-	if not weaponID then return end -- a piece of a wreck
+	if not weaponID or weaponID < 0 then -- a piece blown off a unit
+		local unitDefID = proOwnerID and Spring.GetUnitDefID(proOwnerID)
+		if wreckTextures[unitDefID or -1] then
+			projectiles[proID] = true
+			SendToUnsynced("fxProjectiles_WreckPiece", proID, unitDefID)
+		end
+		return
+	end
 	MuzzleFlash(proID, proOwnerID, weaponID)
 	if falling[weaponID] then orbital[proID] = weaponID end
 	--Spring.Echo("PC", proID, proOwnerID, weaponID)
@@ -128,6 +151,7 @@ function gadget:Initialize()
 	for weaponID in pairs(WeaponDefs) do
 		if flashes[weaponID] or falling[weaponID] then Script.SetWatchProjectile(weaponID, true) end
 	end
+	Script.SetWatchProjectile(-1, true) -- pieces blown off units
 end
 
 function gadget:Shutdown()
@@ -173,7 +197,26 @@ local function AddProjectile(_, proID, proOwnerID, weaponID)
   end
 end
 
+-- Parts blown off Mechs: the engine draws them with the model's own texture bound, so the wreck
+-- texture is put in its place just before each one is drawn.
+local wreckPieces = {} -- proID -> texture
+local SHADOW_PASS = 2
+
+local function WreckPiece(_, proID, unitDefID)
+  wreckPieces[proID] = wreckTextures[unitDefID]
+  Spring.UnitRendering.SetProjectileLuaDraw(proID, true)
+end
+
+function gadget:DrawProjectile(proID, drawMode)
+  -- (shadows are cut out with the model's second texture, which stays)
+  if wreckPieces[proID] and drawMode ~= SHADOW_PASS then
+    gl.Texture(0, wreckPieces[proID])
+  end
+  return false -- the engine draws the piece
+end
+
 local function RemoveProjectile(_, proID)
+  wreckPieces[proID] = nil
   if projectiles[proID] then
     for i=1,#projectiles[proID] do
       local fxID = projectiles[proID][i]
@@ -311,6 +354,7 @@ function gadget:Initialize()
   gadgetHandler:AddSyncAction("fxProjectiles_Flash", Flash)
   gadgetHandler:AddSyncAction("fxProjectiles_Falling", Falling)
   gadgetHandler:AddSyncAction("fxProjectiles_RemoveProjectile", RemoveProjectile)
+  gadgetHandler:AddSyncAction("fxProjectiles_WreckPiece", WreckPiece)
 end
 
 
@@ -319,6 +363,7 @@ function gadget:Shutdown()
   gadgetHandler:RemoveSyncAction("fxProjectiles_RemoveProjectile")
   gadgetHandler:RemoveSyncAction("fxProjectiles_Flash")
   gadgetHandler:RemoveSyncAction("fxProjectiles_Falling")
+  gadgetHandler:RemoveSyncAction("fxProjectiles_WreckPiece")
 end
 --------------------------------------------------------------------------------
 --------------------------------------------------------------------------------
