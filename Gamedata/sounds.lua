@@ -398,6 +398,36 @@ local Sounds = {
 			rolloff = 5.0,
 			gain = 0.3,
 		},
+		vtol_startup = {
+			file = "sounds/unit/vtol_startup_mono.wav", -- vtol_startup.wav in mono: stereo sounds don't fade with distance
+			maxconcurrent = 8,
+			gain = 0.5,
+			gainmod = 0,
+			pitchmod = 0, -- the startup, loop and stop sounds join up, so they have to match
+			priority = -0.1,
+			maxdist = 10000,
+			rolloff = 1.0,
+		},
+		vtol_loop = {
+			file = "sounds/unit/vtol_loop_mono.wav", -- vtol_loop.wav in mono: stereo sounds don't fade with distance; repeated every 28 frames
+			maxconcurrent = 8,
+			gain = 0.5,
+			gainmod = 0,
+			pitchmod = 0, -- the startup, loop and stop sounds join up, so they have to match
+			priority = -0.2,
+			maxdist = 10000,
+			rolloff = 1.0,
+		},
+		vtol_stop = {
+			file = "sounds/unit/vtol_stop_mono.wav", -- vtol_stop.wav in mono: stereo sounds don't fade with distance
+			maxconcurrent = 8,
+			gain = 0.5,
+			gainmod = 0,
+			pitchmod = 0, -- the startup, loop and stop sounds join up, so they have to match
+			priority = -0.1,
+			maxdist = 10000,
+			rolloff = 1.0,
+		},
 		--- weapons/explosions
 		
 		Meltdown = {

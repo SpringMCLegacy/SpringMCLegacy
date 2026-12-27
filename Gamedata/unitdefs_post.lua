@@ -351,6 +351,11 @@ for name, ud in pairs(UnitDefs) do
 	-- calculate reverse, acceleration, brake and turning speed based on maxvelocity
 	ud.maxreversevelocity = ud.maxvelocity / (cp.wheels and 2.5 or 1.5)
 	ud.acceleration = ud.maxvelocity / (cp.wheels and 8 or 4)
+	if cp.baseclass == "vtol" then
+		-- the engine holds a gunship's height with its acceleration too: above about 0.4 it keeps
+		-- overshooting and the VTOL bobs several times a second
+		ud.acceleration = math.min(ud.maxvelocity / 20, 0.35)
+	end
 	ud.brakerate = ud.maxvelocity / (cp.wheels and 50 or 25)
 	ud.turnrate = ud.maxvelocity * (cp.wheels and 100 or 200) * (modOptions.turn or 1)
 	cp.torsoturnspeed = cp.torsoturnspeed or (ud.maxvelocity * 50 * (modOptions.torso or 1)) -- for now keep this independent of turnrate so we can tweak them separately

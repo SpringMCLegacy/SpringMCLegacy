@@ -37,6 +37,7 @@ local VTOL = Aircraft:New{
 	cruiseAlt			= 250,
 	hoverAttack			= true,
 	airHoverFactor		= -0.0001,
+	bankingAllowed		= false, -- the hull leans in scripts/Anims/VTOL.lua instead
 	
 	customparams = {
 		hasturnbutton		= "1",

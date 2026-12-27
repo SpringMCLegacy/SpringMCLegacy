@@ -104,7 +104,7 @@ local trackr, trackl, wakepoint, rotor
 if hover then
 	wakepoint = piece ("wakepoint")
 elseif vtol then
-	-- no op
+	include "anims/vtol.lua" -- hull attitude, rotors, rotor wash and engine sounds
 elseif aero then
 	-- no op
 else
@@ -736,19 +736,7 @@ function script.Create()
 	end
 	StartThread(CoolOff)
 	if vtol then
-		for i = 1, info.numRotors.x do
-			local dir = i % 2 == 1 and 1 or -1
-			Spin(piece("rotorx" .. i), x_axis, 20 * dir * WHEEL_SPEED, WHEEL_ACCEL)
-		end
-		for i = 1, info.numRotors.y do
-			local dir = i % 2 == 1 and 1 or -1
-			Spin(piece("rotory" .. i), y_axis, 20 * dir * WHEEL_SPEED, WHEEL_ACCEL)
-		end
-		for i = 1, info.numRotors.z do
-			local dir = i % 2 == 1 and 1 or -1
-			Spin(piece("rotorz" .. i), z_axis, 20 * dir * WHEEL_SPEED, WHEEL_ACCEL)
-		end
-		StartThread(Wobble)
+		StartThread(VTOLFlight, body, 20 * WHEEL_SPEED)
 	end
 end
 
@@ -952,6 +940,7 @@ local RESTORE_SPEED = math.rad(20)
 
 function script.RockUnit(x,z)
 	if barrelRecoils[lastFiredWeapon] then
+		if vtol then return VTOLKick(0.048 * z, 0.048 * x) end
 		local base = body -- TODO:
 		Turn(base, x_axis,  0.048 * z, ROCK_SPEED)
 		Turn(base, z_axis, 0.048 * x, ROCK_SPEED)
