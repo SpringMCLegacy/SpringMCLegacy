@@ -152,54 +152,65 @@ local function BeamArmReach(arm, x, y, z, rig, carriage)
 	end
 end
 
--- A tool arm on a ramp. It lies in a slot in the ramp's outer side; once out of there it stands beside the ramp
--- and only slides along it, between the struts of the posts, reaching over the ramp from outside.
--- pose: slide along the ramp, turn, mast up, bend of the arm
-local TOOL_OUT = 6 -- clear of the side of the ramp
+-- A tool arm on a ramp. It lies in a slot in the ramp's outer side; once out of there its mast stands beside the ramp,
+-- where it only slides along it, between the struts of the posts, and leans along it. The mast never turns:
+-- the arm on top of it swivels to reach over the ramp from outside.
+-- pose: slide along the ramp, mast up, swivel on top of the mast, bend of the arm
+local TOOL_OUT = 5.3 -- clear of the side of the ramp
 local TOOL_ASIDE = 1.3 -- the arm sits this far beside the mast's foot
 local function RampArm(name, side, z, forearm)
 	local arm = {
-		side = side, x = side * (17.3 + RAMP_OUT + TOOL_OUT), y = 1, z = z, upper = 17.5, forearm = forearm, torch = true,
+		side = side, x = side * (17.3 + RAMP_OUT + TOOL_OUT + TOOL_ASIDE), y = 1, z = z, upper = 17.5, forearm = forearm, torch = true,
 		zMin = -17, zMax = 17,
+		lean = pi / 2, way = 1, -- mast angle, and which way along the ramp it stands from its work; FindSpot varies them
 		out = Joint(name .. "upper", x_axis, true),
 		joints = {
-			Joint(name .. "upper", z_axis, true), Joint(name .. "upper", y_axis), Joint(name .. "upper", x_axis),
+			Joint(name .. "upper", z_axis, true), Joint(name .. "upper", x_axis), Joint(name .. "mid", z_axis),
 			Joint(name .. "lower", x_axis),
 		},
 		spark = piece(name .. "spark"),
 		fingers = {Joint(name .. "finger1", y_axis), Joint(name .. "finger2", y_axis)},
 	}
 	arm.packed = {0, 0, 0, 0}
-	arm.folded = {0, 0, side * rad(90), -side * rad(90)} -- standing, along the ramp
+	arm.folded = {0, side * rad(90), 0, -side * rad(90)} -- standing, along the ramp
 	arms[#arms + 1] = arm
 end
 
 local function RampArmPoints(arm, pose)
 	local side = arm.side
-	local s, c = sin(pose[2]), cos(pose[2])
-	local mast, fore = side * pose[3], side * (pose[3] + pose[4]) -- angles above the ground
-	local x, z = arm.x + side * TOOL_ASIDE * c, arm.z + pose[1] - side * TOOL_ASIDE * s
-	local ex, ey, ez = x - side * s * cos(mast) * arm.upper, arm.y + sin(mast) * arm.upper, z - side * c * cos(mast) * arm.upper
-	return x, arm.y, z, ex, ey, ez,
-		ex - side * s * cos(fore) * arm.forearm, ey + sin(fore) * arm.forearm, ez - side * c * cos(fore) * arm.forearm
+	local z = arm.z + pose[1]
+	local sm, cm = sin(pose[2]), cos(pose[2])
+	local ey, ez = arm.y + side * sm * arm.upper, z - side * cm * arm.upper
+	-- the arm, as seen from the mast
+	local across = side * sin(pose[4])
+	local vx, vy, vz = -across * sin(pose[3]), across * cos(pose[3]), -side * cos(pose[4])
+	local f = arm.forearm
+	return arm.x, arm.y, z, arm.x, ey, ez, arm.x + f * vx, ey + f * (vy * cm - vz * sm), ez + f * (vy * sm + vz * cm)
 end
 
-local function RampArmReach(arm, x, y, z, foot)
-	foot = min(max(foot, arm.zMin), arm.zMax)
+-- Also returns how far short of the spot the arm falls: it can't reach the legs of a narrow Mech, so it only points there
+local function RampArmReach(arm, x, y, z)
 	local side = arm.side
-	local dx, dy, dz = x - arm.x, y - arm.y, z - foot
+	local mast = side * arm.lean
+	local sm, cm = sin(mast), cos(mast)
+	local f = arm.forearm
+	local dx, dy = x - arm.x, y - arm.y - side * sm * arm.upper
 	if -side * dx < 6 then return end
-	local across = sqrt(dx * dx + dz * dz - TOOL_ASIDE ^ 2)
-	local turn = atan2(dx, dz) - atan2(side * TOOL_ASIDE, -side * across)
-	if turn > pi then turn = turn - 2 * pi elseif turn < -pi then turn = turn + 2 * pi end
-	if turn < rad(25) or turn > rad(155) then return end
-	local u, f = arm.upper, arm.forearm
-	local c = (across * across + dy * dy - u * u - f * f) / (2 * u * f)
-	if c > 0.985 or c < -0.8 then return end
-	local bend = acos(c)
-	local mast = atan2(dy, across) + atan2(f * sin(bend), u + f * cos(bend))
-	if mast < rad(52) or mast > rad(125) then return end -- lower and it would touch the ramp
-	return {foot - arm.z, turn, side * mast, -side * bend}
+	local short = 0
+	local dz = f * f - dx * dx - dy * dy
+	if dz >= 0 then
+		dz = arm.way * sqrt(dz)
+	else
+		local way = sqrt(dx * dx + dy * dy)
+		short = way - f
+		dx, dy, dz = dx * f / way, dy * f / way, 0
+	end
+	local slide = z - dz + side * cm * arm.upper
+	if slide < arm.zMin or slide > arm.zMax then return end
+	local vy, vz = dy * cm + dz * sm, dz * cm - dy * sm
+	local bend = acos(min(max(-side * vz / f, -1), 1))
+	if bend < rad(15) or bend > rad(140) then return end
+	return {slide - arm.z, mast, atan2(dx, -vy), -side * bend}, short
 end
 
 BeamArm("supportrtorch", 1, -10.1, 20, true)
@@ -310,7 +321,7 @@ end
 
 local function Reach(arm, x, y, z, rig, carriage)
 	if arm.beam then return BeamArmReach(arm, x, y, z, rig, carriage) end
-	return RampArmReach(arm, x, y, z, carriage)
+	return RampArmReach(arm, x, y, z)
 end
 
 -- Looks for a spot on the hull that the arm can get at from outside with the rig at this height.
@@ -346,8 +357,16 @@ local function FindSpot(arm, rig, passengerID)
 				-- the carriage goes over the spot, or stands off to its side
 				local carriage = z + nz * 5 + front * random() * 5
 				if random() < 0.5 then carriage = arm.beam and front * 17 or z + random(-12, 12) end
-				local at = Reach(arm, x, y, z, rig, carriage)
+				if not arm.beam then arm.lean, arm.way = rad(random(70, 110)), random() < 0.5 and 1 or -1 end
+				local at, short = Reach(arm, x, y, z, rig, carriage)
 				local off = at and Reach(arm, x + nx * 6, y + ny * 6, z + nz * 6, rig, carriage)
+				if short and short > 0 then
+					if y > 36 or short > 1 + try * 0.1 then -- the nearest spots first
+						at, off = nil, nil
+					else -- swing in from the side
+						off = {at[1], at[2], at[3] + side * rad(20), at[4]}
+					end
+				end
 				if off and not PoseHitsHull(arm, at, rig, 0.88, wedged) and not PoseHitsHull(arm, off, rig, 1, wedged) then
 					local seam = {at}
 					for i = -1, 1, 2 do
