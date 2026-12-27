@@ -392,15 +392,12 @@ local function FreeDoll()
 end
 
 -- HP param of the part a piece belongs to, or nil for the body
-local function PieceParam(unitID, infos, name, x)
+local function PieceParam(unitID, infos, name)
 	while infos[name] do
 		local param = PART_PARAMS[name]
 		local wheel = name:match("^wheel(%d+)")
 		if wheel and doll.wheeled then
 			param = "limb_hp_wheel" .. wheel
-		elseif wheel then
-			-- road wheels of a tracked vehicle go with the track on their side (+x is left)
-			param = x > 0 and "limb_hp_trackl" or "limb_hp_trackr"
 		end
 		if param and spGetUnitRulesParam(unitID, param) then return param end
 		name = infos[name].parent
@@ -536,11 +533,14 @@ local function BuildDoll(unitID, unitType)
 	doll.parts = { { health = 1 } } -- [1] is the body
 	doll.dirty = true
 
+	local tracked = not cp.wheels and (numbers.trackl or numbers.trackr)
 	local partOf = {}
 	local mins, maxs = {math.huge, math.huge, math.huge}, {-math.huge, -math.huge, -math.huge}
 	for name, info in pairs(infos) do
-		if not info.isEmpty and not (pose[name] and pose[name].hidden) then
-			local m, centerX = Matrix(name), nil
+		-- a tracked vehicle shows its tracks whole, without the road wheels inside them
+		local roadWheel = tracked and name:find("^wheel")
+		if not info.isEmpty and not roadWheel and not (pose[name] and pose[name].hidden) then
+			local m = Matrix(name)
 			for axis = 1, 3 do
 				local mid, reach = m[12 + axis], 0 -- of the piece's bounding box
 				for i = 1, 3 do
@@ -550,9 +550,8 @@ local function BuildDoll(unitID, unitType)
 				end
 				mins[axis] = math.min(mins[axis], mid - reach)
 				maxs[axis] = math.max(maxs[axis], mid + reach)
-				centerX = centerX or mid
 			end
-			local param = PieceParam(unitID, infos, name, centerX)
+			local param = PieceParam(unitID, infos, name)
 			local part = 1
 			if param then
 				if not partOf[param] then
