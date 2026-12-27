@@ -3,26 +3,31 @@ local resources = {
 		x = 4671,
 		z = 6810,
 		feature = nil,
+		radiusmult = 1.4,
 	},
 	{
 		x = 1002,
 		z = 5244,
 		feature = nil,
+		radiusmult = 1.4,
 	},
 	{
 		x = 5121,
 		z = 2910,
 		feature = nil,
+		radiusmult = 1.4,
 	},
 	{
 		x = 1458,
 		z = 1313,
 		feature = nil,
+		radiusmult = 1.4,
 	},
 	{
 		x = 3031,
 		z = 3767,
 		feature = nil,
+		points = 6,
 	},
 }
 
