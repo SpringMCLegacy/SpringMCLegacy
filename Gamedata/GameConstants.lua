@@ -38,6 +38,7 @@ return {
 		turret		= 1,
 		walls		= 1,
 		outpost		= 1,
+		building	= 1,
 	},
 	partsList = {
 		mech	= {"torso", "arm_left", "arm_right", "leg_left", "leg_right"},

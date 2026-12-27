@@ -59,6 +59,16 @@ local iconTypes = {
 		size			=	3,
 		distance	=	2.2,	
 	},
+	building = {
+		bitmap		=	"icons/militia_building.png",
+		size			=	2,
+		distance	=	2.2,	
+	},
+	building_turret = {
+		bitmap		=	"icons/militia_building.png",
+		size			=	1.3,
+		distance	=	1.2,	
+	},
 	outpost_c3array = {
 		bitmap		=	"icons/outpost_c3array.png",
 		size			=	3,
@@ -69,6 +79,11 @@ local iconTypes = {
 		size			=	3,
 		distance	=	2.2,	
 	},
+	outpost_vehiclepad = {
+		bitmap		=	"icons/outpost_vehiclepad.png",
+		size			=	3,
+		distance	=	2.2,	
+	},
 	outpost_sensors = {
 		bitmap		=	"icons/outpost_sensors.png",
 		size			=	3,
@@ -76,11 +91,6 @@ local iconTypes = {
 	},
 	outpost_turretcontrol = {
 		bitmap		=	"icons/outpost_turretcontrol.png",
-		size			=	3,
-		distance	=	2.2,	
-	},
-	outpost_vehiclepad = {
-		bitmap		=	"icons/outpost_vehiclepad.png",
 		size			=	3,
 		distance	=	2.2,	
 	},
