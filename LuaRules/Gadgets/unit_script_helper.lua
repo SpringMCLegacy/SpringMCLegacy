@@ -322,8 +322,8 @@ function gadget:UnitCreated(unitID, unitDefID, teamID, builderID)
 			elseif pieceName:find("missile_%d") then
 				missileIDs[weaponNum] = true
 				numMissiles = numMissiles + 1
-			-- Find turret pieces
-			elseif pieceName:find("turret_") then
+			-- Find turret pieces (numbered ones only, the militia turret base has a "turret_attach")
+			elseif weaponNum and pieceName:find("turret_") then
 				turretIDs[weaponNum] = true
 				turretOnTurretIDs[weaponNum] = IsPieceAncestor(unitID, pieceName, "turret", true) -- strict check
 				if turretOnTurretIDs[weaponNum] then
