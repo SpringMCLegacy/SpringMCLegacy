@@ -205,8 +205,11 @@ function gadget:UnitDestroyed(unitID, unitDefID, teamID)
 	if baAPCs[unitID] then -- A BA died
 		local apcID = baAPCs[unitID]
 		if apcID and apcGroups[apcID] then
-			--APCCountChange(apcID, -1) -- TODO: why is this disabled? without this there's no handling of squad-wipe?
 			apcGroups[apcID][unitID] = nil
+			-- one less to wait for, otherwise the APC never gets going again after losing somebody
+			if (apcDeployed[apcID] or 0) > 0 and not Spring.GetUnitTransporter(unitID) then
+				APCCountChange(apcID, -1)
+			end
 		end
 		baAPCs[unitID] = nil
 	elseif apcGroups[unitID] then -- An APC died
