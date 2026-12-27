@@ -37,6 +37,7 @@ local spGetUnitBasePosition = Spring.GetUnitBasePosition
 local spGetUnitPiecePosDir  = Spring.GetUnitPiecePosDir
 local spGetGroundHeight     = Spring.GetGroundHeight
 local spGetUnitTransporter  = Spring.GetUnitTransporter
+local chassis = unitDef.name:sub(4, (unitDef.name:find("_", 4) or 0) - 1):lower() -- names the footprint image
 
 local function clamp(v, lo, hi) if v < lo then return lo elseif v > hi then return hi end return v end
 local function lerp(a, b, t) return a + (b - a) * t end
@@ -89,6 +90,7 @@ local DEFAULTS = {
 	rollSign    = 1,    -- set to -1 if the torso sways away from the planted leg
 	stompSound  = "stomp",
 	stompCEG    = "stomp_dust",
+	footprints  = true, -- leave a print where each foot lands (bitmaps/Tracks/foot_<chassis>.png)
 }
 local cfg = {}
 
@@ -110,6 +112,7 @@ local function buildLeg(src)
 	local leg = {}
 	for k, v in pairs(src) do leg[k] = v end -- piece lists are shared read-only
 	leg.sideSign = (leg.hx >= 0) and 1 or -1
+	leg.boxSign = 1
 	leg.x, leg.z, leg.y, leg.pitch, leg.twist, leg.g = 0, 0, 0, 0, 0, 0
 	leg.swing, leg.sp, leg.sp0, leg.z0, leg.x0, leg.landZ, leg.peak = false, 0, 0, 0, 0, 0, 0
 	return leg
@@ -170,7 +173,7 @@ local function Calibrate()
 	if not (hx and fx) then return end
 	-- use the same x as the engine reports (some setups mirror model x)
 	if abs(fx) > 0.5 and abs(leg.ax) > 0.5 and (fx > 0) ~= (leg.ax > 0) then
-		for i = 1, 2 do local l = legs[i]; l.hx, l.ax = -l.hx, -l.ax end
+		for i = 1, 2 do local l = legs[i]; l.hx, l.ax, l.boxSign = -l.hx, -l.ax, -1 end
 	end
 	local dx, dy, dz = fx - hx, fy - hy, fz - hz
 	local function delta(axis, a)
@@ -397,6 +400,20 @@ local function Stomp(leg)
 	if GG.EmitSfxName and cfg.stompCEG then GG.EmitSfxName(unitID, leg.foot, cfg.stompCEG) end
 end
 
+-- leave a print where the foot lands, dz forward of its rest position (drawn by unit_script_utilities.lua)
+local function Footprint(leg, dz)
+	local box = leg.footBox
+	if not (cfg.footprints and box and GG.SpawnFootprint) or spGetUnitTransporter(unitID) then return end
+	local bx, by, bz = spGetUnitBasePosition(unitID)
+	local fx, _, fz = spGetUnitDirection(unitID)
+	if not (bx and fx) then return end
+	local n = sqrt(fx * fx + fz * fz)
+	if n < 0.1 or by > spGetGroundHeight(bx, bz) + 6 then return end -- standing on something, not on the ground
+	fx, fz = fx / n, fz / n
+	local left, fwd = box.x * leg.boxSign * sign.xmap, box.z + dz
+	GG.SpawnFootprint(chassis, left > 0, bx + fx * fwd + fz * left, bz + fz * fwd - fx * left, fx, fz, box.length, box.width, weight)
+end
+
 local function UpdateTerrain(leg, by)
 	if not cfg.terrain or jump or carried.id then leg.g = leg.g * 0.7 return end -- the ramp is not the ground
 	local x, _, z = spGetUnitPiecePosDir(unitID, leg.foot)
@@ -497,7 +514,10 @@ local function StepGait(frames, dt)
 				leg.y0, leg.pitch0 = leg.y, leg.pitch
 			else
 				leg.swing = false
-				if leg.peak and leg.peak > 0.05 * R then Stomp(leg) end
+				if leg.peak and leg.peak > 0.05 * R then
+					Stomp(leg)
+					Footprint(leg, leg.landZ - ds) -- it already moves back with the ground this frame
+				end
 				leg.z, leg.x, leg.y, leg.pitch, leg.peak = leg.landZ, 0, 0, 0, 0
 			end
 		end
@@ -714,6 +734,9 @@ local function StartJumpStage(stage)
 	if not enabled then return end
 	if not jump then jp.drop, jp.fy, jp.fz, jp.pitch = crouch, 0, 0, 0 end
 	jump = {stage = stage, t = 0}
+	if stage == "land" then -- both feet hit the ground
+		for i = 1, 2 do Footprint(legs[i], jp.fz) end
+	end
 	Loop()
 end
 

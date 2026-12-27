@@ -409,6 +409,10 @@ for name, ud in pairs(UnitDefs) do
 			ud.description = ud.description .. " \255\001\255\001[BAP]"
 		end
 	end
+	-- Mechs leave a footprint per footfall instead of a track (scripts/Anims/MechGait.lua)
+	if cp.baseclass == "mech" then
+		ud.leavetracks = false
+	end
 	-- track strength should be 2x tonnage
 	if ud.leavetracks then
 		ud.trackstrength = (cp.tonnage or 20)

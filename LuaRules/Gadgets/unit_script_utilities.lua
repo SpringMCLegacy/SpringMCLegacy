@@ -102,6 +102,15 @@ function SpawnDecal(decalName, x, z, size, angle, delay, duration)
 end
 GG.SpawnDecal = SpawnDecal
 
+-- A Mech's footprint (scripts/Anims/MechGait.lua): fx, fz is the way the foot points, length and width
+-- are the foot's size in elmos, weight runs from 0 (20 tons) to 1 (100 tons)
+function SpawnFootprint(chassis, isLeft, x, z, fx, fz, length, width, weight)
+	if Spring.GetGroundHeight(x, z) < 0 then return end -- under water
+	if select(9, Spring.GetGroundInfo(x, z)) == false then return end -- the map says no tracks here
+	SendToUnsynced("SPAWNFOOTPRINT", chassis, isLeft, x, z, fx, fz, length, width, weight)
+end
+GG.SpawnFootprint = SpawnFootprint
+
 function KillDecals(killCode)
 	SendToUnsynced("KILLDECAL", killCode)
 end
@@ -184,16 +193,88 @@ local decalDefs = {
 	}
 }
 
-local killCodes = {} -- killCode = {decalID1, ...}
+-- Mech footprints: bitmaps/Tracks/foot_<chassis>.png, toes to the right. A Mech whose feet mirror each
+-- other has foot_<chassis>_l.png and foot_<chassis>_r.png instead. Anything without art uses foot_generic.png
+local FOOTPRINT_LIFE	= 60	-- seconds until a print has faded away
+local FOOTPRINT_ALPHA	= 1.5	-- above 1: the print stays at full strength first (1.5 = for a third of its life)
+local FOOTPRINT_LIGHT	= 0.35	-- how visible a 20 ton Mech's prints are (1 = as strong as the image) ...
+local FOOTPRINT_HEAVY	= 1.0	-- ... and a 100 ton Mech's, evenly spread in between
+local FOOTPRINT_MARGIN	= 96/84	-- the image is this much larger than the foot, for its soft edge
+
+local killCodes = {} -- killCode = {[decalID1] = true, ...}
+
+-- Every decal that ends is destroyed from here, once a second (the engine never removes Lua decals itself)
+local expiring = {} -- second = {[decalID] = killCode or false, ...}
+local function ExpireDecal(decalID, seconds, killCode)
+	local due = math.ceil(Spring.GetGameFrame()/30 + seconds)
+	expiring[due] = expiring[due] or {}
+	expiring[due][decalID] = killCode or false
+end
+
+function gadget:GameFrame(n)
+	if n % 30 ~= 0 then return end
+	local due = expiring[n/30]
+	if due then
+		for decalID, killCode in pairs(due) do
+			local group = killCode and killCodes[killCode]
+			if not killCode then
+				Spring.DestroyGroundDecal(decalID)
+			elseif group and group[decalID] then -- not killed already
+				Spring.DestroyGroundDecal(decalID)
+				group[decalID] = nil
+			end
+		end
+		expiring[n/30] = nil
+	end
+end
+
+function gadget:Shutdown()
+	for _, due in pairs(expiring) do
+		for decalID in pairs(due) do
+			Spring.DestroyGroundDecal(decalID)
+		end
+	end
+end
+
+local footTextures -- all decal images the engine loaded
+local function SpawnFootprint(eventID, chassis, isLeft, x, z, fx, fz, length, width, weight)
+	-- only prints this player can see being made, like the engine's own tracks
+	local _, fullView = Spring.GetSpectatingState()
+	if not (fullView or Spring.IsPosInLos(x, Spring.GetGroundHeight(x, z), z, Spring.GetMyAllyTeamID())) then return end
+	if not footTextures then
+		footTextures = {}
+		for _, name in pairs(Spring.GetGroundDecalTextures(true) or {}) do footTextures[name] = true end
+	end
+	local texture = "foot_" .. chassis
+	local sided = texture .. (isLeft and "_l" or "_r")
+	texture = footTextures[sided] and sided or footTextures[texture] and texture or "foot_generic"
+	if not footTextures[texture] then return end
+	local decalID = Spring.CreateGroundDecal()
+	if not decalID then return end
+	Spring.SetGroundDecalTexture(decalID, texture, true)
+	-- half length forward (l) and half width to the right (w); the image's left edge is the heel, its top the left side
+	local lx, lz = fx * length/2 * FOOTPRINT_MARGIN, fz * length/2 * FOOTPRINT_MARGIN
+	local wx, wz = -fz * width/2 * FOOTPRINT_MARGIN, fx * width/2 * FOOTPRINT_MARGIN
+	Spring.SetGroundDecalQuadPosAndHeight(decalID,
+		x - lx - wx, z - lz - wz, -- top left
+		x + lx - wx, z + lz - wz, -- top right
+		x + lx + wx, z + lz + wz, -- bottom right
+		x - lx + wx, z - lz + wz) -- bottom left
+	Spring.SetGroundDecalAlpha(decalID, FOOTPRINT_ALPHA, FOOTPRINT_ALPHA/FOOTPRINT_LIFE)
+	-- tint alpha 0.5 is neutral; the decal's own alpha stays in charge of the fade
+	local strength = FOOTPRINT_LIGHT + (FOOTPRINT_HEAVY - FOOTPRINT_LIGHT) * weight
+	Spring.SetGroundDecalTint(decalID, 0.5, 0.5, 0.5, 0.5 * strength)
+	ExpireDecal(decalID, FOOTPRINT_LIFE)
+end
 
 local function SpawnDecal(eventID, decalName, x, z, decalSize, angle, killCode)
 	--Spring.Echo("UNSYNCED SpawnDecal", eventID, decalName, x, z, decalSize)
 	local decalID = Spring.CreateGroundDecal()
 	killCode = killCode or decalName
 	killCodes[killCode] = killCodes[killCode] or {} 
-	table.insert(killCodes[killCode], decalID)
 	
 	if decalID then
+		killCodes[killCode][decalID] = true
 		local decalInfo = decalDefs[decalName]
 		decalSize = decalSize or decalInfo.size
 		-- Initialize textures
@@ -239,7 +320,7 @@ local function SpawnDecal(eventID, decalName, x, z, decalSize, angle, killCode)
 			-- schedule a fade out
 			GG.Delay.DelayCall(Spring.SetGroundDecalAlpha, {decalID, 1, 1/duration.fadeOut}, ((duration.fadeIn or 0) + duration.stable)*30)
 			--GG.Delay.DelayCall(Spring.Echo, {"SetGroundDecalAlpha"}, ((duration.fadeIn or 0) + duration.stable)*30)
-			GG.Delay.DelayCall(Spring.DestroyGroundDecal, {decalID}, ((duration.fadeIn or 0) + duration.stable + duration.fadeOut)*30)
+			ExpireDecal(decalID, (duration.fadeIn or 0) + duration.stable + duration.fadeOut, killCode)
 			--GG.Delay.DelayCall(Spring.Echo,  {"DestroyGroundDecal"}, ((duration.fadeIn or 0) + duration.stable + duration.fadeOut)*30)
 		end
 	end
@@ -248,7 +329,7 @@ end
 local function KillDecals(eventID, killCode)
 	local toKill = killCode and killCodes[killCode]
 	if toKill then
-		for i, decalID in pairs(toKill) do
+		for decalID in pairs(toKill) do
 			Spring.DestroyGroundDecal(decalID)
 		end
 		killCodes[killCode] = nil
@@ -260,6 +341,7 @@ end
 function gadget:Initialize()
 	gadgetHandler:AddSyncAction("SPAWNDECAL", SpawnDecal)
 	gadgetHandler:AddSyncAction("KILLDECAL", KillDecals)
+	gadgetHandler:AddSyncAction("SPAWNFOOTPRINT", SpawnFootprint)
 end
 
 end

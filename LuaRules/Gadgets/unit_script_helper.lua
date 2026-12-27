@@ -96,6 +96,23 @@ local function GetMechLegs(unitID, pieceMap, pieceInfos)
 		end
 		return nil
 	end
+	-- the foot's outline seen from above, in model space, for the footprints: centre x/z, length, width
+	local function FootBox(names)
+		local x1, x2, z1, z2 = math.huge, -math.huge, math.huge, -math.huge
+		local function Add(name)
+			local inf = pieceInfos[name]
+			if not (inf and inf.offset and inf.min and inf.max) then return end
+			if not inf.isEmpty then
+				local x, _, z = RestPos(name)
+				x1, x2 = math.min(x1, x + inf.min[1]), math.max(x2, x + inf.max[1])
+				z1, z2 = math.min(z1, z + inf.min[3]), math.max(z2, z + inf.max[3])
+			end
+			for _, c in ipairs(Children(name)) do Add(c) end
+		end
+		for _, name in ipairs(names) do Add(name) end
+		if x2 <= x1 or z2 <= z1 then return nil end
+		return {x = (x1 + x2) / 2, z = (z1 + z2) / 2, length = z2 - z1, width = x2 - x1}
+	end
 	local function BuildLeg(side)
 		local upperName = side .. "upperleg"
 		if not pieceMap[upperName] then return nil end
@@ -113,10 +130,15 @@ local function GetMechLegs(unitID, pieceMap, pieceInfos)
 		end
 		if not footName then return nil end
 		leg.foot = pieceMap[footName]
+		local footPieces = {footName}
 		for _, c in ipairs(Children(lowerName)) do -- other toes hanging off the shin (e.g. Enfield) stay level too
 			local lc = c:lower()
-			if c ~= footName and (lc:find("toe") or lc:find("foot")) then leg.footExtras[#leg.footExtras + 1] = pieceMap[c] end
+			if c ~= footName and (lc:find("toe") or lc:find("foot")) then
+				leg.footExtras[#leg.footExtras + 1] = pieceMap[c]
+				footPieces[#footPieces + 1] = c
+			end
 		end
+		leg.footBox = FootBox(footPieces)
 		local hx, hy, hz = RestPos(upperName)
 		local _, ky, kz = RestPos(lowerName)
 		local fx, fy, fz = RestPos(footName)
