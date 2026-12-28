@@ -39,8 +39,8 @@ GAIT = {
 	-- lift         = 0.17,  -- swing foot height, x H (auto: 0.2 at 20t .. 0.15 at 100t)
 	-- runLift      = 1.4,   -- lift multiplier at full run
 	-- turnLift     = 0.6,   -- lift multiplier when stepping round on the spot
-	-- footRoll     = 16,    -- degrees of heel-to-toe roll during a step
-	-- toeCurl      = 12,    -- degrees the front toes curl while the foot is in the air
+	 footRoll     = 26,    -- degrees of heel-to-toe roll during a step
+	 toeCurl      = 22,    -- degrees the front toes curl while the foot is in the air
 	-- stompSound   = "stomp",      -- sound at each footfall (false for none)
 	-- stompCEG     = "stomp_dust", -- effect at each footfall (false for none)
 
