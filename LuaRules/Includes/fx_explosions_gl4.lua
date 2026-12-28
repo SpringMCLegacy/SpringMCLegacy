@@ -15,8 +15,12 @@
 -- so smoke is shaded by the map's real sun, and the fire gets its colour here.
 --
 -- Drawn in two passes over a copy of the screen and its depth:
---   1. light: brightens ground, units and buildings around the blast
+--   1. light: brightens ground, units and buildings around the blast, and darkens them where its
+--      smoke keeps the sun off
 --   2. dust haze, fireball, clods, sparks, glow; all fade out softly where they meet the ground
+--
+-- To sit in the scene and not on top of it, smoke and dust take their light from the map: its sun and
+-- sky, the shadows of hills and units, and the colour of the ground below, thrown back up at them.
 --
 -- An effect with a beam entry (the orbital laser) is a burn that goes on for as long as its weapon
 -- keeps hitting: the beam down from the sky, the glare where it lands and embers rising round it.
@@ -42,8 +46,11 @@ local rand = math.random
 
 local MAX_EXPLOSIONS = 400 -- at once; past this the oldest go first
 local RING, CLODS, SPARKS = 44, 14, 48 -- quads per explosion for each part
+local SKIRT = 9 -- how many of the dust sprites lie in front of the fireball, over its foot
 local MAX_BEAMS, EMBERS = 8, 56 -- burning at once, embers for each
 local MAX_FALLING = 40 -- rounds on their way down
+local HALO = 0.35 -- strength of the glow in the air round a fireball, 0 to 1
+local SHADOW = 0.9 -- how dark the shadow of the smoke is, 0 to 1
 local CRISP = 0.5 -- edges and contrast of fire and smoke, 0 to 1: 0 is soft, as baked, 1 is hard
 local MAX_ARCS = 240 -- bolts of lightning, short ones round a hit included
 local MAX_SHEATHS = 100 -- shots with plasma round them
@@ -84,6 +91,7 @@ uniform sampler2D heightMap;
 uniform sampler2D miniMap;
 
 //__ENGINEUNIFORMBUFFERDEFS__
+//__SHADOWDEFS__
 
 out DataVS {
 	vec4 uv;          // xy: 0..1 across the quad, z: sheet frame, w: view depth
@@ -93,18 +101,29 @@ out DataVS {
 	flat vec3 blastColor;
 	flat vec4 look;   // part, sheet, age 0..1, heat
 	flat float softness;
+	float sunlit;     // share of the sun that gets here past hills and units
+	flat vec3 ground; // colour of the ground below
 };
 #if LIGHT == 1
 out LightVS {
 	flat vec4 lightPos; // start, radius
 	flat vec3 lightEnd; // same as the start for a point
 	flat vec3 lightColor;
+	flat vec4 smokeLow;  // the smoke that casts a shadow, as two soft balls: centre, radius
+	flat vec4 smokeHigh;
+	flat vec2 kind;      // how thick that smoke is, 1 for a blast with a fireball
 };
 #endif
 
 float hash(float n) { return fract(sin((n + shape.z * 91.7) * 12.9898) * 43758.5453); }
 float GroundAt(vec2 xz) { return max(textureLod(heightMap, heightmapUVatWorldPos(xz), 0.0).x, 0.0); }
 void Hide() { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }
+
+// How far the wind has carried the top of the smoke; its foot stays where it is.
+vec3 Drift(float a) {
+	float speed = length(windInfo.xz);
+	return speed > 0.01 ? vec3(windInfo.x, 0.0, windInfo.z) / speed * min(speed * 0.05, 0.7) * shape.x * a : vec3(0.0);
+}
 
 // strength of the blast's own light, 1 at the start
 float Burn(float age) {
@@ -132,6 +151,8 @@ void main()
 	blastColor = light.rgb;
 	look = vec4(corner.w, shape.w, 0.0, extra.z);
 	softness = 1.0;
+	sunlit = 1.0;
+	ground = vec3(0.5);
 
 	float age = timeInfo.x + timeInfo.w - posStart.w;
 	float R = shape.x;
@@ -140,26 +161,43 @@ void main()
 	if (age < 0.0) { Hide(); return; }
 
 	#if LIGHT == 1
-		if (amounts.x > 0.0 && age >= amounts.x) { Hide(); return; }
-		lightPos = vec4(posStart.xyz + vec3(0.0, R * 0.55 * misc.x, 0.0), light.w);
+		bool burning = amounts.x <= 0.0 || age < amounts.x;
+		float a = age / max(shape.y, 1.0);
+		bool smoking = misc.x < 1.5 && R > 0.0 && a < 1.0;
+		if (!burning && !smoking) { Hide(); return; }
+		lightPos = vec4(posStart.xyz + vec3(0.0, R * 0.55 * misc.x, 0.0), burning ? light.w : 1.0);
 		lightEnd = lightPos.xyz;
+		kind = vec2(0.0, misc.x < 1.5 && R > 0.0 ? 1.0 : 0.0);
+		smokeLow = smokeHigh = vec4(lightPos.xyz, 1.0);
+		if (smoking) {
+			float grown = 1.0 - exp(-10.0 * a);
+			vec3 drift = Drift(a);
+			if (misc.x > 0.5) {
+				smokeLow = vec4(posStart.xyz + vec3(0.0, R * 0.5, 0.0) + drift * 0.25, R * 0.80 * grown);
+				smokeHigh = vec4(posStart.xyz + vec3(0.0, R * (0.5 + 0.9 * grown), 0.0) + drift * 0.7, R * 0.65 * grown);
+			} else {
+				smokeLow = smokeHigh = vec4(posStart.xyz + drift * 0.5, R * 0.85 * grown);
+			}
+			kind.x = mix(0.68, 1.0, smoothstep(8.0, 60.0, R)) * smoothstep(0.0, 0.08, a) * (1.0 - smoothstep(0.30, 0.95, a));
+		}
 		if (misc.x > 1.5) {
 			float left = amounts.x > 0.0 ? 1.0 - age / amounts.x : 1.0;
 			lightColor = light.rgb * left * left;
 			lightPos.xyz = posStart.xyz + (misc.x > 2.5 ? extra.xyz * age : vec3(0.0));
 			lightEnd = lightPos.xyz + (misc.x > 2.5 ? vec3(0.0) : extra.xyz);
 		} else {
-			lightColor = light.rgb * Burn(age);
+			lightColor = burning ? light.rgb * Burn(age) : vec3(0.0);
 		}
-		// the part of the screen the light can reach: a box along the line between its two ends
+		// the part of the screen the light or the shadow can reach: a box along the line between its two ends
+		float reach = max(lightPos.w, smoking ? R * 5.0 : 0.0);
 		vec4 c0 = cameraViewProj * vec4(lightPos.xyz, 1.0), c1 = cameraViewProj * vec4(lightEnd, 1.0);
-		if (max(c0.w, c1.w) < -light.w) { Hide(); return; } // behind the camera
+		if (max(c0.w, c1.w) < -reach) { Hide(); return; } // behind the camera
 		vec2 ndc = corner.xy;
-		if (min(c0.w, c1.w) > light.w * 1.2) { // else the camera is inside it: the whole screen
+		if (min(c0.w, c1.w) > reach * 1.2) { // else the camera is inside it: the whole screen
 			vec2 view = vec2(cameraProj[1][1] / cameraProj[0][0], 1.0); // to square units
 			vec2 p0 = c0.xy / c0.w * view, p1 = c1.xy / c1.w * view;
-			float r0 = 1.25 * light.w * cameraProj[1][1] / sqrt(c0.w * c0.w - light.w * light.w);
-			float r1 = 1.25 * light.w * cameraProj[1][1] / sqrt(c1.w * c1.w - light.w * light.w);
+			float r0 = 1.25 * reach * cameraProj[1][1] / sqrt(c0.w * c0.w - reach * reach);
+			float r1 = 1.25 * reach * cameraProj[1][1] / sqrt(c1.w * c1.w - reach * reach);
 			vec2 along = length(p1 - p0) > 0.0001 ? normalize(p1 - p0) : vec2(1.0, 0.0);
 			vec2 p = (corner.x < 0.0 ? p0 - along * r0 : p1 + along * r1) + vec2(-along.y, along.x) * corner.y * max(r0, r1);
 			ndc = p / view;
@@ -176,6 +214,7 @@ void main()
 	vec3 ax = camRight, ay = camUp;
 
 	vec3 earth = textureLod(miniMap, clamp(center.xz / mapSize.xy, 0.0, 1.0), 3.0).rgb;
+	ground = earth;
 
 	if (part == 1) { // ---- dust rolling out along the ground: many big, faint sprites, so no single one shows
 		float reach = amounts.w;
@@ -187,9 +226,14 @@ void main()
 		float s = reach * (0.24 + 0.26 * hash(n + 11.0)) * (0.5 + 1.0 * sqrt(a));
 		size = vec2(s, s * 0.68); // it hugs the ground
 		center.xz += vec2(cos(ang), sin(ang)) * d;
+		if (n < SKIRT) { // these lie over the foot of the fireball, so that it stands in the dust
+			vec2 near = normalize(camBack.xz + 0.0001);
+			vec2 off = center.xz - posStart.xz;
+			center.xz = posStart.xz + (off - near * min(dot(off, near), 0.0) * 2.0) * 0.55 + near * R * 0.45;
+		}
 		center.y = GroundAt(center.xz) + size.y * (0.25 + 0.35 * a);
 		roll = (hash(n + 5.0) - 0.5) * 0.7;
-		tint.rgb = mix(earth * 1.22 + 0.04, vec3(0.76, 0.66, 0.56), 0.35);
+		tint.rgb = mix(earth * 1.14 + 0.02, vec3(0.76, 0.66, 0.56), 0.15);
 		tint.a = 0.40 * smoothstep(0.0, 0.14, a) * pow(1.0 - a, 1.3);
 		push = s * 0.6;
 		softness = s * 0.8;
@@ -207,7 +251,7 @@ void main()
 		ay = camUp * cos(roll) - camRight * sin(roll);
 		if (shape.w < 1.5) center += ay * h * 0.56; // ground zero sits this far below the middle of the sheet
 		uv.z = SheetFrame(a);
-		tint = vec4(extra.y * mix(vec3(1.0), earth * 2.2 + 0.15, 0.35 * misc.x), mix(0.68, 1.0, smoothstep(8.0, 60.0, R))); // blasts on the ground carry some of it up
+		tint = vec4(extra.y * mix(vec3(1.0), earth * 2.2 + 0.15, mix(0.35, 0.52, a) * misc.x), mix(0.68, 1.0, smoothstep(8.0, 60.0, R))); // blasts on the ground carry some of it up
 		push = h * 0.85;
 		softness = h * (0.30 - 0.10 * CRISP);
 		look.z = a;
@@ -253,6 +297,7 @@ void main()
 		if (misc.x > 0.5) center.y += R * 0.45;
 		size = vec2(extra.w * (0.8 + 0.35 * (1.0 - flash)));
 		tint = vec4(light.rgb / max(max(light.r, light.g), max(light.b, 0.001)) * glow, flash);
+		if (R > 0.0) tint *= HALO; // the light it casts does the work; hits without a fireball are all glow
 		push = extra.w * 0.45;
 		softness = extra.w * 0.25;
 	}
@@ -276,9 +321,29 @@ void main()
 	size *= (dist - push) / dist;
 
 	vec3 pos = center + ax * corner.x * size.x + ay * corner.y * size.y;
+	if (part == 1) {
+		sunlit = SunAt(posStart.xyz + vec3(center.x - posStart.x, 2.0, center.z - posStart.z));
+	} else if (part == 2) {
+		float up = max((corner.y + 0.56 * misc.x) * R * 1.2, R * 0.15 - (1.0 - misc.x) * R);
+		vec3 at = posStart.xyz + vec3(0.0, up, 0.0);
+		sunlit = (SunAt(at) + SunAt(at + camRight * R * 0.6) + SunAt(at - camRight * R * 0.6)) / 3.0;
+		pos += Drift(look.z) * max(corner.y * 0.5 + 0.4, 0.0) * (dist - push) / dist;
+	}
 	uv.x = corner.x * flip * 0.5 + 0.5;
 	uv.w = -(cameraView * vec4(pos, 1.0)).z;
 	gl_Position = cameraViewProj * vec4(pos, 1.0);
+}
+]]
+
+local shadowDefs = [[
+uniform sampler2DShadow shadowTex;
+uniform float haveShadows;
+// 1 where the sun gets to, 0 in the shadow of a hill or a unit
+float SunAt(vec3 p) {
+	if (haveShadows < 0.5) return 1.0;
+	vec2 at = (shadowView * vec4(p, 1.0)).xy + 0.5;
+	if (any(lessThan(at, vec2(0.0))) || any(greaterThan(at, vec2(1.0)))) return 1.0;
+	return textureLod(shadowTex, vec3(at, (shadowView * vec4(p, 1.0)).z), 0.0);
 }
 ]]
 
@@ -304,13 +369,25 @@ local fsLightSrc = [[
 uniform sampler2D screenTex;
 //__DEPTHDEFS__
 //__ENGINEUNIFORMBUFFERDEFS__
+//__SHADOWDEFS__
 
 in LightVS {
 	flat vec4 lightPos;
 	flat vec3 lightEnd;
 	flat vec3 lightColor;
+	flat vec4 smokeLow;
+	flat vec4 smokeHigh;
+	flat vec2 kind;
 };
-out vec4 fragColor;
+out vec4 fragColor; // light to add, share of the scene to take away
+
+// how much smoke the sun shines through on its way to P
+float Smoke(vec4 ball, vec3 P) {
+	vec3 to = ball.xyz - P;
+	float ahead = dot(to, sunDir.xyz);
+	vec3 off = to - sunDir.xyz * ahead;
+	return exp(-dot(off, off) / max(ball.w * ball.w, 0.01) * 1.3) * smoothstep(-0.5, 0.5, ahead / max(ball.w, 0.1));
+}
 
 vec3 WorldAt(ivec2 p) {
 	vec2 ndc = (vec2(p) + 0.5) / vec2(textureSize(depthTex, 0)) * 2.0 - 1.0;
@@ -325,7 +402,7 @@ void main()
 	vec3 line = lightEnd - lightPos.xyz;
 	vec3 toLight = lightPos.xyz + line * clamp(dot(P - lightPos.xyz, line) / max(dot(line, line), 0.001), 0.0, 1.0) - P;
 	float d = length(toLight);
-	if (d >= lightPos.w) discard;
+	if (d >= lightPos.w && kind.x < 0.004) discard;
 
 	// surface direction from the depth, taking the nearer neighbour on each side so edges stay clean
 	vec3 r = WorldAt(p + ivec2(1, 0)) - P, l = P - WorldAt(p - ivec2(1, 0));
@@ -336,11 +413,26 @@ void main()
 
 	float ndl = max(dot(N, toLight / max(d, 0.001)) * 0.8 + 0.2, 0.0);
 	float x = d / lightPos.w;
-	float fall = (1.0 - x * x);
-	fall = fall * fall / (1.0 + 9.0 * x * x);
+	float fall = max(1.0 - x * x, 0.0);
+	fall = fall * fall / (1.0 + mix(9.0, 14.0, kind.y) * x * x);
 	vec3 scene = texelFetch(screenTex, p, 0).rgb;
 	vec3 lit = lightColor * ndl * fall;
-	fragColor = vec4(lit * (scene * 2.2 + 0.09), 0.0); // the constant lets a coloured light show on ground of another colour
+	vec3 bySun = sunDiffuseMap.rgb * max(dot(N, sunDir.xyz), 0.0);
+	float open = kind.y > 0.5 ? SunAt(P + N * 4.0) : 1.0;
+	// what is dark for lack of sun is not a dark colour: an explosion lights that up as well
+	vec3 day = clamp(bySun * open + sunAmbientMap.rgb, 0.3, 1.0);
+	lit *= scene * 2.2 / mix(vec3(1.0), day, kind.y) + mix(0.09, 0.03, kind.y); // the constant lets a coloured light show on ground of another colour
+	// an explosion's light levels off near white, so the ground keeps its texture
+	lit = mix(lit, lit / (1.0 + 0.55 * max(lit.r, max(lit.g, lit.b))), kind.y);
+
+	float shade = 0.0;
+	if (kind.x > 0.004) {
+		float smoke = 1.0 - exp(-3.5 * kind.x * (Smoke(smokeLow, P) + Smoke(smokeHigh, P)));
+		smoke *= 1.0 - smoothstep(2.5, 5.0, length(P - smokeLow.xyz) / max(smokeLow.w, 0.1) * 0.8);
+		float share = dot(bySun, vec3(1.0)) / max(dot(bySun + sunAmbientMap.rgb, vec3(1.0)), 0.01);
+		shade = smoke * share * SHADOW * open; // nothing to take away where it is in shadow already
+	}
+	fragColor = vec4(lit, shade);
 }
 ]]
 
@@ -368,6 +460,8 @@ in DataVS {
 	flat vec3 blastColor;
 	flat vec4 look;
 	flat float softness;
+	float sunlit;
+	flat vec3 ground;
 };
 out vec4 fragColor; // premultiplied: alpha 0 adds light, alpha 1 covers
 
@@ -420,7 +514,7 @@ void main()
 		vec2 w = q * 1.5 + look.y;
 		float wisps = Noise(w + look.z * 0.8) * 0.6 + Noise(w * 2.3 - look.z * 1.3) * 0.4;
 		float al = tint.a * soft * body * (0.35 + 1.3 * wisps);
-		vec3 lit = tint.rgb * (sunDiffuseMap.rgb * (0.35 + 0.65 * max(sunDir.y, 0.0)) + sunAmbientMap.rgb * 0.8);
+		vec3 lit = tint.rgb * (sunDiffuseMap.rgb * sunlit * (0.30 + 0.60 * max(sunDir.y, 0.0)) + sunAmbientMap.rgb * 0.8);
 		lit += tint.rgb * blastColor * blastLight * 0.35;
 		fragColor = vec4(lit * al, al);
 	} else if (part == 2) {
@@ -439,23 +533,33 @@ void main()
 		float cut = clamp(whole + grain * 0.75 * (1.0 - whole), 0.0, 1.0);
 		cut = smoothstep(0.04, 0.86, cut) * smoothstep(0.0, 0.10, whole); // a tighter edge
 		cut = mix(whole, cut, CRISP);
+		float veil = grain;
 		grain *= CRISP;
 		a *= cut / whole;
 		b.rgb *= cut / whole;
 		a.rgb *= 1.0 + grain * 0.5;
 		b.rgb *= 1.0 + grain * 0.5;
 
-		vec3 sun = sunDiffuseMap.rgb * SixWay(a, b, normalize(sunLocal));
+		vec3 sun = sunDiffuseMap.rgb * sunlit * SixWay(a, b, normalize(sunLocal));
 		float open = (a.r + a.b + b.r + b.b) * 0.17 + a.g * 0.32 + b.g * 0.0;
-		vec3 smoke = tint.rgb * (sun * 1.5 + sunAmbientMap.rgb * open * 0.75);
+		vec3 bounce = ground * (sunDiffuseMap.rgb * max(sunDir.y, 0.0) * mix(0.5, 1.0, sunlit) + sunAmbientMap.rgb) * b.g; // off the ground below
+		vec3 smoke = tint.rgb * (sun * 1.5 + sunAmbientMap.rgb * open * 0.75 + bounce * 0.55);
 
 		// smoke thins from its edges inward as it ages
 		float keep = tint.a * soft;
 		float thin = smoothstep(0.25, 0.9, look.z);
-		keep *= mix(1.0, smoothstep(0.0, 0.9, a.a), thin) * (1.0 - smoothstep(0.38, 1.0, look.z));
+		keep *= mix(1.0, smoothstep(0.0, 0.9, a.a), thin);
+		// and comes apart in wisps, where it would otherwise fade like a picture
+		float gone = smoothstep(0.30, 1.0, look.z);
+		float wisp = Noise(q * 3.0 + look.w + vec2(0.0, -look.z * 1.5)) * 0.65 + (veil + 0.5) * 0.35;
+		keep *= smoothstep(gone * 1.5 - 0.9, gone * 1.5 - 0.2, wisp) * (1.0 - 0.75 * gone) * (1.0 - smoothstep(0.9, 1.0, look.z));
+		// the foot loses itself in the dust
+		if (look.y < 1.5) keep *= mix(1.0, mix(0.25, 1.0, smoothstep(0.16, 0.36, uv.y + veil * 0.16)), smoothstep(0.04, 0.16, look.z));
 		float heat = -log(max(1.0 - b.a, 0.004)) / 1.5;
 		heat *= mix(1.0, mix(0.74, 1.12, smoothstep(0.03, 0.6, heat + grain * 0.35)), CRISP); // dark creases between bright billows
+		heat *= mix(1.0, smoothstep(-0.28, 0.20, veil), 0.6 * smoothstep(0.0, 0.12, look.z)); // soot drawn over it as it cools
 		vec3 fire = FireColor(heat * look.w);
+		fire = mix(fire, vec3(dot(fire, vec3(0.30, 0.59, 0.11))), 0.05);
 		fragColor = vec4(smoke * keep + fire * min(soft * 1.5, 1.0), a.a * keep);
 	} else if (part == 3) {
 		float ang = atan(q.y, q.x);
@@ -1195,9 +1299,10 @@ local function MakeShader(fs, light, uniformInt, name, vs)
 	local LuaShader = gl.LuaShader
 	local engineDefs = LuaShader.GetEngineUniformBufferDefs()
 	local clip01 = (not Platform or Platform.glSupportClipSpaceControl) and "1" or "0"
-	local defines = LuaShader.CreateShaderDefinesString({ LIGHT = light, CRISP = string.format("%.3f", CRISP), DEPTH_CLIP01 = clip01, RING = RING, COIL = COIL, SHELL = SHELL })
+	local defines = LuaShader.CreateShaderDefinesString({ LIGHT = light, CRISP = string.format("%.3f", CRISP), HALO = string.format("%.3f", HALO), SHADOW = string.format("%.3f", SHADOW), DEPTH_CLIP01 = clip01, RING = RING, SKIRT = SKIRT, COIL = COIL, SHELL = SHELL })
 	local function Fill(src)
 		src = src:gsub("//__DEPTHDEFS__", function() return depthDefs end)
+		src = src:gsub("//__SHADOWDEFS__", function() return shadowDefs end)
 		src = src:gsub("//__ENGINEUNIFORMBUFFERDEFS__", function() return engineDefs end)
 		src = src:gsub("//__DEFINES__", function() return defines end)
 		return src
@@ -1232,10 +1337,10 @@ function Explosions.Init(fxConfigs)
 	end
 	IVT = gl.InstanceVBOTable
 
-	lightShader = MakeShader(fsLightSrc, 1, { screenTex = 8, depthTex = 9 }, "MCL Explosion Light GL4")
+	lightShader = MakeShader(fsLightSrc, 1, { screenTex = 8, depthTex = 9, shadowTex = 6 }, "MCL Explosion Light GL4")
 	shader = MakeShader(fsSrc, 0, {
 		ground1A = 0, ground1B = 1, ground2A = 2, ground2B = 3, airA = 4, airB = 5,
-		depthTex = 9, heightMap = 10, miniMap = 11,
+		depthTex = 9, heightMap = 10, miniMap = 11, shadowTex = 6,
 	}, "MCL Explosions GL4")
 	beamShader = MakeShader(fsBeamSrc, 0, { depthTex = 9 }, "MCL Orbital Beam GL4", vsBeamSrc)
 	arcShader = MakeShader(fsArcSrc, 0, { depthTex = 9 }, "MCL Lightning GL4", vsArcSrc)
@@ -1248,8 +1353,8 @@ function Explosions.Init(fxConfigs)
 
 	-- the light's quad first, then the parts in the order they are drawn
 	local verts = {}
-	local function Quads(part, count)
-		for i = 0, count - 1 do
+	local function Quads(part, count, first)
+		for i = first or 0, count - 1 do
 			for _, c in ipairs({ { -1, -1 }, { 1, -1 }, { 1, 1 }, { 1, 1 }, { -1, 1 }, { -1, -1 } }) do
 				verts[#verts + 1] = c[1]
 				verts[#verts + 1] = c[2]
@@ -1259,9 +1364,10 @@ function Explosions.Init(fxConfigs)
 		end
 	end
 	Quads(0, 1)
-	Quads(1, RING)
+	Quads(1, RING, SKIRT)
 	Quads(3, CLODS)
 	Quads(2, 1)
+	Quads(1, SKIRT)
 	Quads(4, SPARKS)
 	Quads(5, 1)
 	numVertices = #verts / 4
@@ -1802,9 +1908,13 @@ function Explosions.Draw()
 	gl.Texture(10, "$heightmap")
 	gl.Texture(11, "$minimap")
 
+	local shadows = Spring.HaveShadows()
+	if shadows then gl.Texture(6, "$shadow") end
+
 	gl.DepthTest(false)
-	gl.Blending(GL.ONE, GL.ONE)
+	gl.Blending(GL.ONE, GL.ONE_MINUS_SRC_ALPHA)
 	lightShader:Activate()
+	lightShader:SetUniform("haveShadows", shadows and 1 or 0)
 	if count > 0 then instances.VAO:DrawArrays(GL.TRIANGLES, 6, 0, count, 0) end
 	if lights > 0 then lightInstances.VAO:DrawArrays(GL.TRIANGLES, 6, 0, lights, 0) end
 	lightShader:Deactivate()
@@ -1814,6 +1924,7 @@ function Explosions.Draw()
 		gl.Blending(GL.ONE, GL.ONE_MINUS_SRC_ALPHA)
 		for i = 1, #TEXTURES do gl.Texture(i - 1, TEXTURES[i]) end
 		shader:Activate()
+		shader:SetUniform("haveShadows", shadows and 1 or 0)
 		instances.VAO:DrawArrays(GL.TRIANGLES, numVertices - 6, 6, count, 0)
 		shader:Deactivate()
 	end
