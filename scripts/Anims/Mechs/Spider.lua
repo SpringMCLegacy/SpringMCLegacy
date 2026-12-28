@@ -22,15 +22,15 @@ GAIT = {
 	--                       -- (auto: 0.7 normal knees, 0 bird legs)
 	-- bob          = 0.12,  -- hip drop from mid-step to footfall, x H; bigger also allows longer steps
 	--                       -- (auto: 0.11 at 20t .. 0.14 at 100t)
-	 bobScale     = 0.75,     -- multiplies bob
+	 bobScale     = 1,     -- multiplies bob
 	-- runBob       = 2.4,   -- running step length, as a multiple of bob's drop
-	 sweep        = 50,    -- degrees a leg may swing forward/back of straight down (x1.25 running)
+	 sweep        = 60,    -- degrees a leg may swing forward/back of straight down (x1.25 running)
 	--                       -- (auto: 40 normal knees, 30 bird legs)
 	-- flat         = 0,     -- 0..1 how level the hip stays through a step; higher bends the knees more
 	--                       -- (auto: 0 normal knees, 0.75 bird legs)
 	 pushBack     = 0.25,  -- at a run, how much further behind the hip the foot pushes off, x R
 	-- toeOff       = 0.12,  -- at a run, how high the heel lifts on push-off, x R
-	hop          = 0.3,  -- how high the body floats between running strides, x H
+	hop          = 0.1,  -- how high the body floats between running strides, x H
 	-- roll         = 2,     -- degrees the torso sways over the planted leg (auto: 1.5 .. 3)
 	-- rollSign     = 1,     -- set to -1 if the torso sways away from the planted leg
 	-- lean         = 1,     -- degrees of forward lean at full speed (auto: 1.5 .. 0.75)
@@ -39,7 +39,7 @@ GAIT = {
 	 lift         = 0.3,  -- swing foot height, x H (auto: 0.2 at 20t .. 0.15 at 100t)
 	-- runLift      = 1.4,   -- lift multiplier at full run
 	-- turnLift     = 0.6,   -- lift multiplier when stepping round on the spot
-	-- footRoll     = 16,    -- degrees of heel-to-toe roll during a step
+	 footRoll     = 26,    -- degrees of heel-to-toe roll during a step
 	-- toeCurl      = 12,    -- degrees the front toes curl while the foot is in the air
 	-- stompSound   = "stomp",      -- sound at each footfall (false for none)
 	-- stompCEG     = "stomp_dust", -- effect at each footfall (false for none)
