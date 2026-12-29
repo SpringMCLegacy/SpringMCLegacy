@@ -147,6 +147,9 @@ function gadget:AllowCommand(unitID, unitDefID, teamID, cmdID, cmdParams, cmdOpt
 		end
 	elseif cmdID == CMD_TURN then
 		--Spring.Echo("CMD_TURN Allow")
+		if turning[unitID] and not turning[unitID].numFrames and not cmdOptions["shift"] then
+			turning[unitID] = nil -- left over from a turn that was broken off, it would swallow this one
+		end
 		return ud.customParams.hasturnbutton
 	end
 	return true
