@@ -67,9 +67,9 @@ local artyWeaponInfo = {
 	},
 	[2] = { -- NPPC
 		id 			= WeaponDefNames["nppc"].id,
-		burst		= 4,
+		burst		= 5,
 		reload		= 3.5 * 30,
-		salvo 		= 4,
+		salvo 		= 3,
 		cooldown	= 75 * 30,
 		delay		= 10 * 30,
 		area		= STRIKE_AREAS.uplink_nppc,
@@ -185,6 +185,7 @@ end
 function gadget:UnitUnloaded(unitID, unitDefID, teamID, transportID, transportTeam)
 	if unitDefID == UPLINK_ID then
 		artyCanFire[teamID] = Spring.GetGameFrame()
+		SetTeamRulesParam(teamID, "UPLINK_ARTILLERY", artyCanFire[teamID])
 	end
 end
 
