@@ -1268,7 +1268,12 @@ void main(void){
 		float selectedness = teamCol.a;
 		
 		//selectedness = 0.0;
-		if (selectedness > 0.25){
+		if (selectedness > 3.5) {
+			// third-person mouseover of a unit out of sight: 4 = on sensors, 5 = not (dimmer, no colour)
+			float rim = clamp(1.0 - abs(dot(worldNormal, V)), 0.0, 1.0);
+			outColor.rgb += (selectedness < 4.5) ? vec3(1.0, 0.12, 0.08) * (0.22 + 0.9 * rim * rim) : vec3(0.05 + 0.22 * rim * rim);
+		}
+		else if (selectedness > 0.25){
 			float inselection = (selectedness == 1.0 || selectedness == 3.0) ? 1.0 : 0.0;
 			float mouseovered = (selectedness > 1.5 ) ? 1.0 : 0.0;
 			float allyselected = step(abs(fract(selectedness) - 0.5), 0.25);

@@ -12,7 +12,8 @@
 --      W / S   = forward / reverse relative to current chassis heading
 --      A / D   = left / right relative to current chassis heading
 --      Mouse   = world-space torso aim point
---      RMB     = hold for camera look/pan; cancel native Jump Aim
+--      RMB     = hold for camera look/pan, or to zoom in on the pointer in the
+--                third-person view; cancel native Jump Aim
 --      J       = native MCL jump targeting
 --      Space   = jump jets: hold for a full jump, release to drop, pulse to
 --                stay up longer; W/A/S/D steer in the air
@@ -22,7 +23,11 @@
 --      1-7     = select Shooter weapon group (group 1 on entering)
 --      N / 0   = no group; all manageable weapons active
 --      Alt     = hold for Unit Card / weapon-group configuration cursor
+--      H       = hold for the same cursor and to move and resize the panels
+--      F       = third-person view: lock on to the unit under the pointer
 --      R       = native MCL Radar / Stealth state cycle
+--      Shift   = hold to run
+--      Ctrl    = hold to walk at half speed; with Shift: normal speed
 --
 --  Camera:
 --
@@ -35,7 +40,7 @@
 --
 --      * chase camera behind and above the Mech, turning with the torso: the
 --        farther the pointer is from the centre, the faster the view turns
---      * no look/pan: RMB only cancels Jump Aim, screen-edge scrolling is off
+--      * no look/pan: holding RMB zooms in instead, screen-edge scrolling is off
 --      * the aim point is exactly what lies under the pointer: ground, the
 --        depth of the highlighted unit, or a far point when pointing at the sky
 --      * the synced gadget is told which view is active (VIEW), because a point
@@ -55,7 +60,7 @@
 --      SHOOTER45|MOVE|strafe|forward
 --      SHOOTER45|AIM|x|y|z|targetType|targetID
 --      SHOOTER45|FIRE|0/1
---      SHOOTER45|RUN|0/1
+--      SHOOTER45|RUN|1/0/-1     run, normal, walk
 --      SHOOTER45|JUMP|0/1
 --      SHOOTER45|VIEW|0/1
 --      SHOOTER45|EXIT
@@ -390,6 +395,10 @@ local ThirdPerson = {
     PITCH_RESPONSE = 4.0,
     BOOM_RESPONSE = 6.0,
 
+    -- Holding RMB zooms in on the pointer, see GetZoomedLook.
+    FOCUS_ZOOM = 1.5,                  -- magnification while it is held
+    FOCUS_RESPONSE = 9.0,              -- how fast it zooms in and out
+
     SKY_AIM_DISTANCE = 2500,           -- aim depth when pointing at the sky
     MIN_AIM_AHEAD = 120,               -- closest ground aim in front of the Mech
     AIR_ACQUIRE_RADIUS = 110,          -- pixels, replaces AIR_ENEMY_ACQUIRE_RADIUS
@@ -399,8 +408,33 @@ local ThirdPerson = {
 
     EDGE_SCROLL_CONFIGS = {"FullscreenEdgeMove", "WindowedEdgeMove"},
 
+    -- How far the player can see, in elmos from the Mech. The fog widget puts its
+    -- wall of haze there. Up to it cus_gl4.lua draws every unit as its real model,
+    -- on sensors or not; markers, data and locks are for units on sensors only.
+    SIGHT_RANGE = 3000,
+
+    LOCK_TIME = 3.0,                   -- seconds to lock on
+    LOCK_GRACE = 1.0,                  -- seconds off the sensors before it is lost
+    LOCK_KEY = string.byte("f"),
+    SLOT_REACH = 30,                   -- elmos from an outpost slot to what stands on it
+    PICK_SIZE = 0.8,                   -- x unit radius, for units out of sight
+    MARKER_SIZE = 7,                   -- pixels at 1080p, half the triangle's width
+    ICON_SIZE = 10,                    -- pixels at 1080p, half the radar icon's width
+    MARKER_INTERVAL = 0.2,             -- seconds between searches for units to mark
+
+    unseen = {},                       -- unitID -> contact, from cus_gl4.lua
+    marked = {},                       -- units in sight to mark
+    markerTimer = 0,
+    markerIcons = {},                  -- unitDefID -> bitmap, or false for no marker
+    iconTypes = nil,
+    lockID = nil,
+    lockTime = 0,                      -- LOCK_TIME = locked on
+    lockLost = 0,
+
     enabled = false,                   -- kept between uses during one game
     zoom = 3.2,                        -- x height, current zoom
+    focus = 1,                         -- current magnification, up to FOCUS_ZOOM
+    focusHeld = false,                 -- RMB went down over the view
     yaw = 0,
     yawRate = 0,
     pitch = 0,
@@ -539,10 +573,8 @@ local jumpAimActive = false
 local jumpCommandID = nil
 
 -- Shift is a requested run state; synced code only engages native Mech Run()
--- while there is actual forward movement.
-local leftShiftDown = false
-local rightShiftDown = false
-local runRequested = false
+-- while there is actual forward movement. Ctrl asks for half speed.
+local gaitRequested = 0 -- 1 run, 0 normal, -1 walk
 
 -- LMB is a held fire request outside native Jump Aim. The synced gadget owns
 -- weapon targeting and all actual firing legality.
@@ -615,6 +647,10 @@ local ShooterUI = {
     jetsHeld = false,
     groupCount = 7, -- weapon groups 1..7 (mcl_gui_shooter_weapon_groups.lua shows 7 buttons)
     altKey = (KEYSYMS and (KEYSYMS.ALT or KEYSYMS.LALT)) or 0x134,
+    hudKey = string.byte("h"), -- as in LuaUI/rml/mcl_rml.lua
+    radarKey = string.byte("r"),
+    ctrlKeys = { [0x131] = true, [0x132] = true }, -- right, left
+    ctrlHeldOver = false, -- left direct control with Ctrl down
     configMode = false,
 
     -- Actions which must never escape into ordinary RTS command modes while
@@ -738,11 +774,40 @@ function ShooterUI.SetJets(held)
 	)
 end
 
-local function SendRun(enable)
+local function SendRun(gait)
 	spSendLuaRulesMsg(
-		"SHOOTER45|RUN|" ..
-		(enable and "1" or "0")
+		"SHOOTER45|RUN|" .. gait
 	)
+end
+
+-- Shift runs, Ctrl walks, both together cancel out. Asked every frame, so neither
+-- sticks when chat or another window takes the key release.
+function ShooterUI.UpdateGait()
+	local _, ctrl, _, shift = Spring.GetModKeyState()
+	local gait = (shift and 1 or 0) - (ctrl and 1 or 0)
+
+	if Spring.IsUserWriting() then
+		gait = 0
+	end
+
+	if gait ~= gaitRequested then
+		gaitRequested = gait
+		SendRun(gait)
+	end
+end
+
+-- The radar's next state, as its hotkey does. That one only works without Shift
+-- and Ctrl, which are held to run and walk here.
+function ShooterUI.CycleRadar()
+	for _, desc in ipairs(Spring.GetUnitCmdDescs(controlledUnitID) or {}) do
+		local states = desc.params and #desc.params - 1 or 0
+
+		if desc.id == CMD.ONOFF and not desc.disabled and states > 0 then
+			local state = ((tonumber(desc.params[1]) or 0) + 1) % states
+			Spring.GiveOrderToUnit(controlledUnitID, CMD.ONOFF, { state }, {})
+			return
+		end
+	end
 end
 
 
@@ -848,6 +913,8 @@ function ThirdPerson.Begin(yaw)
     ThirdPerson.yawRate = 0
     ThirdPerson.pitch = ThirdPerson.BOOM_PITCH
     ThirdPerson.boom = ThirdPerson.zoom * ThirdPerson.GetMechHeight()
+    ThirdPerson.focus = 1
+    ThirdPerson.focusHeld = false
     ThirdPerson.pointerX = nil         -- starts at the system pointer
     ThirdPerson.systemX = nil
     ThirdPerson.systemY = nil
@@ -921,8 +988,81 @@ function ThirdPerson.GetView()
         dirZ * math.cos(lookPitch)
 end
 
--- Where the current view shows a world point, in pixels right of and above the
--- middle of the screen. Nil if it is not in front of the camera.
+-- Half the height of the view, one elmo away from the camera.
+function ThirdPerson.GetViewScale()
+    return math.tan(math.rad(ThirdPerson.FOV * 0.5)) / ThirdPerson.focus
+end
+
+-- Eases towards the zoom that is asked for. The button's state is polled, so that a
+-- release this widget never hears of can't leave the view zoomed in.
+function ThirdPerson.UpdateFocus(dt)
+    local _, _, _, _, rightButton = spGetMouseState()
+    local wanted = 1
+
+    if not rightButton then
+        ThirdPerson.focusHeld = false
+    end
+
+    if ThirdPerson.focusHeld and not ShooterUI.configMode and not ThirdPerson.jumpAiming then
+        wanted = ThirdPerson.FOCUS_ZOOM
+    end
+
+    ThirdPerson.focus =
+        ThirdPerson.focus +
+        (wanted - ThirdPerson.focus) *
+        (1 - exp(-ThirdPerson.FOCUS_RESPONSE * dt))
+
+    if math.abs(wanted - ThirdPerson.focus) < 0.001 then
+        ThirdPerson.focus = wanted
+    end
+end
+
+-- The zoom only changes what the engine's camera is told. Pointer, turning and
+-- Project() go by the view without it. The camera is turned just so far that the
+-- pointer lies on the same ray in both, so the zoom never moves the aim.
+-- Takes a view direction, returns the camera's, and its yaw.
+function ThirdPerson.GetZoomedLook(lookX, lookY, lookZ)
+    if ThirdPerson.focus == 1 or not ThirdPerson.pointerX then
+        return lookX, lookY, lookZ, ThirdPerson.yaw
+    end
+
+    local vsx, vsy = spGetViewGeometry()
+    local scale =
+        math.tan(math.rad(ThirdPerson.FOV * 0.5)) / (vsy * 0.5)
+    local right = (ThirdPerson.pointerX - vsx * 0.5) * scale
+    local up = (ThirdPerson.pointerY - vsy * 0.5) * scale
+
+    -- The pointer's ray in the view without zoom.
+    local flat = (lookX * lookX + lookZ * lookZ) ^ 0.5
+    local rayX = lookX - lookZ / flat * right - lookX / flat * lookY * up
+    local rayY = lookY + flat * up
+    local rayZ = lookZ + lookX / flat * right - lookZ / flat * lookY * up
+    local length = sqrt(rayX * rayX + rayY * rayY + rayZ * rayZ)
+
+    -- The direction that shows this ray at the same pixel when zoomed in.
+    right = right / ThirdPerson.focus
+    up = up / ThirdPerson.focus
+
+    local pitch =
+        math.asin(
+            max(-1, min(1,
+                rayY / length *
+                sqrt((1 + right * right + up * up) / (1 + up * up))
+            ))
+        ) - math.atan(up)
+    local yaw =
+        math.atan2(rayX, rayZ) +
+        math.atan2(right, math.cos(pitch) - up * sin(pitch))
+
+    return
+        sin(yaw) * math.cos(pitch),
+        sin(pitch),
+        math.cos(yaw) * math.cos(pitch),
+        yaw
+end
+
+-- Where the view without zoom shows a world point, in pixels right of and above
+-- the middle of the screen. Nil if it is not in front of the camera.
 function ThirdPerson.Project(x, y, z)
     local camX, camY, camZ, lookX, lookY, lookZ = ThirdPerson.GetView()
     local flat = (lookX * lookX + lookZ * lookZ) ^ 0.5
@@ -974,8 +1114,9 @@ function ThirdPerson.ReadPointer()
         ThirdPerson.pointerX, ThirdPerson.pointerY = mx, my
     end
 
-    local moveX = mx - (ThirdPerson.systemX or mx)
-    local moveY = my - (ThirdPerson.systemY or my)
+    -- Zoomed in, the mouse moves the aim as many pixels of the picture as ever.
+    local moveX = (mx - (ThirdPerson.systemX or mx)) / ThirdPerson.focus
+    local moveY = (my - (ThirdPerson.systemY or my)) / ThirdPerson.focus
 
     ThirdPerson.pointerX =
         max(1, min(vsx - 2, ThirdPerson.pointerX + moveX))
@@ -1013,6 +1154,10 @@ end
 
 -- Puts the system pointer where the player sees the reticle.
 function ThirdPerson.ReleasePointer()
+    if WG.MCLUI then
+        WG.MCLUI.EndDrag()
+    end
+
     if ThirdPerson.pointerX then
         Spring.WarpMouse(
             math.floor(ThirdPerson.pointerX + 0.5),
@@ -1110,7 +1255,23 @@ function ThirdPerson.ApplyCamera(dt)
         (wantedBoom - ThirdPerson.boom) *
         (1 - exp(-ThirdPerson.BOOM_RESPONSE * dt))
 
+    -- Move the pointer by as much as the turning view moved its target. The
+    -- Mech's own walking is left out, as in any cockpit view.
+    if oldX then
+        local newX, newY = ThirdPerson.Project(anchorX, anchorY, anchorZ)
+
+        if newX then
+            ThirdPerson.pointerX = ThirdPerson.pointerX + newX - oldX
+            ThirdPerson.pointerY = ThirdPerson.pointerY + newY - oldY
+        end
+    end
+
+    ThirdPerson.UpdateFocus(dt)
+
     local camX, camY, camZ, lookX, lookY, lookZ = ThirdPerson.GetView()
+    local yaw
+
+    lookX, lookY, lookZ, yaw = ThirdPerson.GetZoomedLook(lookX, lookY, lookZ)
 
     -- The engine keeps this camera inside the map and above the ground.
     spSetCameraState({
@@ -1126,22 +1287,11 @@ function ThirdPerson.ApplyCamera(dt)
         dz   = lookZ,
 
         rx   = math.acos(lookY),
-        ry   = pi - ThirdPerson.yaw,
+        ry   = pi - yaw,
         rz   = 0,
 
-        fov  = ThirdPerson.FOV,
+        fov  = math.deg(2 * math.atan(ThirdPerson.GetViewScale())),
     }, 0)
-
-    -- Move the pointer by as much as the turning view moved its target. The
-    -- Mech's own walking is left out, as in any cockpit view.
-    if oldX then
-        local newX, newY = ThirdPerson.Project(anchorX, anchorY, anchorZ)
-
-        if newX then
-            ThirdPerson.pointerX = ThirdPerson.pointerX + newX - oldX
-            ThirdPerson.pointerY = ThirdPerson.pointerY + newY - oldY
-        end
-    end
 end
 
 local function ApplyCameraState()
@@ -1409,6 +1559,15 @@ function ThirdPerson.SendView()
 	)
 end
 
+function ThirdPerson.ResetSensors()
+	ThirdPerson.lockID = nil
+	ThirdPerson.lockTime = 0
+	ThirdPerson.lockLost = 0
+	ThirdPerson.unseen = {}
+	ThirdPerson.marked = {}
+	ThirdPerson.markerTimer = 0
+end
+
 function ThirdPerson.Toggle()
 	ThirdPerson.enabled = not ThirdPerson.enabled
 
@@ -1416,6 +1575,9 @@ function ThirdPerson.Toggle()
 	lookPanRequested = false
 	cameraPanX = 0
 	cameraPanZ = 0
+	hoverType = nil
+	hoverID = nil
+	ThirdPerson.ResetSensors()
 
 	if ThirdPerson.enabled then
 		ThirdPerson.Begin(ThirdPerson.GetTorsoYaw())
@@ -1540,6 +1702,13 @@ local function GetObjectAimPosition(objectType, objectID)
             or spGetUnitIsDead(objectID)
         then
             return nil
+        end
+
+        -- Out of sight, but third person shows it where it really is.
+        local unseen = ThirdPerson.enabled and ThirdPerson.unseen[objectID]
+
+        if unseen then
+            return unseen.x, unseen.y, unseen.z
         end
 
         local baseX, baseY, baseZ, aimPosX, aimPosY, aimPosZ =
@@ -1745,6 +1914,336 @@ function ThirdPerson.IsInFrontOfCamera(x, y, z)
         (z - camZ) * dirZ > 0
 end
 
+--------------------------------------------------------------------------------
+-- Third-person sensors: what is out there, markers and lock-on
+--------------------------------------------------------------------------------
+
+-- Asked by cus_gl4.lua before it draws the units.
+function ThirdPerson.GetViewState()
+    if not active or not ThirdPerson.enabled or not controlledUnitID then
+        return false
+    end
+
+    local hover = nil
+
+    if hoverType == "unit" and not ShooterUI.configMode then
+        hover = hoverID
+    end
+
+    local contact = hover and ThirdPerson.unseen[hover]
+
+    return
+        true,
+        controlledUnitID,
+        ThirdPerson.SIGHT_RANGE,
+        hover,
+        (contact and contact.unitDefID) ~= nil,
+        ThirdPerson.lockID
+end
+
+-- Units in range but out of sight, with their true positions. Eight values each.
+function ThirdPerson.SetUnseen(report)
+    local unseen = {}
+
+    for i = 1, #report, 8 do
+        unseen[report[i]] = {
+            x = report[i + 1],
+            y = report[i + 2],
+            z = report[i + 3],
+            radius = report[i + 4],
+            top = report[i + 5],
+            speed = report[i + 6],
+            -- Nil: drawn, but not on sensors.
+            unitDefID = report[i + 7] > 0 and report[i + 7] or nil,
+        }
+    end
+
+    ThirdPerson.unseen = unseen
+end
+
+function ThirdPerson.GetDistance(x, z)
+    local mechX, _, mechZ = spGetUnitViewPosition(controlledUnitID)
+
+    if not mechX then
+        return math.huge
+    end
+
+    return sqrt((x - mechX) ^ 2 + (z - mechZ) ^ 2)
+end
+
+-- A unit the player sees in third person: middle, radius, top, speed (elmos per
+-- frame) and unitDefID, which is nil if it isn't on sensors. Nil if there is
+-- nothing to see.
+function ThirdPerson.GetContact(unitID)
+    local contact = ThirdPerson.unseen[unitID]
+
+    if contact then
+        return contact
+    end
+
+    if
+        not spValidUnitID(unitID)
+        or spGetUnitIsDead(unitID)
+        or Spring.GetUnitTransporter(unitID)
+    then
+        return nil
+    end
+
+    local los = Spring.GetUnitLosState(unitID)
+
+    if not (los and los.los) then
+        return nil
+    end
+
+    local x, y, z = spGetUnitViewPosition(unitID, true)
+
+    if not x or ThirdPerson.GetDistance(x, z) > ThirdPerson.SIGHT_RANGE then
+        return nil
+    end
+
+    local _, baseY = spGetUnitViewPosition(unitID)
+    local _, _, _, speed = Spring.GetUnitVelocity(unitID)
+
+    return {
+        x = x,
+        y = y,
+        z = z,
+        radius = spGetUnitRadius(unitID) or 20,
+        top = baseY + (spGetUnitHeight(unitID) or 30),
+        speed = speed or 0,
+        unitDefID = spGetUnitDefID(unitID),
+    }
+end
+
+-- Is there ground between the camera and this point?
+function ThirdPerson.IsCovered(x, y, z)
+    local camX, camY, camZ = spGetCameraPosition()
+    local steps = 40
+
+    for i = 1, steps - 1 do
+        local t = i / steps
+
+        if
+            spGetGroundHeight(camX + (x - camX) * t, camZ + (z - camZ) * t) >
+            camY + (y - camY) * t
+        then
+            return true
+        end
+    end
+
+    return false
+end
+
+-- The engine only finds units in sight under the pointer (and radar contacts
+-- where the radar thinks they are). This finds the others, where they are drawn.
+function ThirdPerson.PickUnseen(mx, my)
+    if next(ThirdPerson.unseen) == nil then
+        return nil
+    end
+
+    local camX, camY, camZ, rayX, rayY, rayZ =
+        ThirdPerson.GetMouseRay(mx, my)
+    local groundX, groundY, groundZ =
+        ExtractGroundPosition(
+            spTraceScreenRay(mx, my, true, false, false, true)
+        )
+    local groundDepth = math.huge
+
+    if groundX then
+        groundDepth =
+            (groundX - camX) * rayX +
+            (groundY - camY) * rayY +
+            (groundZ - camZ) * rayZ
+    end
+
+    local bestID, bestDepth = nil, math.huge
+
+    for unitID, contact in pairs(ThirdPerson.unseen) do
+        local dx, dy, dz = contact.x - camX, contact.y - camY, contact.z - camZ
+        local depth = dx * rayX + dy * rayY + dz * rayZ
+        local reach = contact.radius * ThirdPerson.PICK_SIZE
+
+        if
+            depth > 0
+            and depth < bestDepth
+            and depth < groundDepth + reach
+            and dx * dx + dy * dy + dz * dz - depth * depth < reach * reach
+        then
+            bestID, bestDepth = unitID, depth
+        end
+    end
+
+    return bestID, bestDepth
+end
+
+-- Beacons, outpost slots and dropzones are only marks on the ground. The game
+-- calls them invincible and takes no attack orders on them either.
+function ThirdPerson.IsGroundMark(unitDefID)
+    return UnitDefs[unitDefID].customParams.invincible ~= nil
+end
+
+-- The building on an outpost slot, for a pointer that caught the slot around it.
+function ThirdPerson.GetBuildingOn(markID)
+    local mark = ThirdPerson.GetContact(markID)
+
+    if not (mark and mark.unitDefID and ThirdPerson.IsGroundMark(mark.unitDefID)) then
+        return nil
+    end
+
+    local reach = ThirdPerson.SLOT_REACH
+    local found = Spring.GetUnitsInCylinder(mark.x, mark.z, reach)
+
+    for unitID, contact in pairs(ThirdPerson.unseen) do
+        if (contact.x - mark.x) ^ 2 + (contact.z - mark.z) ^ 2 < reach * reach then
+            found[#found + 1] = unitID
+        end
+    end
+
+    for _, unitID in ipairs(found) do
+        local contact = ThirdPerson.GetContact(unitID)
+
+        if
+            contact
+            and contact.unitDefID
+            and UnitDefs[contact.unitDefID].isImmobile
+            and not ThirdPerson.IsGroundMark(contact.unitDefID)
+        then
+            return unitID
+        end
+    end
+
+    return nil
+end
+
+function ThirdPerson.ClearLock()
+    ThirdPerson.lockID = nil
+    ThirdPerson.lockTime = 0
+    ThirdPerson.lockLost = 0
+end
+
+-- R: lock on to the unit under the pointer, or let go.
+function ThirdPerson.PressLock()
+    local target = hoverType == "unit" and hoverID or nil
+    local contact = target and ThirdPerson.GetContact(target)
+
+    if
+        not (contact and contact.unitDefID)
+        or ThirdPerson.IsGroundMark(contact.unitDefID)
+    then
+        ThirdPerson.ClearLock()
+    elseif target ~= ThirdPerson.lockID then
+        ThirdPerson.ClearLock()
+        ThirdPerson.lockID = target
+    end
+end
+
+-- The lock builds up by itself once started. It only needs the target to stay on
+-- sensors and within sight range, not the pointer to stay on it.
+function ThirdPerson.UpdateLock(dt)
+    local target = ThirdPerson.lockID
+
+    if not target then
+        return
+    end
+
+    if not ThirdPerson.enabled or spGetUnitIsDead(target) then
+        ThirdPerson.ClearLock()
+        return
+    end
+
+    local contact = ThirdPerson.GetContact(target)
+
+    if contact and contact.unitDefID then
+        ThirdPerson.lockLost = 0
+        ThirdPerson.lockTime =
+            min(ThirdPerson.LOCK_TIME, ThirdPerson.lockTime + dt)
+        return
+    end
+
+    ThirdPerson.lockLost = ThirdPerson.lockLost + dt
+
+    if ThirdPerson.lockLost > ThirdPerson.LOCK_GRACE then
+        ThirdPerson.ClearLock()
+    end
+end
+
+-- Radar icon of a unit type. The same units go without one as in the isometric
+-- view (gui_mcl_healthbar.lua).
+function ThirdPerson.GetMarkerIcon(unitDefID)
+    local icon = ThirdPerson.markerIcons[unitDefID]
+
+    if icon == nil then
+        ThirdPerson.iconTypes =
+            ThirdPerson.iconTypes
+            or VFS.Include("gamedata/icontypes.lua")
+
+        local ud = UnitDefs[unitDefID]
+        local cp = ud.customParams
+        local iconType =
+            ud.iconType ~= "default"
+            and ThirdPerson.iconTypes[ud.iconType]
+
+        icon = false
+
+        if
+            iconType
+            and not cp.foundation
+            and (not cp.ignoreatbeacon or cp.baseclass == "building" or cp.mounted)
+        then
+            icon = iconType.bitmap
+        end
+
+        ThirdPerson.markerIcons[unitDefID] = icon
+    end
+
+    return icon
+end
+
+-- Units in sight get their markers from this list, the others from the reports.
+function ThirdPerson.UpdateMarkers(dt)
+    ThirdPerson.markerTimer = ThirdPerson.markerTimer - dt
+
+    if ThirdPerson.markerTimer > 0 then
+        return
+    end
+
+    ThirdPerson.markerTimer = ThirdPerson.MARKER_INTERVAL
+    ThirdPerson.marked = {}
+
+    local x, _, z = spGetUnitPosition(controlledUnitID)
+
+    if not x then
+        return
+    end
+
+    for _, unitID in ipairs(
+        Spring.GetUnitsInCylinder(x, z, ThirdPerson.SIGHT_RANGE)
+    ) do
+        if unitID ~= controlledUnitID and not ThirdPerson.unseen[unitID] then
+            ThirdPerson.marked[#ThirdPerson.marked + 1] = unitID
+        end
+    end
+end
+
+-- Screen position of a world point and pixels per elmo there, or nil.
+function ThirdPerson.ToScreen(x, y, z)
+    if not ThirdPerson.IsInFrontOfCamera(x, y, z) then
+        return nil
+    end
+
+    local camX, camY, camZ = spGetCameraPosition()
+    local dirX, dirY, dirZ = Spring.GetCameraDirection()
+    local depth =
+        (x - camX) * dirX + (y - camY) * dirY + (z - camZ) * dirZ
+    local _, vsy = spGetViewGeometry()
+    local sx, sy = spWorldToScreenCoords(x, y, z)
+
+    return
+        sx,
+        sy,
+        vsy * 0.5 / ThirdPerson.GetViewScale() / max(depth, 1)
+end
+
 local function ResolveCombatAimPoint(mx, my)
     if ThirdPerson.enabled then
         return ThirdPerson.ResolveAimPoint(mx, my)
@@ -1889,6 +2388,16 @@ local function IsAirUnit(unitID)
         or ud.canFly == true
 end
 
+-- The generous window around the pointer is for units the player can see.
+function ThirdPerson.CanAcquire(unitID)
+    local contact = ThirdPerson.GetContact(unitID)
+
+    return
+        contact ~= nil
+        and contact.unitDefID ~= nil
+        and not ThirdPerson.IsCovered(contact.x, contact.top, contact.z)
+end
+
 local function FindSoftEnemyTarget(mx, my)
     if
         not spGetUnitsInScreenRectangle
@@ -1932,6 +2441,10 @@ local function FindSoftEnemyTarget(mx, my)
         if
             unitID ~= controlledUnitID
             and IsEnemyUnit(unitID)
+            and (
+                not ThirdPerson.enabled
+                or ThirdPerson.CanAcquire(unitID)
+            )
         then
             local ux, uy, uz =
                 GetObjectAimPosition(
@@ -2033,6 +2546,44 @@ local function UpdateAim(localOnly)
         candidateID = objectData
     end
 
+    if ThirdPerson.enabled then
+        -- Radar contacts are found where they are drawn, not where the radar
+        -- thinks they are, and nothing is found beyond the end of the view.
+        local contact =
+            candidateID
+            and not ThirdPerson.unseen[candidateID]
+            and ThirdPerson.GetContact(candidateID)
+        local unseenID, unseenDepth = ThirdPerson.PickUnseen(mx, my)
+
+        if not contact then
+            candidateType = nil
+            candidateID = nil
+        end
+
+        if unseenID and contact then
+            local camX, camY, camZ, rayX, rayY, rayZ =
+                ThirdPerson.GetMouseRay(mx, my)
+
+            if
+                unseenDepth >
+                (contact.x - camX) * rayX +
+                (contact.y - camY) * rayY +
+                (contact.z - camZ) * rayZ
+            then
+                unseenID = nil
+            end
+        end
+
+        if unseenID then
+            candidateType = "unit"
+            candidateID = unseenID
+        end
+
+        if candidateID then
+            candidateID = ThirdPerson.GetBuildingOn(candidateID) or candidateID
+        end
+    end
+
     -- An enemy exactly under the pointer beats a neighbour's soft window in
     -- third person, where units overlap on screen much more.
     local softEnemy = nil
@@ -2040,7 +2591,10 @@ local function UpdateAim(localOnly)
     if
         not ThirdPerson.enabled
         or not candidateID
-        or not IsEnemyUnit(candidateID)
+        or (
+            not IsEnemyUnit(candidateID)
+            and not ThirdPerson.unseen[candidateID]
+        )
     then
         softEnemy =
             FindSoftEnemyTarget(mx, my)
@@ -2052,6 +2606,7 @@ local function UpdateAim(localOnly)
 
     elseif
         not candidateID
+        and not ThirdPerson.enabled -- only units there, no trees or wrecks
         and objectType == "feature"
         and objectData
     then
@@ -2077,6 +2632,10 @@ local function UpdateAim(localOnly)
         local retainEnemy =
             hoverType == "unit"
             and IsEnemyUnit(hoverID)
+            and (
+                not ThirdPerson.enabled
+                or ThirdPerson.GetContact(hoverID) ~= nil
+            )
 
         if retainEnemy then
             local age =
@@ -2816,6 +3375,14 @@ function ShooterUI.HandleSelectAction(cmd, optLine, optWords, data, isRepeat)
         return false
     end
 
+    -- Ctrl+W and Ctrl+A select units elsewhere; here they are W and A while
+    -- walking. KeyPress takes them, and every other letter with Ctrl.
+    local _, ctrl = Spring.GetModKeyState()
+
+    if ctrl then
+        return false
+    end
+
     if not isRepeat then
         local groupNum = ShooterUI.ExtractGroupNumber(optLine, optWords)
         if groupNum ~= nil then
@@ -2828,7 +3395,12 @@ function ShooterUI.HandleSelectAction(cmd, optLine, optWords, data, isRepeat)
     return true
 end
 
-function ShooterUI.HandleBlockedAction()
+function ShooterUI.HandleBlockedAction(cmd)
+    -- F is also the engine's Fight; KeyPress uses it to lock on.
+    if cmd == "fight" and Spring.GetKeyState(ThirdPerson.LOCK_KEY) then
+        return false
+    end
+
     return active == true
 end
 
@@ -2867,10 +3439,12 @@ function ShooterUI.PollAltConfigMode()
     end
 
     local altDown = Spring.GetModKeyState()
-    altDown = altDown == true
+    local wanted =
+        altDown == true
+        or (WG.MCLUI ~= nil and WG.MCLUI.IsHudKeyDown())
 
-    if altDown ~= ShooterUI.configMode then
-        ShooterUI.SetConfigMode(altDown)
+    if wanted ~= ShooterUI.configMode then
+        ShooterUI.SetConfigMode(wanted)
     end
 end
 
@@ -2878,6 +3452,14 @@ function ShooterUI.SetConfigMode(enabled)
     enabled = enabled == true
 
     if not active or ShooterUI.configMode == enabled then
+        return
+    end
+
+    -- Alt or H let go in the middle of moving a panel: the panel stays where it is, and
+    -- the mouse goes back to aiming once its button is up. PollAltConfigMode asks
+    -- again every frame.
+    if not enabled and WG.MCLUI and WG.MCLUI.IsDragging() then
+        WG.MCLUI.EndDrag()
         return
     end
 
@@ -2910,14 +3492,17 @@ end
 --------------------------------------------------------------------------------
 
 local function ResetInput()
+	-- A panel being moved must not follow the pointer into or out of this mode.
+	if WG.MCLUI then
+		WG.MCLUI.EndDrag()
+	end
+
 	keyW = false
 	keyA = false
 	keyS = false
 	keyD = false
 
-	leftShiftDown = false
-	rightShiftDown = false
-	runRequested = false
+	gaitRequested = 0
 	ShooterUI.configMode = false
 	ShooterUI.jetsHeld = false
 	fireRequested = false
@@ -2927,6 +3512,8 @@ local function ResetInput()
 
 	lastStrafe = nil
 	lastForward = nil
+
+	ThirdPerson.ResetSensors()
 end
 
 --------------------------------------------------------------------------------
@@ -3067,8 +3654,12 @@ local function LeaveShooterMode()
 	ThirdPerson.SetEdgeScrollBlocked(false)
 
 	SendFire(false)
-	SendRun(false)
+	SendRun(0)
 	SendMove(0, 0)
+
+	-- Ctrl+D is self-destruct outside: not while the keys of walking are still down.
+	local _, ctrl = Spring.GetModKeyState()
+	ShooterUI.ctrlHeldOver = ctrl
 	ShooterUI.RestorePreShooterWeaponStates(leavingUnitID)
 	SendExit()
 
@@ -3236,6 +3827,45 @@ local shooterWGInterface = {
 			return active and ThirdPerson.enabled
 		end,
 
+	-- third person: does the view reach as far as this unit?
+	IsInSight =
+		function(unitID)
+			local x, _, z = spGetUnitPosition(unitID)
+			return
+				x ~= nil
+				and controlledUnitID ~= nil
+				and ThirdPerson.GetDistance(x, z) <= ThirdPerson.SIGHT_RANGE
+		end,
+
+	-- third person: x, y, z of the Mech and how far the view reaches, or nil
+	GetSightWall =
+		function()
+			if not (active and ThirdPerson.enabled and controlledUnitID) then
+				return nil
+			end
+			local x, y, z = spGetUnitViewPosition(controlledUnitID)
+			if not x then
+				return nil
+			end
+			return x, y, z, ThirdPerson.SIGHT_RANGE
+		end,
+
+	-- third person, once locked on: unitID, its contact (see
+	-- ThirdPerson.GetContact) and its distance. The contact is nil while the
+	-- sensors have just lost it.
+	GetLock =
+		function()
+			local target = ThirdPerson.lockID
+			if not (active and target) or ThirdPerson.lockTime < ThirdPerson.LOCK_TIME then
+				return nil
+			end
+			local contact = ThirdPerson.GetContact(target)
+			if not (contact and contact.unitDefID) then
+				return target
+			end
+			return target, contact, ThirdPerson.GetDistance(contact.x, contact.z)
+		end,
+
 	IsConfigMode =
 		function()
 			return active and ShooterUI.configMode
@@ -3269,6 +3899,10 @@ function widget:Initialize()
 		WG.MCLShooterControl =
 			shooterWGInterface
 	end
+
+	-- LuaRules/Gadgets/cus_gl4.lua calls these
+	widgetHandler:RegisterGlobal("ThirdPersonView", ThirdPerson.GetViewState)
+	widgetHandler:RegisterGlobal("ThirdPersonUnits", ThirdPerson.SetUnseen)
 
     ShooterUI.RegisterInputActions()
 end
@@ -3312,6 +3946,9 @@ function widget:Shutdown()
 		LeaveShooterMode()
 	end
 
+	widgetHandler:DeregisterGlobal("ThirdPersonView")
+	widgetHandler:DeregisterGlobal("ThirdPersonUnits")
+
 	if
 		WG
 		and WG.MCLShooterControl == shooterWGInterface
@@ -3321,6 +3958,11 @@ function widget:Shutdown()
 end
 
 function widget:Update(dt)
+	if ShooterUI.ctrlHeldOver then
+		local _, ctrl = Spring.GetModKeyState()
+		ShooterUI.ctrlHeldOver = ctrl
+	end
+
 	if not active then
 		return
 	end
@@ -3331,6 +3973,7 @@ function widget:Update(dt)
 	end
 
 	ShooterUI.PollAltConfigMode()
+	ShooterUI.UpdateGait()
 	ShooterUI.UpdateGroupEditing()
 
 	-------------------------------------------------------------------------
@@ -3364,6 +4007,11 @@ function widget:Update(dt)
 		aimTimer = 0
 	end
 
+	if ThirdPerson.enabled then
+		ThirdPerson.UpdateMarkers(dt)
+		ThirdPerson.UpdateLock(dt)
+	end
+
 	UpdateCamera(dt)
 
 	movementTimer = movementTimer + dt
@@ -3390,13 +4038,14 @@ function widget:KeyPress(key, mods, isRepeat, label, unicode, scanCode, actions)
 	end
 
 	if not active then
-		return false
+		return ShooterUI.ctrlHeldOver and mods.ctrl and key > 32 and key < 127
 	end
 
-    -- GetModKeyState polling is authoritative, but consume the physical Alt
-    -- key as an immediate fallback when it reaches this widget.
+    -- Polling is authoritative, but consume the physical key as an immediate
+    -- fallback when it reaches this widget.
     if
         key == ShooterUI.altKey
+        or key == ShooterUI.hudKey
         or label == "alt"
     then
         ShooterUI.SetConfigMode(true)
@@ -3406,6 +4055,22 @@ function widget:KeyPress(key, mods, isRepeat, label, unicode, scanCode, actions)
     if key == ThirdPerson.KEY then
         if not isRepeat then
             ThirdPerson.Toggle()
+        end
+
+        return true
+    end
+
+    if key == ShooterUI.radarKey then
+        if not isRepeat then
+            ShooterUI.CycleRadar()
+        end
+
+        return true
+    end
+
+    if key == ThirdPerson.LOCK_KEY then
+        if ThirdPerson.enabled and not ShooterUI.configMode and not isRepeat then
+            ThirdPerson.PressLock()
         end
 
         return true
@@ -3467,25 +4132,9 @@ function widget:KeyPress(key, mods, isRepeat, label, unicode, scanCode, actions)
 	if
 		key == LEFT_SHIFT_KEY
 		or key == RIGHT_SHIFT_KEY
+		or ShooterUI.ctrlKeys[key]
 	then
-		if key == LEFT_SHIFT_KEY then
-			leftShiftDown = true
-		else
-			rightShiftDown = true
-		end
-
-		local shouldRun =
-			leftShiftDown
-			or rightShiftDown
-
-		if
-			shouldRun ~= runRequested
-			and not isRepeat
-		then
-			runRequested = shouldRun
-			SendRun(runRequested)
-		end
-
+		ShooterUI.UpdateGait()
 		return true
 	end
 
@@ -3497,7 +4146,12 @@ function widget:KeyPress(key, mods, isRepeat, label, unicode, scanCode, actions)
 				SendFire(false)
 			end
 
-			return false
+			-- the hotkey does not work with Ctrl
+			if mods.ctrl and not isRepeat then
+				pcall(spSetActiveCommand, "jump")
+			end
+
+			return mods.ctrl
 		end
 
 		jumpAimActive = false
@@ -3538,7 +4192,9 @@ function widget:KeyPress(key, mods, isRepeat, label, unicode, scanCode, actions)
 		return true
 	end
 
-	return false
+	-- Ctrl walks, so no letter pressed with it may set off one of the engine's
+	-- hotkeys: Ctrl+D (above) would be self-destruct.
+	return mods.ctrl and key > 32 and key < 127
 end
 
 function widget:KeyRelease(key, mods, label, unicode, scanCode, actions)
@@ -3546,11 +4202,13 @@ function widget:KeyRelease(key, mods, label, unicode, scanCode, actions)
 		return false
 	end
 
+    -- Not over while the other one of the two is still held.
     if
         key == ShooterUI.altKey
+        or key == ShooterUI.hudKey
         or label == "alt"
     then
-        ShooterUI.SetConfigMode(false)
+        ShooterUI.PollAltConfigMode()
         return true
     end
 
@@ -3558,22 +4216,9 @@ function widget:KeyRelease(key, mods, label, unicode, scanCode, actions)
 	if
 		key == LEFT_SHIFT_KEY
 		or key == RIGHT_SHIFT_KEY
+		or ShooterUI.ctrlKeys[key]
 	then
-		if key == LEFT_SHIFT_KEY then
-			leftShiftDown = false
-		else
-			rightShiftDown = false
-		end
-
-		local shouldRun =
-			leftShiftDown
-			or rightShiftDown
-
-		if shouldRun ~= runRequested then
-			runRequested = shouldRun
-			SendRun(runRequested)
-		end
-
+		ShooterUI.UpdateGait()
 		return true
 	end
 
@@ -3726,8 +4371,9 @@ function widget:MousePress(x, y, button)
 	-------------------------------------------------------------------------
 
 	if button == 3 then
-		-- Third person has no look/pan; RMB is only kept away from RTS orders.
+		-- Third person has no look/pan; RMB zooms in there.
 		lookPanRequested = not ThirdPerson.enabled
+		ThirdPerson.focusHeld = ThirdPerson.enabled
 		return true
 	end
 
@@ -3788,6 +4434,7 @@ function widget:MouseRelease(x, y, button)
 
 	if button == 3 then
 		lookPanRequested = false
+		ThirdPerson.focusHeld = false
 		return true
 	end
 
@@ -3957,6 +4604,11 @@ local function DrawHighlightedObject()
         return
     end
 
+    -- cus_gl4.lua lights up the ones out of sight, gl.Unit can't draw them.
+    if ThirdPerson.enabled and ThirdPerson.unseen[hoverID] then
+        return
+    end
+
     local color =
         GetHoverColor()
 
@@ -4079,7 +4731,7 @@ function widget:DrawWorld()
                 (aimY - camY) * (aimY - camY) +
                 (aimZ - camZ) * (aimZ - camZ)
             ) *
-            math.tan(math.rad(ThirdPerson.FOV * 0.5)) /
+            ThirdPerson.GetViewScale() /
             ThirdPerson.RETICLE_REFERENCE
     end
 
@@ -4158,10 +4810,10 @@ function widget:DrawWorld()
         )
     end
 
-    -- The Mech stands in front of its own firing lane in third person.
-    gl.DepthTest(ThirdPerson.enabled)
+    gl.DepthTest(false)
 
-    if laneDist > 0.001 then
+    -- No firing lane in third person: the view itself turns with the torso.
+    if laneDist > 0.001 and not ThirdPerson.enabled then
         local dirX = nil
         local dirZ = nil
         local laneParamX =
@@ -4378,8 +5030,169 @@ function widget:DrawWorld()
 end
 
 --------------------------------------------------------------------------------
+-- Third-person sensor markers and lock-on
+--------------------------------------------------------------------------------
+
+function ThirdPerson.GetSideColor(unitID)
+    if spGetUnitNeutral(unitID) then
+        return COLOR_NEUTRAL
+    end
+
+    return IsFriendlyUnit(unitID) and COLOR_FRIENDLY or COLOR_ENEMY
+end
+
+-- A small triangle pointing down at the unit, its radar icon right above it.
+function ThirdPerson.DrawMarker(unitID, contact, scale)
+    local icon =
+        contact.unitDefID
+        and ThirdPerson.GetMarkerIcon(contact.unitDefID)
+
+    if not icon then
+        return
+    end
+
+    local x, y = ThirdPerson.ToScreen(contact.x, contact.top, contact.z)
+
+    if not x then
+        return
+    end
+
+    local color = ThirdPerson.GetSideColor(unitID)
+    local size = ThirdPerson.MARKER_SIZE * scale
+    local iconSize = ThirdPerson.ICON_SIZE * scale
+
+    y = y + 4 * scale
+
+    gl.Color(0, 0, 0, 0.7)
+    gl.Shape(GL.TRIANGLES, {
+        {v = {x, y - 2 * scale}},
+        {v = {x + size + 2 * scale, y + size * 1.2 + 1.5 * scale}},
+        {v = {x - size - 2 * scale, y + size * 1.2 + 1.5 * scale}},
+    })
+    gl.Color(color[1], color[2], color[3], 0.95)
+    gl.Shape(GL.TRIANGLES, {
+        {v = {x, y}},
+        {v = {x + size, y + size * 1.2}},
+        {v = {x - size, y + size * 1.2}},
+    })
+
+    y = y + size * 1.2 + 3 * scale
+    gl.Texture(icon)
+    gl.TexRect(x - iconSize, y, x + iconSize, y + iconSize * 2)
+    gl.Texture(false)
+end
+
+-- Filling circle while locking on, then the corners of a box around the target.
+function ThirdPerson.DrawLock(scale)
+    local contact =
+        ThirdPerson.lockID
+        and ThirdPerson.GetContact(ThirdPerson.lockID)
+
+    if not contact then
+        return
+    end
+
+    local x, y, pixels = ThirdPerson.ToScreen(contact.x, contact.y, contact.z)
+
+    if not x then
+        return
+    end
+
+    local progress = ThirdPerson.lockTime / ThirdPerson.LOCK_TIME
+
+    if progress < 1 then
+        local size = 16 * scale
+
+        gl.Color(1, 1, 1, 0.45)
+        gl.BeginEnd(GL.TRIANGLE_FAN, function()
+            gl.Vertex(x, y)
+
+            for i = 0, 32 do
+                local angle = i / 32 * progress * 2 * math.pi
+                gl.Vertex(x + sin(angle) * size, y + math.cos(angle) * size)
+            end
+        end)
+
+        gl.LineWidth(2)
+        gl.Color(1, 1, 1, 0.95)
+        gl.BeginEnd(GL.LINE_LOOP, function()
+            for i = 0, 31 do
+                local angle = i / 32 * 2 * math.pi
+                gl.Vertex(x + sin(angle) * size, y + math.cos(angle) * size)
+            end
+        end)
+        gl.LineWidth(1)
+        return
+    end
+
+    local half =
+        max(
+            14 * scale,
+            max(contact.top - contact.y, contact.radius * 0.7) * pixels * 1.1
+        )
+    local corner = half * 0.35
+
+    local function Corners(offset)
+        for sideX = -1, 1, 2 do
+            for sideY = -1, 1, 2 do
+                local cx = x + sideX * half + offset
+                local cy = y + sideY * half - offset
+
+                gl.Vertex(cx, cy)
+                gl.Vertex(cx - sideX * corner, cy)
+                gl.Vertex(cx, cy)
+                gl.Vertex(cx, cy - sideY * corner)
+            end
+        end
+    end
+
+    gl.LineWidth(2)
+    gl.Color(0, 0, 0, 0.6)
+    gl.BeginEnd(GL.LINES, Corners, 1)
+    gl.Color(1, 1, 1, 1)
+    gl.BeginEnd(GL.LINES, Corners, 0)
+    gl.LineWidth(1)
+end
+
+function ThirdPerson.DrawSensors()
+    if not ThirdPerson.enabled then
+        return
+    end
+
+    local _, vsy = spGetViewGeometry()
+    local scale = max(0.75, vsy / 1080)
+
+    gl.Texture(false)
+    gl.Blending(GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA)
+
+    for unitID, contact in pairs(ThirdPerson.unseen) do
+        ThirdPerson.DrawMarker(unitID, contact, scale)
+    end
+
+    for _, unitID in ipairs(ThirdPerson.marked) do
+        local contact =
+            not ThirdPerson.unseen[unitID]
+            and ThirdPerson.GetContact(unitID)
+
+        if contact then
+            ThirdPerson.DrawMarker(unitID, contact, scale)
+        end
+    end
+
+    ThirdPerson.DrawLock(scale)
+    gl.Color(1, 1, 1, 1)
+end
+
+--------------------------------------------------------------------------------
 -- Diagnostic HUD
 --------------------------------------------------------------------------------
+
+-- Before the interface, so that the markers lie under its panels and not on them.
+function widget:DrawScreenEffects()
+	if active and not Spring.IsGUIHidden() then
+		ThirdPerson.DrawSensors()
+	end
+end
 
 function widget:DrawScreen()
 	if not active then
@@ -4395,6 +5208,8 @@ function widget:DrawScreen()
         ForceDirectCursor()
     end
 
+	-- Debug text for the top left corner of the screen (switched off):
+	--[[
 	local vsx, vsy =
 		spGetViewGeometry()
 
@@ -4407,9 +5222,9 @@ function widget:DrawScreen()
 	)
 
 	gl.Text(
-		"W/S Forward-Reverse   A/D Yaw   Shift Run   Mouse Aim   LMB Fire   " ..
+		"W/S Forward-Reverse   A/D Yaw   Shift Run   Ctrl Walk   Mouse Aim   LMB Fire   " ..
 		(ThirdPerson.enabled and "V Isometric View" or "RMB Look/Pan   V Third-Person View") ..
-		"   Alt Unit Card   1-7 Groups   0/N All   Space Jump Jets   J Jump Aim   R Radar/Stealth   E Exit",
+		"   Alt Unit Card   1-7 Groups   0/N All   Space Jump Jets   J Jump Aim   F Lock On   R Radar/Stealth   H Move Panels   E Exit",
 		24,
 		vsy - 62,
 		13,
@@ -4452,7 +5267,7 @@ function widget:DrawScreen()
 			13,
 			"o"
 		)
-	elseif runRequested then
+	elseif gaitRequested > 0 then
 		gl.Text(
 			"RUN REQUESTED",
 			24,
@@ -4512,6 +5327,7 @@ function widget:DrawScreen()
 		13,
 		"o"
 	)
+	]]
 end
 
 --------------------------------------------------------------------------------

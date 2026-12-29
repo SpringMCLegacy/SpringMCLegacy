@@ -1302,9 +1302,9 @@ function widgetHandler:DrawWorldPreUnit()
   return
 end
 
-function widgetHandler:DrawWorldPreParticles()
+function widgetHandler:DrawWorldPreParticles(drawAboveWater, drawBelowWater, drawReflection, drawRefraction)
   for _,w in ripairs(self.DrawWorldPreParticlesList) do
-    w:DrawWorldPreParticles()
+    w:DrawWorldPreParticles(drawAboveWater, drawBelowWater, drawReflection, drawRefraction)
   end
   return
 end

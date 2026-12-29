@@ -97,6 +97,15 @@ local TUNE = {
 	smokeLife     = 26,     -- seconds
 	smokeColor    = { 0.27, 0.25, 0.23 },
 	smokeDensity  = 0.0050,
+
+	-- third-person direct control: a wall of haze where the view ends. How far away it
+	-- stands is SIGHT_RANGE in gui_shooter_control.lua
+	wallDepth     = 700,    -- it thickens over this distance before the view ends
+	wallOpacity   = 0.8,    -- how much of what lies behind it is hidden (1 = everything)
+	wallHeight    = 60,     -- against the sky it is full up to this height above the ground ...
+	wallFade      = 620,    -- ... and thins out over this much more
+	wallRoll      = 260,    -- before the end it lies on the ground, about this deep
+	wallNoise     = 0.7,    -- how uneven it is (0 = level); only broad swells reach its top
 }
 
 local MAX_VOLUMES = 8
@@ -158,7 +167,7 @@ local NOISE_TEX = FirstExisting({ -- a 64^3 noise cube
 --------------------------------------------------------------------------------
 
 local LuaShader, InstanceVBOTable
-local marchShader, compositeShader
+local marchShader, compositeShader, wallShader
 local quadVAO
 local depthTexture, fogTexture
 local vsx, vsy, vpx, vpy = 1, 1, 0, 0
@@ -191,7 +200,9 @@ local quadVS = [[
 #extension GL_ARB_shading_language_420pack : require
 layout (location = 0) in vec4 pos; // xy = clip position, zw = uv
 out vec2 uv;
+out float gl_ClipDistance[4]; // the engine has some of these switched on before particles
 void main() {
+	gl_ClipDistance[0] = gl_ClipDistance[1] = gl_ClipDistance[2] = gl_ClipDistance[3] = 1.0;
 	uv = pos.zw;
 	gl_Position = vec4(pos.xy, 0.0, 1.0);
 }
@@ -417,6 +428,99 @@ void main() {
 		}
 	}
 	fragColor = sum / wsum; // rgb = light scattered toward the eye, a = what is left of the scene
+}
+]]
+
+-- The end of the view in third-person direct control: a round wall of haze about the
+-- Mech. Everything behind it is veiled in the haze's own colour (wallOpacity). It hugs the ground
+-- as it thickens, and only its soft top lets the sky through.
+local wallFS = [[
+#version 420
+#extension GL_ARB_uniform_buffer_object : require
+#extension GL_ARB_shading_language_420pack : require
+#line 35000
+//__ENGINEUNIFORMBUFFERDEFS__
+#define DEPTH_CLIP01 __DEPTH_CLIP01__
+// The engine draws the sky as a box at the far plane, and its depth is rounded to a step below 1.0
+// over whole triangles of it. Asking for exactly 1.0 painted those over as if they were land.
+#define SKY_DEPTH 0.999999
+
+uniform sampler2D depthTex;
+uniform sampler3D noiseTex;
+uniform sampler2D baseTex;
+
+uniform vec4 wallCentre;  // xyz = the Mech, w = where the view ends
+uniform vec4 wallShape;   // x = depth, y = height, z = fade above that, w = depth of the roll on the ground
+uniform vec4 wallNoise;   // x = 1/scale, y = strength, zw = wind offset
+uniform float wallOpacity;
+uniform vec3 hazeColor;
+uniform vec3 lightParams; // sun scatter, ambient scatter, anisotropy
+uniform vec2 glare;
+
+in vec2 uv;
+out vec4 fragColor;
+
+vec3 Tame(vec3 c) { // as in the march
+	float m = max(c.r, max(c.g, c.b));
+	if (m <= glare.x) return c;
+	float span = glare.y - glare.x;
+	return c * ((glare.x + span * (1.0 - exp((glare.x - m) / span))) / m);
+}
+
+float Base(vec2 xz) {
+	return textureLod(baseTex, clamp(xz / mapSize.xy, 0.0, 1.0), 0.0).r;
+}
+
+float Noise(vec3 p) {
+	p += vec3(wallNoise.z, 0.0, wallNoise.w);
+	return textureLod(noiseTex, p * wallNoise.x, 0.0).a * 0.65
+		+ textureLod(noiseTex, p.zyx * wallNoise.x * 3.1, 0.0).a * 0.35;
+}
+
+void main() {
+	float depth = texture(depthTex, uv).x;
+	#if DEPTH_CLIP01
+		vec4 wp4 = cameraViewProjInv * vec4(uv * 2.0 - 1.0, depth, 1.0);
+	#else
+		vec4 wp4 = cameraViewProjInv * vec4(vec3(uv, depth) * 2.0 - 1.0, 1.0);
+	#endif
+	vec3 worldPos = wp4.xyz / wp4.w;
+	vec3 eye = cameraViewInv[3].xyz;
+	vec3 dir = normalize(worldPos - eye);
+	float range = wallCentre.w;
+	float wall = 0.0;
+
+	if (depth < SKY_DEPTH) {
+		// something solid: gone at the end of the view, and the ground goes first
+		float r = length(worldPos.xz - wallCentre.xz);
+		float s = clamp((r - range + wallShape.x) / wallShape.x, 0.0, 1.0);
+		if (s <= 0.0) discard;
+		s = clamp(s + (Noise(worldPos) - 0.5) * wallNoise.y * 4.0 * s * (1.0 - s) * 0.5, 0.0, 1.0);
+		float lift = clamp((worldPos.y - Base(worldPos.xz)) / wallShape.w, 0.0, 1.0);
+		wall = (r >= range) ? 1.0 : smoothstep(0.0, 1.0, pow(s, mix(0.8, 2.0, lift)));
+	} else {
+		// sky: how high above the ground does this ray leave the circle?
+		vec2 o = eye.xz - wallCentre.xz;
+		float a = max(dot(dir.xz, dir.xz), 0.000001);
+		float b = dot(o, dir.xz);
+		float c = dot(o, o) - range * range;
+		float t = (-b + sqrt(max(b * b - a * c, 0.0))) / a;
+		vec3 p = eye + dir * t;
+		float h = p.y - max(Base(p.xz), wallCentre.y);
+		// broad, gentle swells only: finer noise draws a torn edge against the sky
+		vec3 q = p + vec3(wallNoise.z, 0.0, wallNoise.w);
+		h -= (textureLod(noiseTex, q * wallNoise.x * 0.15, 0.0).a - 0.5) * wallNoise.y * wallShape.z * 0.5;
+		wall = 1.0 - smoothstep(wallShape.y, wallShape.y + wallShape.z, h);
+	}
+	if (wall < 0.002) discard;
+
+	// the colour the march gives the haze
+	float g = lightParams.z;
+	float hg = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * dot(dir, normalize(sunDir.xyz)), 0.001), 1.5);
+	float phase = min(mix(1.0, hg, 0.6), 3.5);
+	vec3 light = sunDiffuseMap.rgb * lightParams.x * mix(1.0, phase, 0.35)
+		+ (sunAmbientMap.rgb + 0.25 * sunDiffuseMap.rgb) * lightParams.y;
+	fragColor = vec4(Tame(hazeColor * light), wall * wallOpacity);
 }
 ]]
 
@@ -733,6 +837,17 @@ function widget:Initialize()
 		return
 	end
 
+	wallShader = LuaShader({
+		vertex   = quadVS,
+		fragment = wallFS:gsub("//__ENGINEUNIFORMBUFFERDEFS__", engineDefs)
+			:gsub("__DEPTH_CLIP01__", (Platform and Platform.glSupportClipSpaceControl) and "1" or "0"),
+		uniformInt = { depthTex = 0, noiseTex = 1, baseTex = 2 },
+	}, "GFX Fog wall")
+	if not wallShader:Initialize() then
+		spEcho("[GFX Fog] the third-person haze wall failed to compile and will be missing")
+		wallShader = nil
+	end
+
 	quadVAO = InstanceVBOTable.MakeTexRectVAO()
 	if not quadVAO then
 		Goodbye("could not create its quad")
@@ -815,6 +930,7 @@ function widget:Shutdown()
 	if quadVAO then quadVAO:Delete(); quadVAO = nil end
 	if marchShader then marchShader:Finalize(); marchShader = nil end
 	if compositeShader then compositeShader:Finalize(); compositeShader = nil end
+	if wallShader then wallShader:Finalize(); wallShader = nil end
 end
 
 function widget:GetConfigData()
@@ -839,6 +955,63 @@ local function SetHazeAndBanks(wg, r, g, b, hazeDensity)
 	marchShader:SetUniform("hazeColor", r * day, g * day, b * day)
 end
 
+-- the colour of the air before light falls on it
+local function FogColor(wg)
+	local fr, fg, fb = wg.fogR, wg.fogG, wg.fogB
+	if not fr then fr, fg, fb = glGetAtmosphere("fogColor") end
+	local white, tint = TUNE.fogWhite, TUNE.mapTint
+	fr = white + ((fr or 0.5) - white) * tint
+	fg = white + ((fg or 0.5) - white) * tint
+	fb = white + ((fb or 0.5) - white) * tint
+	local veil = wg.veil or 0 -- dust, snow, ash and thunderclouds bring their own colour
+	if veil > 0 then
+		fr, fg, fb = fr + (wg.veilR - fr) * veil, fg + (wg.veilG - fg) * veil, fb + (wg.veilB - fb) * veil
+	end
+	return fr, fg, fb
+end
+
+-- The third-person wall of haze. It is part of the game, not of the weather: it stands at
+-- any fog quality and amount. Drawn before the particles, or it would paint over every
+-- laser and explosion that has it for a background.
+function widget:DrawWorldPreParticles(drawAboveWater, drawBelowWater, drawReflection, drawRefraction)
+	if drawReflection or drawRefraction or drawAboveWater == false then return end
+	local shooter = WG.MCLShooterControl
+	if not (wallShader and depthTexture and shooter and shooter.GetSightWall) then return end
+	local x, y, z, range = shooter.GetSightWall()
+	if not x then return end
+
+	glCopyToTexture(depthTexture, 0, 0, vpx, vpy, vsx, vsy)
+	glDepthTest(false)
+	glDepthMask(false)
+	glCulling(false)
+	if baseTextureAge > BASE_REFRESH then RefreshBaseTexture() end
+
+	local wg = WG.weather or {}
+	local day = 1 - 0.6 * (wg.night or 0)
+	local r, g, b = FogColor(wg)
+	wallShader:Activate()
+	wallShader:SetUniform("wallCentre", x, y, z, range)
+	wallShader:SetUniform("wallShape", TUNE.wallDepth, TUNE.wallHeight, TUNE.wallFade, TUNE.wallRoll)
+	wallShader:SetUniform("wallNoise", 1 / TUNE.noiseScale1, TUNE.wallNoise, windOffX, windOffZ)
+	wallShader:SetUniform("wallOpacity", TUNE.wallOpacity)
+	wallShader:SetUniform("hazeColor", r * day, g * day, b * day)
+	wallShader:SetUniform("lightParams", TUNE.sunScatter, TUNE.ambScatter, TUNE.anisotropy)
+	wallShader:SetUniform("glare", TUNE.glareKnee, TUNE.glareMax)
+	glTexture(0, depthTexture)
+	glTexture(1, NOISE_TEX)
+	glTexture(2, baseTexture)
+	glBlending(GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA)
+	quadVAO:DrawArrays(GL.TRIANGLES)
+	wallShader:Deactivate()
+	glTexture(2, false)
+	glTexture(1, false)
+	glTexture(0, false)
+
+	-- the state the engine had set up for its particles
+	glBlending(GL.ONE, GL.ONE_MINUS_SRC_ALPHA)
+	glDepthTest(true)
+end
+
 function widget:DrawWorld()
 	if quality == 0 or not (marchShader and depthTexture and fogTexture) then
 		return
@@ -848,8 +1021,7 @@ function widget:DrawWorld()
 	-- how much fog: standing mist (more at night) plus what Weather asks for
 	-- (without the Weather widget: the haze and the standing mist only)
 	local wg = WG.weather or {}
-	local fr, fg, fb = wg.fogR, wg.fogG, wg.fogB
-	if not fr then fr, fg, fb = glGetAtmosphere("fogColor") end
+	local fr, fg, fb = FogColor(wg)
 	local night, heat = wg.night or 0, max(0, min(1, wg.heat or 0))
 	local hazeDensity = TUNE.hazeDensity * TUNE.amountMult * (wg.haze or 1)
 	-- Heat burns the mist off: at full heat there is no ground fog at all unless it is raining.
@@ -908,14 +1080,6 @@ function widget:DrawWorld()
 	-- 1: march into the reduced-resolution texture
 	local shadows = q.shadows and Spring.HaveShadows()
 	marchShader:Activate()
-	local white, tint = TUNE.fogWhite, TUNE.mapTint
-	fr = white + ((fr or 0.5) - white) * tint
-	fg = white + ((fg or 0.5) - white) * tint
-	fb = white + ((fb or 0.5) - white) * tint
-	local veil = wg.veil or 0 -- dust, snow, ash and thunderclouds bring their own colour
-	if veil > 0 then
-		fr, fg, fb = fr + (wg.veilR - fr) * veil, fg + (wg.veilG - fg) * veil, fb + (wg.veilB - fb) * veil
-	end
 	SetHazeAndBanks(wg, fr, fg, fb, hazeDensity)
 	marchShader:SetUniform("fogColorDensity", fr, fg, fb, TUNE.densityFull * amount)
 	marchShader:SetUniform("fogShape", TUNE.baseBias, TUNE.falloff, bottom, top)

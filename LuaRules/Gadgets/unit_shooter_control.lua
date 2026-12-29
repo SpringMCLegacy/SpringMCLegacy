@@ -2843,6 +2843,13 @@ local function SetDirectRun(controller, enable)
 	return true
 end
 
+-- Half speed, forward and back (unit_abilities.lua).
+local function SetDirectWalk(controller, enable)
+	if GG.SetWalking then
+		GG.SetWalking(controller.unitID, enable)
+	end
+end
+
 local function GetCurrentChassisTurnRate(unitID, unitDefID)
 	if
 		GG
@@ -3088,6 +3095,7 @@ local function StopMovement(controller)
 		controller,
 		false
 	)
+	SetDirectWalk(controller, false)
 
 	controller.yawRate = 0
 	controller.yawRest = 0
@@ -3164,6 +3172,7 @@ local function ApplyMovement(controller)
 			controller,
 			false
 		)
+		SetDirectWalk(controller, false)
 
 		SetForcedReverse(
 			controller,
@@ -3185,7 +3194,7 @@ local function ApplyMovement(controller)
 	-- W/S supplies translation. A/D now supplies yaw only.
 	--
 	-- Shift-run is permitted only while moving forward. Reverse automatically
-	-- returns to normal movement exactly as Mech.lua expects.
+	-- returns to normal movement exactly as Mech.lua expects. Ctrl-walk works both ways.
 	-------------------------------------------------------------------------
 
 	local shouldRun =
@@ -3196,6 +3205,7 @@ local function ApplyMovement(controller)
 		controller,
 		shouldRun
 	)
+	SetDirectWalk(controller, controller.walkRequested)
 
 	SetForcedReverse(
 		controller,
@@ -3495,6 +3505,7 @@ local function CreateController(playerID, unitID)
 		hasGoal = false,
 
 		runRequested = false,
+		walkRequested = false,
 		runApplied = false,
 
 		fireRequested = false,
@@ -3675,6 +3686,8 @@ local function HandleRun(playerID, args)
 
 	controller.runRequested =
 		requested > 0
+	controller.walkRequested =
+		requested < 0
 
 	ApplyMovement(
 		controller

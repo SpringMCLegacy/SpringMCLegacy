@@ -1,0 +1,72 @@
+<rml>
+<head>
+	<title>MC:L Target Window</title>
+	<link type="text/rcss" href="mcl.rcss"/>
+	<style>
+		body { font-family: Numans; font-weight: normal; }
+
+		/* The unit locked on to in third-person direct control, driven by
+		   mcl_gui_unitcard.lua. Sits right above the unit card in the same style and
+		   width. Lets the mouse through; H+drag moves it and the spot is
+		   saved. No pointer-events here: a rule for the id
+		   would beat the one in mcl.rcss that lets H+drag take hold of it. */
+		#target {
+			position: absolute;
+			right: 0;
+			top: 18%;
+			width: 15%;
+			height: 21%;
+			image-color: #666666ff;
+			font-family: Anta;
+			font-weight: normal;
+			font-size: 10dp;
+		}
+		#target-name {
+			font-family: "Battletech Oldstyle";
+			position: absolute;
+			left: 0; right: 0; top: 0;
+			height: 1.3em;
+			font-size: 2em;
+			text-align: center;
+			white-space: nowrap;
+			overflow: hidden;
+		}
+		#target-frame {
+			position: absolute;
+			left: 0; top: 2.8em; bottom: 0;
+			width: 55%;
+			image-color: #666666ff;
+		}
+		#target-view {
+			position: absolute;
+			left: 5%; top: 5%;
+			width: 90%; height: 90%;
+			visibility: hidden; /* until the widget has a picture for it */
+		}
+		#target-data {
+			position: absolute;
+			left: 58%; right: 0; top: 3.4em; bottom: 0;
+		}
+		.label { font-size: 1.1em; color: #a0a0a0ff; white-space: nowrap; }
+		.value { font-size: 1.7em; margin-bottom: 0.35em; white-space: nowrap; }
+	</style>
+</head>
+<body data-model="mcl_target_card">
+	<div id="target" class="mcl-window mcl-drag" data-if="visible">
+		<div class="mcl-client">
+			<div id="target-name">{{name}}</div>
+			<div id="target-frame" class="mcl-window mcl-inset">
+				<texture id="target-view"></texture>
+			</div>
+			<div id="target-data">
+				<div class="label">DISTANCE</div>
+				<div class="value">{{distance}}</div>
+				<div class="label">TONNAGE</div>
+				<div class="value">{{tonnage}}</div>
+				<div class="label">SPEED</div>
+				<div class="value">{{speed}}</div>
+			</div>
+		</div>
+	</div>
+</body>
+</rml>

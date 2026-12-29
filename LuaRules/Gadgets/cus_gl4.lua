@@ -318,6 +318,17 @@ local function UpdateRisingBuildings()
 	end
 end
 local uniformCache = {}
+
+-- units out of sight that third-person direct control shows, see thirdPerson.Update
+local thirdPerson = {
+	FLAG = 1 + 16,  -- opaque + shadow
+	MINE = UnitDefNames["mine"] and UnitDefNames["mine"].id, -- stays hidden
+	units = {},     -- unitID -> draw frame since when its transforms are kept up to date
+	iconsOff = {},  -- units whose icon is off for the rest of this world pass
+	hoverID = nil,
+	hoverValue = 0,
+	lockID = nil,   -- the unit in the target window: its pose is wanted at all times
+}
 local spGetUnitHealth = Spring.GetUnitHealth
 -- local processedUnits = {}
 
@@ -917,11 +928,11 @@ local function LogMissingTexmod(unitID, unitDefID, texmod, expectedPath, reason)
 		reason and (" (" .. tostring(reason) .. ")") or ""
 	)
 
-	if Spring.Log and LOG and LOG.WARNING then
-		Spring.Log("MCL TexMods", LOG.WARNING, message)
-	else
-		Spring.Echo(message)
-	end
+	--if Spring.Log and LOG and LOG.WARNING then
+		--Spring.Log("MCL TexMods", LOG.WARNING, message)
+	--else
+		--Spring.Echo(message)
+	--end
 end
 
 local function UnitUsesTexmod(unitID, unitDefID)
@@ -2221,6 +2232,9 @@ end
 function gadget:Shutdown()
 	if debugmode then Spring.Echo(unitDrawBins, 'unitDrawBins') end
 
+	thirdPerson.Leave()
+	thirdPerson.ShowIcons()
+
 	for unitID, _ in pairs(cusUnitIDtoDrawFlag) do
 		RemoveObject(unitID, "shutdown")
 	end
@@ -2335,7 +2349,167 @@ function gadget:UnitDestroyed(unitID, unitDefID, unitTeam, attackerID, attackerD
 	--UpdateUnit(unitID, 0) -- having this here means that dying units lose CUS, RenderUnitDestroyed _should_ be fine
 end
 
+--------------------------------------------------------------------------------
+-- Third-person direct control (LuaUI/Widgets/gui_shooter_control.lua) shows real
+-- models instead of radar icons all round the controlled Mech, seen or not:
+--   * units out of sight are put in the draw bins here. The engine does not draw
+--     them, it only keeps their transforms up to date when told to
+--   * the engine's icons are off while the world is drawn, and back on before the
+--     minimap needs them. Widgets cannot do that for enemy units
+--   * the widget gets the true positions of those units, because all it can read
+--     itself is the wobbling radar position, or nothing at all
+-- Only the picture on this player's screen changes, never what a team can see.
+--------------------------------------------------------------------------------
+
+function thirdPerson.ShowIcons()
+	for i = 1, #thirdPerson.iconsOff do
+		Spring.SetUnitIconDraw(thirdPerson.iconsOff[i], true)
+		thirdPerson.iconsOff[i] = nil
+	end
+end
+
+function thirdPerson.HideIcons()
+	local n = 0
+	for _, unitID in ipairs(Spring.GetAllUnits()) do
+		if Spring.UnitIconGetDraw(unitID) then
+			Spring.SetUnitIconDraw(unitID, false)
+			n = n + 1
+			thirdPerson.iconsOff[n] = unitID
+		end
+	end
+end
+
+function thirdPerson.SetHover(unitID, value)
+	if unitID == thirdPerson.hoverID and value == thirdPerson.hoverValue then return end
+	if thirdPerson.hoverID and thirdPerson.hoverID ~= unitID and Spring.ValidUnitID(thirdPerson.hoverID) then
+		uniformCache[1] = 0
+		gl.SetUnitBufferUniforms(thirdPerson.hoverID, uniformCache, 6)
+	end
+	if unitID then
+		uniformCache[1] = value
+		gl.SetUnitBufferUniforms(unitID, uniformCache, 6) -- see SELECTION EFFECTS in cus_gl4.frag.glsl
+	end
+	thirdPerson.hoverID, thirdPerson.hoverValue = unitID, value
+end
+
+function thirdPerson.SetLock(unitID)
+	local old = thirdPerson.lockID
+	if unitID == old then return end
+	thirdPerson.lockID = unitID
+	if old and not thirdPerson.units[old] and Spring.ValidUnitID(old) then
+		Spring.SetUnitAlwaysUpdateMatrix(old, false)
+	end
+	if unitID then
+		Spring.SetUnitAlwaysUpdateMatrix(unitID, true)
+	end
+end
+
+-- back to whatever the engine wants to do with it
+function thirdPerson.Release(unitID)
+	thirdPerson.units[unitID] = nil
+	if thirdPerson.hoverID == unitID then thirdPerson.SetHover(nil, 0) end
+	if Spring.ValidUnitID(unitID) then
+		Spring.SetUnitAlwaysUpdateMatrix(unitID, unitID == thirdPerson.lockID)
+		UpdateUnit(unitID, Spring.GetUnitDrawFlag(unitID) or 0)
+	end
+end
+
+function thirdPerson.Leave()
+	thirdPerson.SetHover(nil, 0)
+	thirdPerson.SetLock(nil)
+	for unitID in pairs(thirdPerson.units) do
+		thirdPerson.Release(unitID)
+	end
+end
+
+function thirdPerson.IsWanted(unitID, allyTeam)
+	return math_bit_and(Spring.GetUnitLosState(unitID, allyTeam, true) or 1, 1) == 0 -- not in sight
+		and Spring.GetUnitDefID(unitID) ~= thirdPerson.MINE
+		and not Spring.GetUnitIsDead(unitID)
+		and not Spring.GetUnitTransporter(unitID)
+		and not Spring.GetUnitIsCloaked(unitID)
+		and not Spring.GetUnitNoDraw(unitID)
+end
+
+-- once per draw frame, before the bins are updated
+function thirdPerson.Update()
+	thirdPerson.ShowIcons() -- normally done already, see DrawScreenEffects
+	local on, mechID, range, hoverID, hoverSensed, lockID
+	if Script.LuaUI("ThirdPersonView") then
+		on, mechID, range, hoverID, hoverSensed, lockID = Script.LuaUI.ThirdPersonView()
+	end
+	local x, z, _
+	if on and mechID and Spring.ValidUnitID(mechID) then
+		x, _, z = Spring.GetUnitPosition(mechID)
+	end
+	if not x then
+		thirdPerson.Leave()
+		return
+	end
+
+	thirdPerson.HideIcons()
+	thirdPerson.SetLock(lockID and Spring.ValidUnitID(lockID) and lockID or nil)
+
+	local frame = Spring.GetDrawFrame()
+	local allyTeam = Spring.GetMyAllyTeamID()
+	local wanted, report, n = {}, {}, 0
+	for _, unitID in ipairs(Spring.GetUnitsInCylinder(x, z, range)) do
+		if unitID ~= mechID and thirdPerson.IsWanted(unitID, allyTeam) then
+			wanted[unitID] = true
+			local since = thirdPerson.units[unitID]
+			if not since then
+				Spring.SetUnitAlwaysUpdateMatrix(unitID, true)
+				thirdPerson.units[unitID] = frame
+			elseif frame > since and cusUnitIDtoDrawFlag[unitID] == nil then
+				UpdateUnit(unitID, thirdPerson.FLAG) -- a frame later, once the transforms are there
+			end
+			local mx, my, mz = Spring.GetUnitViewPosition(unitID, true)
+			local _, by = Spring.GetUnitViewPosition(unitID)
+			local _, _, _, speed = Spring.GetUnitVelocity(unitID)
+			report[n + 1], report[n + 2], report[n + 3], report[n + 4] = unitID, mx, my, mz
+			report[n + 5] = Spring.GetUnitRadius(unitID) or 20
+			report[n + 6] = by + (Spring.GetUnitHeight(unitID) or 30)
+			report[n + 7] = speed or 0
+			-- only what the sensors hold is named; 0 = drawn, but unknown to them
+			local sensed = math_bit_and(Spring.GetUnitLosState(unitID, allyTeam, true) or 0, 2) > 0
+			report[n + 8] = sensed and Spring.GetUnitDefID(unitID) or 0
+			n = n + 8
+		end
+	end
+	for unitID in pairs(thirdPerson.units) do
+		if not wanted[unitID] then thirdPerson.Release(unitID) end
+	end
+
+	if hoverID and wanted[hoverID] then
+		thirdPerson.SetHover(hoverID, hoverSensed and 4 or 5)
+	else
+		thirdPerson.SetHover(nil, 0)
+	end
+	if Script.LuaUI("ThirdPersonUnits") then
+		Script.LuaUI.ThirdPersonUnits(report)
+	end
+end
+
+-- the engine wants these gone or as icons: keep the ones third person is showing
+function thirdPerson.KeepModels(units, drawFlags)
+	if next(thirdPerson.units) == nil then return end
+	for i = 1, #units do
+		local flag = drawFlags[i]
+		if (flag == 0 or flag >= 128) and thirdPerson.units[units[i]] and cusUnitIDtoDrawFlag[units[i]] then
+			drawFlags[i] = thirdPerson.FLAG
+		end
+	end
+end
+
+-- after the world and its icons, before the minimap
+function gadget:DrawScreenEffects()
+	thirdPerson.ShowIcons()
+end
+
 function gadget:RenderUnitDestroyed(unitID, unitDefID)
+	if thirdPerson.hoverID == unitID then thirdPerson.hoverID, thirdPerson.hoverValue = nil, 0 end
+	if thirdPerson.lockID == unitID then thirdPerson.lockID = nil end
+	thirdPerson.units[unitID] = nil
 	UpdateUnit(unitID, 0)
 end
 
@@ -2409,6 +2583,7 @@ function gadget:DrawWorldPreUnit()
 	if unitDrawBins == nil then return end
 
 	QueueChangedTexmodUnits()
+	thirdPerson.Update()
 	updateframe = (updateframe + 1) % updaterate
 
 	if updateframe == 0 then
@@ -2492,6 +2667,7 @@ function gadget:DrawWorldPreUnit()
 		end
 
 
+		thirdPerson.KeepModels(units, drawFlagsUnits)
 		ProcessUnits(units, drawFlagsUnits, "changed")
 		ProcessFeatures(features, drawFlagsFeatures, "changed")
 

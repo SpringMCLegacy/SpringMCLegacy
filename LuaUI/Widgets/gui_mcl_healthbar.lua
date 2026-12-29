@@ -97,7 +97,7 @@ local BAR_ORDER = {"health", "ammo", "reload", "salvage", "recovery", "apc"}
 
 -- Status icons, in the order they are laid out left to right
 local AURA_ORDER = {"heat", "shutdown", "damage", "noammo", "run", "narc", "tag", "ppc",
-	"missilelock", "nolock", "ecmprotection", "eccm", "ecmprotectionenemy", "xp"}
+	"missilelock", "nolock", "ecmprotection", "eccm", "ecmprotectionenemy", "supported", "xp"}
 local function AuraTexture(auraType)
 	return "bitmaps/icons/" .. auraType .. ".png"
 end
@@ -434,6 +434,18 @@ end
 -- Unit state (same logic as the immediate-mode widget)
 --------------------------------------------------------------------------------
 
+-- Units that repair or resupply the Mech they carry
+local SUPPORTERS = {}
+for _, name in ipairs({"outpost_mechbay", "savior", "j27"}) do
+	if UnitDefNames[name] then SUPPORTERS[UnitDefNames[name].id] = true end
+end
+
+-- in a Mech Bay, or on a Savior or J-27
+local function IsInSupporter(uid)
+	local transporterID = Spring.GetUnitTransporter(uid)
+	return transporterID and SUPPORTERS[GetUnitDefID(transporterID)] or false
+end
+
 -- Which status icons a unit shows right now: { [auraType] = {value = n} } (an icon
 -- shows when value > 0), or nil when none. Shared with the unit card through
 -- WG.MCLUnitAuras so both always show the same markers.
@@ -455,9 +467,12 @@ local function ComputeAuras(uid)
 	local friendlyecm = ecm > 0 and friendlyUnit
 	local enemyeccm = eccm > 0 and friendlyUnit
 	local enemyecm = ecm > 0 and not friendlyUnit
+	-- a Militia Repair Yard mends Mechs where they stand and notes the frame, about once a second
+	local yardRepair = GetUnitRulesParam(uid, "yard_repair")
+	local supported = IsInSupporter(uid) or (yardRepair and n - yardRepair < 45)
 	local perk = (GetUnitRulesParam(uid, "perk_xp") or 0) == 100 and not GetUnitRulesParam(uid, "perk_fully")
 	if (shutdown + outofammo + running + narc + tag + ppc + missilelock + nolock) > 0 -- numerical
-	or (heat or damage or friendlyecm or enemyeccm or enemyecm or perk) then -- bools
+	or (heat or damage or friendlyecm or enemyeccm or enemyecm or supported or perk) then -- bools
 		return
 		{
 			["heat"] = {
@@ -499,6 +514,9 @@ local function ComputeAuras(uid)
 			["ecmprotectionenemy"] = {
 				value = enemyecm and 1 or nil,
 			},
+			["supported"] = {
+				value = supported and 1 or nil,
+			},
 			["xp"] = {
 				value = perk and 1 or nil,
 			},
@@ -519,9 +537,11 @@ local function GenerateUnitGraphics(uid, udid, getAuras)
     unitData[uid].display = false
     unitData[uid].frame = currentFrame
 
-	-- Don't show transported
+	-- Don't show transported, except for the status icons of a Mech being repaired or resupplied
+	local inSupporter = IsInSupporter(uid)
+	unitData[uid].iconsOnly = inSupporter
 	if not Spring.ValidUnitID(uid)
-	or Spring.GetUnitTransporter(uid)
+	or (Spring.GetUnitTransporter(uid) and not inSupporter)
 	or ud.name:find("beacon") -- TODO: cache IDs rather than string comp!
 	or ud.name:find("dropzone")
 	or ud.name:find("crate")
@@ -758,10 +778,16 @@ local function RebuildInstances()
 		lastAuraFrame = currentFrame
 	end
 
+	-- third-person direct control has its own markers instead of the type icons
+	-- (gui_shooter_control.lua), and shows nothing beyond the end of its view
+	local shooter = WG.MCLShooterControl
+	local thirdPerson = shooter and shooter.IsThirdPerson()
+
 	local visible = GetVisibleUnits(ALL_UNITS, iconDist, false)
 	for i = 1, #visible do
 		local uid = visible[i]
 		local udid = GetUnitDefID(uid)
+		if thirdPerson and not shooter.IsInSight(uid) then udid = nil end
 
 		--Verify we can really access information about this unit.
 		--This should solve issues when switching spectated team
@@ -779,8 +805,8 @@ local function RebuildInstances()
 				local radius = GetUnitRadius(uid) or 0
 				if radius <= 4 then radius = radius * 7 end
 
-				if ICON_TYPE[udid] then
-					PushTypeIcon(uid, udid, radius, display)
+				if ICON_TYPE[udid] and not thirdPerson then
+					PushTypeIcon(uid, udid, radius, display and not data.iconsOnly)
 				end
 
 				if display then
@@ -797,7 +823,7 @@ local function RebuildInstances()
 					end
 
 					local bars = unitBars[uid]
-					if bars then
+					if bars and not data.iconsOnly then
 						local counter = 0
 						for _, barName in ipairs(BAR_ORDER) do
 							local bardata = bars[barName]

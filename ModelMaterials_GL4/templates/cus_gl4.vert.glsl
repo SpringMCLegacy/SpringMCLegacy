@@ -490,7 +490,8 @@ void main(void)
 	vec4 piecePos = vec4(pos, 1.0);
 
 	uvCoords.xy = uv.xy;
-	aoterm_fogFactor_selfIllumMod_healthFraction.w = clamp(UNITUNIFORMS.health / UNITUNIFORMS.maxHealth, 0.0, 1.0);
+	// a unit that was never in sight has no health here yet (third-person view draws those too)
+	aoterm_fogFactor_selfIllumMod_healthFraction.w = (UNITUNIFORMS.maxHealth > 0.0) ? clamp(UNITUNIFORMS.health / UNITUNIFORMS.maxHealth, 0.0, 1.0) : 1.0;
 	
 	// Also mix in buildprogress into health fraction:
 	#if ENABLE_OPTION_HEALTH_TEXTURING

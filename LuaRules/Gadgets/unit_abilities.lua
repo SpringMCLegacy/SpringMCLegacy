@@ -69,13 +69,67 @@ local function ChangeMoveData(unitDefID, mult)
 	}
 end
 
+-- Walking: half of whatever speed the unit would otherwise have, for direct control
+-- (unit_shooter_control.lua). SpeedChange still gets the full speeds, they are kept here.
+local WALK_SPEED = 0.5
+local SPEEDS = {"maxSpeed", "maxReverseSpeed", "maxWantedSpeed"}
+local walking = {} -- [unitID] = {maxSpeed = , maxReverseSpeed = , maxWantedSpeed = , ending = true/nil}
+
+local function WalkValues(unitID, values)
+	local full, slowed = walking[unitID], {}
+	for key, value in pairs(values) do slowed[key] = value end
+	for _, key in ipairs(SPEEDS) do
+		if values[key] then
+			full[key] = values[key]
+			slowed[key] = values[key] * WALK_SPEED
+		end
+	end
+	return slowed
+end
+
+-- Jumps and shutdowns hold the unit with MoveCtrl; until then its speed can't be set.
+local function EndWalking(unitID)
+	local full = walking[unitID]
+	if not full or not full.ending then return end
+	if not Spring.ValidUnitID(unitID) or Spring.GetUnitIsDead(unitID) then
+		walking[unitID] = nil
+	elseif Spring.MoveCtrl.IsEnabled(unitID) then
+		GG.Delay.DelayCall(EndWalking, {unitID}, 5)
+	else
+		full.ending = nil
+		walking[unitID] = nil
+		Spring.MoveCtrl.SetGroundMoveTypeData(unitID, full)
+	end
+end
+
+local function SetWalking(unitID, on)
+	local full = walking[unitID]
+	if full then
+		if on then
+			full.ending = nil
+		elseif not full.ending then
+			full.ending = true
+			EndWalking(unitID)
+		end
+	elseif on and not Spring.MoveCtrl.IsEnabled(unitID) then
+		local data = Spring.GetUnitMoveTypeData(unitID)
+		local values = {}
+		for _, key in ipairs(SPEEDS) do values[key] = data[key] end
+		walking[unitID] = {}
+		Spring.MoveCtrl.SetGroundMoveTypeData(unitID, WalkValues(unitID, values))
+	end
+end
+GG.SetWalking = SetWalking
+
 function SpeedChange(unitID, unitDefID, mult, values)
 	env = Spring.UnitScript.GetScriptEnv(unitID)
 	if Spring.ValidUnitID(unitID) and not Spring.GetUnitIsDead(unitID) and env and not env.jumping and UnitDefs[unitDefID].speed > 0 then
 		-- It shouldn't happen, but, to really nail it:
 		Spring.MoveCtrl.Disable(unitID)
 		--Spring.Echo("debug SpeedChange:", UnitDefs[unitDefID].name)
-		if not pcall(Spring.MoveCtrl.SetGroundMoveTypeData, unitID, values or ChangeMoveData(unitDefID, mult)) then
+		values = values or ChangeMoveData(unitDefID, mult)
+		if walking[unitID] then values = WalkValues(unitID, values) end
+		if not pcall(Spring.MoveCtrl.SetGroundMoveTypeData, unitID, values) then
 			Spring.Echo("unit_abilities debug:", unitDefID, unitDefID and UnitDefs[unitDefID].name) -- fw_spider_sdr7m, la_starslayer_sty3c called 6 times in a frame? JJ after perking?
 		end
 	end
@@ -95,6 +149,9 @@ function gadget:Initialize()
 	Spring.SendCommands({"bind j jump"})
 	Spring.SendCommands({"bind t turn"})
 	Spring.SendCommands({"bind r onoff"})
+	-- holding H is for moving the HUD's panels (LuaUI/rml/mcl_rml.lua)
+	Spring.SendCommands({"unbind Any+h sharedialog"})
+	Spring.SendCommands({"bind Shift+h sharedialog"})
 	Spring.SendCommands({"bind y settarget"})
 	Spring.SendCommands({"bind w wait"})
 	Spring.SendCommands({"bind alt+t track"})
