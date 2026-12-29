@@ -120,19 +120,9 @@ local function MechNeedsBay(unitID, teamID, longRangeWeapon)
 		--Spring.Echo("Oh noes, I am out of ammos, setting maxrange to half")
 		Spring.SetUnitMaxRange(unitID, longRangeWeapon / 2)
 	end
+	if teamMechsNeedingBays[unitID] then return end -- on its way already, UnitIdleCheck keeps it going
 	teamMechsNeedingBays[unitID] = true
-	for mechbayID in pairs(teamOutpostIDs[teamID]["OUTPOST_MECHBAY"]) do
-		--Spring.Echo("team", teamID, "totally has a mechbay is it empty?", Spring.GetUnitIsTransporting(mechbayID)[1])
-		if not Spring.GetUnitIsTransporting(mechbayID)[1] then -- MechBay is currently empty 
-		--TODO: of course this is not optimal as there may already be another mech on the way there, and a full one could be nearly done...
-			-- we have a mechbay, send it there
-			--Spring.Echo("team", teamID, "totally has an empty mechbay")
-			local x,y,z = Spring.GetUnitPosition(mechbayID)
-			Spring.GiveOrderToUnit(unitID, CMD.MOVE, {x,y,z}, {"alt"})
-			Spring.GiveOrderToUnit(unitID, CMD.LOAD_ONTO, {mechbayID}, {"shift"})
-			break
-		end
-	end
+	TAC.SendHome(unitID, teamID)
 end
 
 local function OutpostVisible(unitID, unitDefID, unitTeam, allyTeam)
@@ -535,6 +525,10 @@ local function ShouldBuyNow(teamID, side)
 	local frame = Spring.GetGameFrame()
 	local slots = GG.TeamSlotsRemaining(teamID) or 0
 	if slots <= 0 then return true end
+	if TAC.MechsAwaitShip(teamID) then -- only the dropship can repair them, and it only comes with an order
+		teamLastOrderFrame[teamID] = frame
+		return true
+	end
 	if (teamMechCounts[teamID] or 0) < 2 then -- emergency: nearly nothing on the field
 		teamLastOrderFrame[teamID] = frame
 		return true
@@ -1530,13 +1524,18 @@ end
 
 TAC.IsLanceMech = function(unitID) return unitLance[unitID] ~= nil end
 
--- send a mech to repair: a free mech bay, else wait beside the nearest busy one, else the nearest own beacon
-TAC.SendHome = function(unitID, teamID, ours)
-	local x, _, z = Spring.GetUnitPosition(unitID)
-	if not x then return end
+-- REPAIRS: our own mech bays and those of allies. Without any, mechs wait at the dropzone and are repaired in the
+-- dropship when it lands (scripts/Anims/DropshipRamps.lua), until a mech bay becomes available
+TAC.CMD_BOARD = GG.CustomCommands.GetCmdID("CMD_BOARD_DROPSHIP") -- what outpost_mechBay.lua turns the load order into
+TAC.SHIP_WAIT = 480 -- wait this far from the middle of the dropzone, clear of the ship and its ramps
+
+-- nearest free mech bay, nearest mech bay of any kind and how far that is
+TAC.FindMechbay = function(teamID, x, z)
 	local freeBay, freeD, anyBay, anyD
-	for bayID in pairs(teamOutpostIDs[teamID]["OUTPOST_MECHBAY"]) do
-		if Spring.ValidUnitID(bayID) and not Spring.GetUnitIsDead(bayID) then
+	for bayID in pairs(GG.mechBays) do
+		if Spring.ValidUnitID(bayID) and not Spring.GetUnitIsDead(bayID)
+			and not Spring.GetUnitTransporter(bayID) -- still being delivered
+			and Spring.AreTeamsAllied(Spring.GetUnitTeam(bayID), teamID) then
 			local bx, _, bz = Spring.GetUnitPosition(bayID)
 			local d = Dist2D(x, z, bx, bz)
 			local cargo = Spring.GetUnitIsTransporting(bayID)
@@ -1544,6 +1543,78 @@ TAC.SendHome = function(unitID, teamID, ours)
 			if not anyD or d < anyD then anyBay, anyD = bayID, d end
 		end
 	end
+	return freeBay, anyBay, anyD
+end
+
+-- our dropship, if mechs can walk in now
+TAC.OpenShip = function(teamID)
+	if not TAC.shipDefIDs then
+		TAC.shipDefIDs = {}
+		for unitDefID, kind in pairs(GG.dropShipCache) do
+			if kind == "mech" then table.insert(TAC.shipDefIDs, unitDefID) end
+		end
+	end
+	for _, shipID in ipairs(Spring.GetTeamUnitsByDefs(teamID, TAC.shipDefIDs) or EMPTY_TABLE) do
+		local env = not Spring.GetUnitIsDead(shipID) and Spring.UnitScript.GetScriptEnv(shipID)
+		if env and env.BoardingOpen and env.BoardingOpen() then return shipID end
+	end
+end
+
+TAC.IsBoarding = function(unitID)
+	for _, cmd in ipairs(Spring.GetUnitCommands(unitID, 10) or EMPTY_TABLE) do
+		if cmd.id == TAC.CMD_BOARD then return true end
+	end
+	return false
+end
+
+-- is anyone waiting at the dropzone for the dropship to repair it?
+TAC.MechsAwaitShip = function(teamID)
+	local hx, hz = TAC.HomePos(teamID)
+	if not hx or not dropZoneIDs[teamID] then return false end
+	if not TAC.NeedsMechbay(teamID) or TAC.MechbayBeacon(teamID) then return false end -- a mech bay is coming, or worth saving for
+	local _, anyBay = TAC.FindMechbay(teamID, hx, hz)
+	if anyBay then return false end
+	for _, lance in ipairs(TAC.Lances(teamID)) do
+		for unitID in pairs(lance.members) do
+			if TAC.IsRetreating(unitID) and Spring.ValidUnitID(unitID) and not Spring.GetUnitTransporter(unitID) then
+				local x, _, z = Spring.GetUnitPosition(unitID)
+				if Dist2D(x, z, hx, hz) < TAC.SHIP_WAIT * 2 then return true end
+			end
+		end
+	end
+	return false
+end
+TAC.Lances = function(teamID) return teamLances[teamID] or EMPTY_TABLE end
+TAC.IsRetreating = function(unitID) return retreating[unitID] ~= nil end
+
+-- a place to wait for the dropship, on the side the mech comes from and not all on one spot
+TAC.ShipWaitPos = function(unitID, x, z, hx, hz)
+	local unitDefID = Spring.GetUnitDefID(unitID)
+	local angle = math.atan2(x - hx, z - hz) + ((unitID * 0.618) % 1 - 0.5) * 1.2
+	for _, off in ipairs({0, 0.6, -0.6, 1.2, -1.2, 1.8, -1.8, 2.5, -2.5}) do
+		local wx, wz = hx + math.sin(angle + off) * TAC.SHIP_WAIT, hz + math.cos(angle + off) * TAC.SHIP_WAIT
+		if TAC.Passable(unitDefID, wx, wz) then return wx, wz end
+	end
+	return hx, hz
+end
+
+-- walk (or jump, if there is no other way) to a mech bay or dropship and go in
+TAC.LoadOnto = function(unitID, transportID)
+	local bx, _, bz = Spring.GetUnitPosition(transportID)
+	if bx and TAC.NavOrder(unitID, Spring.GetUnitDefID(unitID), bx, bz, 250, CMD.MOVE) then -- jump down/over to it first
+		Spring.GiveOrderToUnit(unitID, CMD.LOAD_ONTO, {transportID}, TAC.SHIFT)
+	else
+		Spring.GiveOrderToUnit(unitID, CMD.LOAD_ONTO, {transportID}, EMPTY_TABLE)
+	end
+end
+
+-- send a mech to repair: a free mech bay, else wait beside the nearest busy one, else the dropzone and
+-- the dropship, else (no dropzone) the nearest own beacon
+TAC.SendHome = function(unitID, teamID, ours)
+	local x, _, z = Spring.GetUnitPosition(unitID)
+	if not x or Spring.GetUnitTransporter(unitID) then return end
+	local freeBay, anyBay, anyD = TAC.FindMechbay(teamID, x, z)
+	if not freeBay and TAC.IsBoarding(unitID) then return end
 	local st = micro[unitID]
 	if st then -- stop holding fire, shoot back on the way out
 		TAC.SetFire(unitID, st, false)
@@ -1551,12 +1622,7 @@ TAC.SendHome = function(unitID, teamID, ours)
 	end
 	if freeBay then
 		teamMechsNeedingBays[unitID] = true -- flag cleared on unload
-		local bx, _, bz = Spring.GetUnitPosition(freeBay)
-		if bx and TAC.NavOrder(unitID, Spring.GetUnitDefID(unitID), bx, bz, 250, CMD.MOVE) then -- jump down/over to it first
-			Spring.GiveOrderToUnit(unitID, CMD.LOAD_ONTO, {freeBay}, TAC.SHIFT)
-		else
-			Spring.GiveOrderToUnit(unitID, CMD.LOAD_ONTO, {freeBay}, EMPTY_TABLE)
-		end
+		TAC.LoadOnto(unitID, freeBay)
 	elseif anyBay then
 		teamMechsNeedingBays[unitID] = true
 		local bx, _, bz = Spring.GetUnitPosition(anyBay)
@@ -1566,19 +1632,36 @@ TAC.SendHome = function(unitID, teamID, ours)
 			Spring.GiveOrderToUnit(unitID, CMD.MOVE, {wx, Spring.GetGroundHeight(wx, wz), wz}, EMPTY_TABLE)
 		end
 	else
-		local rx, rz = NearestOwnSpot(teamID, ours, x, z)
+		local rx, rz
+		if dropZoneIDs[teamID] and Spring.ValidUnitID(dropZoneIDs[teamID]) then
+			local ship = TAC.OpenShip(teamID)
+			if ship then
+				TAC.LoadOnto(unitID, ship)
+				return
+			end
+			local hx, hz = TAC.HomePos(teamID)
+			if Dist2D(x, z, hx, hz) < TAC.SHIP_WAIT * 1.4 and Dist2D(x, z, hx, hz) > TAC.SHIP_WAIT * 0.7 then return end -- it is waiting there
+			rx, rz = TAC.ShipWaitPos(unitID, x, z, hx, hz)
+		else
+			rx, rz = NearestOwnSpot(teamID, ours or GetBeaconsFor(teamID), x, z)
+		end
 		if rx and not TAC.MoveVia(unitID, nil, teamID, rx, rz, CMD.MOVE, 300) then
 			Spring.GiveOrderToUnit(unitID, CMD.MOVE, {rx, Spring.GetGroundHeight(rx, rz), rz}, EMPTY_TABLE)
 		end
 	end
 end
 
--- Retreat and repair: badly damaged, dry or crippled mechs leave the fight for a mech bay, or the nearest own beacon
+-- Retreat and repair: badly damaged, dry or crippled mechs leave the fight for a mech bay, or the dropship
 local function CheckRetreats(teamID, lance, ours)
 	local frame = Spring.GetGameFrame()
 	local persona = GetPersona(teamID)
 	local threshold = persona.retreatHP
 	if (teamMomentum[teamID] or 0) < persona.regroupAt then threshold = threshold + 0.1 end
+	local openShip = TAC.OpenShip(teamID)
+	if openShip then -- not wanted while there is a mech bay
+		local _, anyBay = TAC.FindMechbay(teamID, 0, 0)
+		openShip = not anyBay
+	end
 	for unitID in pairs(lance.members) do
 		if Spring.ValidUnitID(unitID) and not Spring.GetUnitIsDead(unitID) then
 			local hp = HealthFrac(unitID)
@@ -1588,12 +1671,13 @@ local function CheckRetreats(teamID, lance, ours)
 			local crippled = TAC.Crippled(unitID, lance.members[unitID])
 			local inBay = Spring.GetUnitTransporter(unitID)
 			if started then
-				if not inBay and not crippled and (hp >= RETREAT_REJOIN_HP or frame - started > RETREAT_MAX_TIME) then
+				if not inBay and not crippled and (hp >= RETREAT_REJOIN_HP or (hp >= t and frame - started > RETREAT_MAX_TIME)) then
 					retreating[unitID] = nil -- back into the lance
+					teamMechsNeedingBays[unitID] = nil
 					lance.waypoint = nil
-				elseif not inBay and (frame - started) % TAC.BAY_RETRY < LANCE_TICK
-					and next(teamOutpostIDs[teamID]["OUTPOST_MECHBAY"]) then
-					TAC.SendHome(unitID, teamID, ours) -- a bay may have come free (or been built)
+				elseif not inBay and ((frame - started) % TAC.BAY_RETRY < LANCE_TICK -- a bay may have come free (or been built)
+					or (openShip and not TAC.IsBoarding(unitID))) then -- the dropship doesn't stay for long
+					TAC.SendHome(unitID, teamID, ours)
 				end
 			elseif (hp < t or crippled) and not inBay then
 				retreating[unitID] = frame
@@ -1629,13 +1713,12 @@ local function UpdateScout(teamID, targets, ours)
 	end
 	local x, _, z = Spring.GetUnitPosition(scoutID)
 	if not x then return end
-	if HealthFrac(scoutID) < SCOUT_RETREAT_HP then
+	if HealthFrac(scoutID) < SCOUT_RETREAT_HP or teamMechsNeedingBays[scoutID] then
 		-- hurt: go home and become an ordinary lance mech again
 		teamScout[teamID] = nil
 		Spring.GiveOrderToUnit(scoutID, CMD.FIRE_STATE, {2}, EMPTY_TABLE)
 		retreating[scoutID] = Spring.GetGameFrame()
-		local rx, rz = NearestOwnSpot(teamID, ours, x, z)
-		if rx then Spring.GiveOrderToUnit(scoutID, CMD.MOVE, {rx, Spring.GetGroundHeight(rx, rz), rz}, EMPTY_TABLE) end
+		TAC.SendHome(scoutID, teamID, ours)
 		LanceAddUnit(scoutID, Spring.GetUnitDefID(scoutID), teamID)
 		return
 	end
@@ -2915,6 +2998,35 @@ TAC.BeaconOutpostTypes = function(beaconID)
 	return types
 end
 
+-- A mech bay of our own comes before any other outpost. Those of allies are used (TAC.FindMechbay) but don't count
+TAC.NeedsMechbay = function(teamID)
+	if (Spring.GetTeamUnitDefCount(teamID, AI_OUTPOST_DEFS["OUTPOST_MECHBAY"]) or 0) > 0 then return false end
+	for pointID in pairs(TAC.orderedOutposts) do
+		local name, team = TAC.PointOutpostType(pointID)
+		if team == teamID and name == "OUTPOST_MECHBAY" then return false end -- on its way
+	end
+	return true
+end
+
+-- the best of our beacons for it, of those that can take an outpost now
+TAC.MechbayBeacon = function(teamID)
+	local best, bestScore
+	for _, beaconID in ipairs(teamBeacons[teamID] or EMPTY_TABLE) do
+		local pointID = Spring.GetUnitTeam(beaconID) == teamID and FreeOutpostPoint(beaconID)
+		if pointID and Spring.GetUnitRulesParam(pointID, "secure") ~= 0 then
+			local info = TAC.BeaconFrontInfo(teamID, beaconID)
+			if info then
+				info.typeCounts = {OUTPOST_MECHBAY = 0}
+				local score = TAC.OUTPOST_ROLES.OUTPOST_MECHBAY(info.f, info) + 0.1 -- anywhere is better than none
+				if info.threatened then score = score * 0.3 end
+				if (TAC.beaconRebuildFrame[beaconID] or 0) > Spring.GetGameFrame() then score = score * 0.3 end -- lost one here recently
+				if not bestScore or score > bestScore then best, bestScore = beaconID, score end
+			end
+		end
+	end
+	return best
+end
+
 -- best outpost for this beacon, or nil if we can't place one
 TAC.ChooseOutpost = function(teamID, beaconID)
 	local info = TAC.BeaconFrontInfo(teamID, beaconID)
@@ -2950,6 +3062,9 @@ TAC.ChooseOutpost = function(teamID, beaconID)
 end
 
 local function Outpost(beaconID, teamID)
+	-- no mech bay: that is the next order, at the beacon that suits it best
+	local mechbayBeacon = AI_TEAMS[teamID] and dropZoneIDs[teamID] and TAC.NeedsMechbay(teamID) and TAC.MechbayBeacon(teamID)
+	beaconID = mechbayBeacon or beaconID
 	beaconID = beaconID or GG.dropZoneBeaconIDs[teamID]
 	if not beaconID then 
 		return false
@@ -2971,23 +3086,27 @@ local function Outpost(beaconID, teamID)
 		return true
 	elseif beaconID then -- gonna outpost a point, could still be nil if dropZoneBeaconIDs is behind the times
 		--Spring.Echo("Outpost 3", unitID, teamID, beaconOutpostCounts[unitID], GG.beaconOutpostPointIDs[unitID])
-		if (TAC.beaconRebuildFrame[beaconID] or 0) > Spring.GetGameFrame() then return false end -- lost one here recently
+		if not mechbayBeacon and (TAC.beaconRebuildFrame[beaconID] or 0) > Spring.GetGameFrame() then return false end -- lost one here recently
 		if Spring.GetUnitRulesParam(outpostPointID, "secure") == 0 then return false end -- under attack: game_outposts refuses
 		-- mechs first: outposts are capped by army size and only bought with C-Bills to spare after the next wave.
-		-- Exceptions: a C3 when we're out of mech slots, and the dropzone's opening outposts.
+		-- Exceptions: the only mech bay, a C3 when we're out of mech slots, and the dropzone's opening outposts.
 		local slotsFull = (GG.TeamSlotsRemaining(teamID) or 0) <= 0
 		local total = TAC.OutpostTotal(teamID)
 		local overCap = total >= TAC.OUTPOST_BASE + TAC.OUTPOSTS_PER_MECH * (teamMechCounts[teamID] or 0)
-		if overCap and not slotsFull then return false end
+		if overCap and not slotsFull and not mechbayBeacon then return false end
+		-- the real price: a refused order would let another outpost go first
+		if mechbayBeacon and GG.GetTeamResource(teamID, "cbills") < UnitDefs[AI_OUTPOST_DEFS["OUTPOST_MECHBAY"]].metalCost then
+			return false
+		end
 		-- pick the outpost whose role suits where this beacon sits relative to the front
-		local choice = TAC.ChooseOutpost(teamID, beaconID)
+		local choice = mechbayBeacon and "OUTPOST_MECHBAY" or TAC.ChooseOutpost(teamID, beaconID)
 		if not choice then return false end
 		local cmd = "CMD_" .. choice
 		local urgentC3 = slotsFull and choice == "OUTPOST_C3ARRAY"
-		if overCap and not urgentC3 then return false end
+		if overCap and not (urgentC3 or mechbayBeacon) then return false end
 		local opening = Spring.GetGameFrame() < TAC.OPENING_TIME and total < TAC.OUTPOST_BASE
 		-- checked before Banker's cheat below, which otherwise makes every outpost free
-		if not (urgentC3 or opening) and TAC.SpareCBills(teamID) < (difficulty > 1 and 0 or AI_CMDS[cmd].cost) then
+		if not (urgentC3 or opening or mechbayBeacon) and TAC.SpareCBills(teamID) < (difficulty > 1 and 0 or AI_CMDS[cmd].cost) then
 			return false
 		end
 		--Spring.Echo("AI team", teamID, "has", (teamOutpostCounts[teamID][UnitDefNames["outpost_c3array"].id] + 1) * 4, "slots and", teamMechCounts[teamID], "mechs. Choice is", cmd)
@@ -3039,6 +3158,7 @@ local function Spam(teamID)
 	--Spring.Echo("Spamming for team", teamID)
 	local unitID = dropZoneIDs[teamID]
 	if unitID and Spring.ValidUnitID(unitID) then
+		if TAC.NeedsMechbay(teamID) and TAC.MechbayBeacon(teamID) then Outpost(nil, teamID) end -- before the C-Bills go to mechs
 		local cmdDescs = Spring.GetUnitCmdDescs(unitID)
 		local side = GG.teamSide[teamID]
 		if not sideMechs[side] or #sideMechs[side] == 0 then return end -- no mechs known for this side
@@ -3485,7 +3605,8 @@ local function UplinkCalls(teamID)
 end
 
 local WAIT_TIME = 3 * 30 -- 3s (was 45s); lance mechs are re-ordered by UpdateTeamLances
-local function UnitIdleCheck(unitID, unitDefID, teamID)
+local UnitIdleCheck
+function UnitIdleCheck(unitID, unitDefID, teamID)
 	if Spring.GetUnitIsDead(unitID) or not Spring.ValidUnitID(unitID) then return false end
 	local cmdQueueSize = (Spring.GetUnitCommandCount and Spring.GetUnitCommandCount(unitID)) or 0-- or Spring.GetCommandQueue(unitID, 0) or 0
 	if cmdQueueSize > 0 then 
@@ -3494,13 +3615,13 @@ local function UnitIdleCheck(unitID, unitDefID, teamID)
 	end
 	local ud = UnitDefs[unitDefID]
 	local cp = ud.customParams
-	if cp.baseclass == "mech" and LanceUnitIdle(unitID) and not teamMechsNeedingBays[unitID] then
-		return -- the lance layer will give it new orders on its next tick
+	if cp.baseclass == "mech" and LanceUnitIdle(unitID) and (unitLance[unitID] or not teamMechsNeedingBays[unitID]) then
+		return -- the lance layer will give it new orders on its next tick, also when it needs repairs
 	end
 	if cp.baseclass == "mech" then -- vehicles belong to the Bot Buddy, see ai_botBuddy.lua
-		local mechbayID = next(teamOutpostIDs[teamID]["OUTPOST_MECHBAY"])--teamMechbayIDs[teamID]) 
-		if mechbayID and not Spring.GetUnitIsDead(mechbayID) and teamMechsNeedingBays[unitID] then -- in need of repair, go to a mechbay first
-			Spring.GiveOrderToUnit(unitID, CMD.LOAD_ONTO, {mechbayID}, {"alt"})
+		if teamMechsNeedingBays[unitID] then -- in need of repair, go to a mechbay or the dropship first
+			TAC.SendHome(unitID, teamID)
+			GG.Delay.DelayCall(UnitIdleCheck, {unitID, unitDefID, teamID}, WAIT_TIME) -- again if it has to wait there
 		elseif cp.jumpjets then
 			GG.Delay.DelayCall(RunAndJump, {unitID, unitDefID}, 1)
 		else
@@ -3526,7 +3647,7 @@ local OUTPOST_FUNCTION_ALIASES = {
 
 function gadget:UnitLoaded(unitID, unitDefID, unitTeam, transportID, transportTeam)
 	--if teamMechbayIDs[transportTeam][transportID] then
-	if teamOutpostIDs[transportTeam]["OUTPOST_MECHBAY"][transportID] then
+	if unitTeam == transportTeam and teamOutpostIDs[transportTeam]["OUTPOST_MECHBAY"][transportID] then -- no mods for allies in our bay
 		Mod(unitID, transportID, GG.GetTeamResource(transportTeam, "salvage"))
 	end
 end
@@ -3575,7 +3696,8 @@ function gadget:UnitUnloaded(unitID, unitDefID, teamID, transportID, transportTe
 	if AI_TEAMS[teamID] then
 		local ud = UnitDefs[unitDefID]
 		local cp = ud.customParams
-		if transportID and Spring.GetUnitDefID(transportID) == AI_OUTPOST_DEFS["OUTPOST_MECHBAY"] then
+		local transportDefID = transportID and Spring.GetUnitDefID(transportID)
+		if transportDefID and (transportDefID == AI_OUTPOST_DEFS["OUTPOST_MECHBAY"] or GG.dropShipCache[transportDefID] == "mech") then
 			teamMechsNeedingBays[unitID] = nil -- repaired and rearmed
 		end
 		if AI_OUTPOST_DEFS[ud.name:upper()] then
@@ -3630,7 +3752,7 @@ function gadget:UnitDestroyed(unitID, unitDefID, teamID, attackerID, attackerDef
 			for _, name in pairs(AI_OUTPOST_OPTIONS) do
 				teamOutpostIDs[teamID][name][unitID] = nil
 			end
-			-- don't replace it straight away: mechs first, and the once-a-minute check rebuilds it later
+			-- don't replace it straight away: mechs first, and the once-a-minute check rebuilds it later (the only mech bay sooner, see GameFrame)
 			TAC.beaconRebuildFrame[beaconID] = Spring.GetGameFrame() + TAC.REBUILD_DELAY
 		elseif UnitDefs[unitDefID].name:find("dropzone") then -- TODO: "DROPZONE_IDS[unitDefID] then" should work here
 			dropZoneIDs[teamID] = nil
@@ -3727,6 +3849,13 @@ function gadget:GameFrame(n)
 		for teamID in pairs(AI_TEAMS) do
 			if not select(3, Spring.GetTeamInfo(teamID)) then
 				UpdateTeamLances(teamID)
+			end
+		end
+	end
+	if n % 300 == 20 then -- without a mech bay: order one as soon as it can be paid for
+		for teamID in pairs(AI_TEAMS) do
+			if not select(3, Spring.GetTeamInfo(teamID)) and TAC.NeedsMechbay(teamID) and TAC.MechbayBeacon(teamID) then
+				Outpost(nil, teamID)
 			end
 		end
 	end
