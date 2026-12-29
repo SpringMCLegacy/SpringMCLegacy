@@ -144,7 +144,7 @@ local function BuildPreviewCache()
 			previewPaths[texmod] = path
 		elseif texmod ~= TEXMOD.DEFAULT_TEXMOD and not missingPreviewLogged[texmod] then
 			missingPreviewLogged[texmod] = true
-			Spring.Echo("[MCL TexMods] No preview image for '" .. tostring(texmod) .. "' at " .. path .. "; using text-only radial entry.")
+			--Spring.Echo("[MCL TexMods] No preview image for '" .. tostring(texmod) .. "' at " .. path .. "; using text-only radial entry.")
 		end
 	end
 end
@@ -203,10 +203,10 @@ local function RefreshEffectiveSide(force)
 	pendingElapsed = 0
 	RefreshSelectionState()
 
-	Spring.Echo(string.format(
-		"[MCL TexMods] Paint selector resolved faction '%s' via %s; %d paint option(s).",
-		tostring(effectiveSide), tostring(effectiveSideSource), #allowedTexmods
-	))
+	--Spring.Echo(string.format(
+		--"[MCL TexMods] Paint selector resolved faction '%s' via %s; %d paint option(s).",
+		--tostring(effectiveSide), tostring(effectiveSideSource), #allowedTexmods
+	--))
 	return true
 end
 
@@ -252,9 +252,9 @@ local function RestartSelector(allMode)
 	Spring.SendLuaRulesMsg(MSG_PREFIX .. TEXMOD.DEFAULT_TEXMOD)
 	RefreshEffectiveSide(true)
 	if debugAll then
-		Spring.Echo("[MCL TexMods] /texmodall opened the debug selector with every configured paint scheme and reset this team to 'Team'.")
+		--Spring.Echo("[MCL TexMods] /texmodall opened the debug selector with every configured paint scheme and reset this team to 'Team'.")
 	else
-		Spring.Echo("[MCL TexMods] /texmod restarted faction paint selection and reset this team to 'Team'.")
+		--Spring.Echo("[MCL TexMods] /texmod restarted faction paint selection and reset this team to 'Team'.")
 	end
 end
 
@@ -436,9 +436,9 @@ function widget:Initialize()
 	end
 
 	if factionHandoff.waiting then
-		Spring.Echo("[MCL TexMods] Direct launch detected; waiting for MC:L Faction Change to complete before opening paint selection.")
+		--Spring.Echo("[MCL TexMods] Direct launch detected; waiting for MC:L Faction Change to complete before opening paint selection.")
 	else
-		Spring.Echo("[MCL TexMods] Paint selector waiting for a resolved faction.")
+		--Spring.Echo("[MCL TexMods] Paint selector waiting for a resolved faction.")
 	end
 end
 
@@ -485,7 +485,7 @@ local function UpdateState(dt)
 			stableElapsed = 0
 			pollAccumulator = 0
 			RefreshEffectiveSide(true)
-			Spring.Echo("[MCL TexMods] Faction selection completed; paint selection is now active for the resolved faction.")
+			--Spring.Echo("[MCL TexMods] Faction selection completed; paint selection is now active for the resolved faction.")
 			return
 		end
 	end
@@ -519,7 +519,7 @@ local function UpdateState(dt)
 	if menuVisible then
 		selectionElapsed = selectionElapsed + dt
 		if not pendingSelection and selectionElapsed >= SELECTION_TIMEOUT then
-			Spring.Echo("[MCL TexMods] Paint selection timed out after 15 seconds; using Team.")
+			--Spring.Echo("[MCL TexMods] Paint selection timed out after 15 seconds; using Team.")
 			SelectTexmod(TEXMOD.DEFAULT_TEXMOD)
 		end
 		return
@@ -534,7 +534,7 @@ local function UpdateState(dt)
 	-- before this point, while lobby/multiplayer setups arrive with a faction set.
 	if debugAll or effectiveSideEntry then
 		if #allowedTexmods <= 1 then
-			Spring.Echo("[MCL TexMods] No alternate texmods for faction '" .. tostring(effectiveSide) .. "'; using Team.")
+			--Spring.Echo("[MCL TexMods] No alternate texmods for faction '" .. tostring(effectiveSide) .. "'; using Team.")
 			FinishSelector()
 			return
 		end

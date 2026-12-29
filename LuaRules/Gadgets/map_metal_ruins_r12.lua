@@ -207,12 +207,12 @@ local function LoadCampConfigs()
         end
     end
 
-    Spring.Echo(
-        "[Map Debris & Template Camps] Loaded",
-        #CAMP_TEMPLATE_ORDER,
-        "camp templates from",
-        CAMP_CONFIG_PATH
-    )
+    --Spring.Echo(
+        --"[Map Debris & Template Camps] Loaded",
+        --#CAMP_TEMPLATE_ORDER,
+        --"camp templates from",
+        --CAMP_CONFIG_PATH
+    --)
 
     return
         #CAMP_TEMPLATE_ORDER > 0
@@ -464,10 +464,10 @@ local buildingFeatureNames = {}
 --------------------------------------------------------------------------------
 
 local function Debug(...)
-    Spring.Echo(
-        "[Map Debris & Template Camps]",
-        ...
-    )
+    --Spring.Echo(
+        --"[Map Debris & Template Camps]",
+        --...
+    --)
 end
 
 local function Clamp(value, minimum, maximum)
