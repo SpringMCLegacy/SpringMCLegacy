@@ -38,7 +38,9 @@ end
 
 -- 2026-12: drawn with RmlUi (LuaUI/rml/tooltip.rml) instead of gl.Text. The
 -- colour substitutions are unchanged; MCLUI.ColorCodesToRml turns the result
--- into RML. Ctrl+drag moves it.
+-- into RML. H+drag moves it.
+-- 2026-12-28: a panel that is always on screen, as wide as the dropship panel
+-- and right under it. Long lines wrap, and long texts get a smaller font.
 
 --------------------------------------------------------------------------------
 --------------------------------------------------------------------------------
@@ -49,45 +51,25 @@ local MCLUI, document, model
 local savedPositions = {}
 local lastTooltip
 
--- Automatically generated local definitions
-
-local glColor                 = gl.Color
-local glText                  = gl.Text
-local spGetCurrentTooltip     = Spring.GetCurrentTooltip
-local spGetSelectedUnitsCount = Spring.GetSelectedUnitsCount
-local spSendCommands          = Spring.SendCommands
-local glTexture               = gl.Texture
-
+local spGetCurrentTooltip = Spring.GetCurrentTooltip
+local spSendCommands      = Spring.SendCommands
 
 --------------------------------------------------------------------------------
 --------------------------------------------------------------------------------
 
-include("colors.h.lua")
-
-local fontSize = 14
-local ySpace   = 4
-local yStep    = fontSize + ySpace
-local gap      = 4
-
-local fh = false
-local fontName  = LUAUI_DIRNAME.."Fonts/FreeSansBold_14"
-if (fh) then
-  fh = fontHandler.UseFont(fontName)
-end
-if (fh) then
-  fontSize  = fontHandler.GetFontSize()
-  yStep     = fontHandler.GetFontYStep() + 2
-end
-
-local currentTooltip = ''
-
-local found
+-- all in dp, the room is that of #text in tooltip.rml
+local ROOM_W, ROOM_H = 364, 96
+local TITLE = { font = 15, row = 19 }   -- .title in tooltip.rml
+local SIZES = {                         -- largest that fits is used
+  { font = 13,   row = 18 },
+  { font = 12,   row = 16 },
+  { font = 11,   row = 13.5 },
+  { font = 10,   row = 12 },
+  { font = 9,    row = 10.5 },
+}
+local titleFont, textFont               -- only to measure with
 
 --------------------------------------------------------------------------------
-
-local vsx, vsy = widgetHandler:GetViewSizes()
-
-
 
 local function Replace(widgetName)
   for i, widget in ipairs(widgetHandler.widgets) do
@@ -109,13 +91,15 @@ function widget:Initialize()
   end
   document, model = MCLUI.LoadDocument(RML_FILE, {
     name = MODEL_NAME,
-    data = { lines = {} },
+    data = { text = "", font = "13dp", row = "18dp" },
   })
   if not document then
     widgetHandler:RemoveWidget(widget)
     return
   end
-  MCLUI.MakeDraggable(document:GetElementById("tooltip"), savedPositions, "tooltip")
+  MCLUI.MakeDraggable(document:GetElementById("tooltip"), savedPositions, "panel")
+  titleFont = gl.LoadFont("fonts/Anta-Regular.ttf", 32, 0, 0)
+  textFont  = gl.LoadFont("fonts/Numans-Regular.ttf", 32, 0, 0)
 
   spSendCommands({"tooltip 0"})
   --if (Spring.GetGameSeconds() > 1) then
@@ -130,6 +114,9 @@ function widget:Shutdown()
     MCLUI.CloseDocument(document, model and MODEL_NAME)
   end
   document, model = nil, nil
+  if titleFont then gl.DeleteFont(titleFont) end
+  if textFont then gl.DeleteFont(textFont) end
+  titleFont, textFont = nil, nil
 end
 
 function widget:GetConfigData()
@@ -139,12 +126,11 @@ end
 function widget:SetConfigData(data)
   if type(data) == "table" and type(data.positions) == "table" then
     savedPositions = data.positions
+    savedPositions.tooltip = nil -- where the text without a panel was
   end
 end
 
 function widget:ViewResize(viewSizeX, viewSizeY)
-  vsx = viewSizeX
-  vsy = viewSizeY
   if MCLUI then MCLUI.UpdateScale() end
 end
 
@@ -170,6 +156,50 @@ end
 
 
 --------------------------------------------------------------------------------
+-- Fitting the text into the panel
+
+-- width in dp, colour codes don't count
+local function TextWidth(font, text, size)
+  text = text:gsub("\255...", "")
+  return (font and font:GetTextWidth(text) or #text * 0.6) * size
+end
+
+-- how many rows RmlUi needs for a line
+local function CountRows(line, size)
+  if TextWidth(textFont, line, size) <= ROOM_W then return 1 end
+  local rows, used = 1, 0
+  local space = TextWidth(textFont, " ", size)
+  for word in line:gmatch("%S+") do
+    local width = TextWidth(textFont, word, size)
+    if used > 0 and used + space + width > ROOM_W then
+      rows, used = rows + 1, width
+    else
+      used = used + (used > 0 and space or 0) + width
+    end
+  end
+  return rows
+end
+
+local function ShowLines(lines)
+  while lines[#lines] and lines[#lines]:gsub("\255...", ""):find("^%s*$") do lines[#lines] = nil end
+  -- a short first line is the name of the thing
+  local titled = #lines > 1 and TextWidth(titleFont, lines[1], TITLE.font) <= ROOM_W
+  local size
+  for _, try in ipairs(SIZES) do
+    size = try
+    local height = titled and TITLE.row or 0
+    for i = titled and 2 or 1, #lines do height = height + CountRows(lines[i], size.font) * size.row end
+    if height <= ROOM_H then break end
+  end
+  local rml = {}
+  for i, line in ipairs(lines) do
+    rml[i] = '<div class="' .. (titled and i == 1 and "title" or "line") .. '">' .. MCLUI.ColorCodesToRml(line) .. '</div>'
+  end
+  model.font, model.row = size.font .. "dp", size.row .. "dp"
+  model.text = table.concat(rml)
+end
+
+--------------------------------------------------------------------------------
 local replaced
 
 function widget:Update()
@@ -193,11 +223,14 @@ function widget:Update()
 
   local white = "\255\255\255\255"
   local bland = "\255\211\219\255"
-  local mSub, eSub
+  local mSub, eSub, income
 
   if (tooltip:sub(1, #magic) == magic) then
     tooltip = 'WORLD TOOLTIP:  ' .. tooltip
   end
+
+  -- the engine's "Metal: +0.0/-0.0" and "Energy: +0.0/-0.0" lines mean nothing in MCL
+  tooltip, income = tooltip:gsub("\n"..bland.."%a+: \255...%+[^\n]*", "")
 
   tooltip, mSub = tooltip:gsub(bland.."Me",   "\255\1\255\255Me")
   tooltip, eSub = tooltip:gsub(bland.."En", "  \255\255\255\1En")
@@ -206,23 +239,18 @@ function widget:Update()
   tooltip = tooltip:gsub("Energy", "\255\255\255\001Tonnage")
   --end of MCL specific substitutions
   tooltip = tooltip:gsub("Hotkeys:", "\255\255\128\128Hotkeys:\255\128\192\255")
-  local unitTip = ((mSub + eSub) == 2)
+  local unitTip = income > 0 or ((mSub + eSub) == 2)
 
-  -- five fixed rows, top to bottom, like the old (4 - i) * yStep layout
   local lines = {}
-  local i = 0
-  for line in tooltip:gmatch("([^\n]*)\n?") do
-    if i >= 5 then break end
-    if (unitTip and (i == 0)) then
+  for line in tooltip:gmatch("[^\n]+") do
+    if (unitTip and (#lines == 0)) then
       line = "\255\255\128\255" .. line -- first line colour
     else
       line = "\255\255\255\255" .. line
     end
-    lines[i + 1] = MCLUI.ColorCodesToRml(line)
-    i = i + 1
+    lines[#lines + 1] = line
   end
-  for j = i + 1, 5 do lines[j] = "" end
-  model.lines = lines
+  ShowLines(lines)
 end
 
 

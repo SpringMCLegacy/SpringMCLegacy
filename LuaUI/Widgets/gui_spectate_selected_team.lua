@@ -20,6 +20,8 @@ function widget:Update(dt)
 			Spring.SendCommands("specteam ".. unitTeam)
 			currentTeam = unitTeam
 		end
+	else
+		currentTeam = nil -- the Tickets panel may have switched teams since
 	end
 end
 

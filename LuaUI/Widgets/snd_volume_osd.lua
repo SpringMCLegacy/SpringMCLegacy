@@ -22,7 +22,7 @@ end
 --------------------------------------------------------------------------------
 -- 2026-12 (MCL): drawn with RmlUi (LuaUI/rml/volume_osd.rml) instead of gl.
 -- Same keys, timing and fade. It stays visible in tweak mode (Ctrl+F11) so it
--- can be moved: hold Ctrl and drag it. The old tweak-mode drag code is gone.
+-- can be moved: hold H and drag it. The old tweak-mode drag code is gone.
 
 local RML_FILE   = "LuaUI/rml/volume_osd.rml"
 local MODEL_NAME = "mcl_volume_osd"

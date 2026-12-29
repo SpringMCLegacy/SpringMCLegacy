@@ -91,7 +91,7 @@ local function GetStartUnit(teamID)
 		--startUnit = Spring.GetSideData(side)
 	end
 	GG.teamSide[teamID] = SideNames[side]
-	Spring.SetTeamRulesParam(teamID, "side", SideNames[side])
+	Spring.SetTeamRulesParam(teamID, "side", SideNames[side], {public=true})
 	return startUnit
 end
 

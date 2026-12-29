@@ -134,7 +134,7 @@ local function SelectGroup(groupNum)
         not shooter
         or not shooter.SelectWeaponGroup
         or not ShooterIsConfigMode()
-        or (MCLUI and MCLUI.IsMoveMode()) -- Ctrl+click is for moving the panel
+        or (MCLUI and MCLUI.IsMoveMode()) -- H+click is for moving the panel
     then
         return
     end

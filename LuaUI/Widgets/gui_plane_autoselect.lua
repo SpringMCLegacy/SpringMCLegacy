@@ -408,10 +408,10 @@ function widget:Initialize()
 		Press = function(index, button)
 			Press.index, Press.button = tonumber(index), RML_BUTTON[tonumber(button) or 0]
 		end,
-		Release = function(index, button)
+		Release = function(index, button, toggle)
 			button = RML_BUTTON[tonumber(button) or 0]
 			if Press.index and Press.index == tonumber(index) and button and button == Press.button then
-				ClickIcon(Press.index, button)
+				ClickIcon(Press.index, button, toggle)
 			end
 			Press.index = nil
 		end,
@@ -534,7 +534,7 @@ end]]
 -- What used to be drawn every frame: build drawTable and the icon list the
 -- Unit Deck shows.
 EmptyIcon = function()
-	return { show = false, pic = "", name = "", hp_show = false, hp_pct = 0, hp_color = "#00ff00ff", hp_text = "",
+	return { show = false, unitID = nil, pic = "", name = "", hp_show = false, hp_pct = 0, hp_color = "#00ff00ff", hp_text = "",
 		fuel_show = false, fuel = "", count_show = false, count = "" }
 end
 
@@ -563,6 +563,7 @@ BuildIcons = function()
 		local icon = EmptyIcon()
 		if entry then
 			icon.show = true
+			icon.unitID = CONDENSE and entry.units[1] or entry.units -- whose cutout the deck draws
 			icon.pic = UnitPic(entry.unitDefID)
 			icon.name = UnitDefs[entry.unitDefID] and UnitDefs[entry.unitDefID].humanName or ""
 			if CONDENSE then
@@ -592,7 +593,8 @@ BuildIcons = function()
 	shownKey = noOfIcons .. "|" .. table.concat(keyParts, ",")
 end
 
-ClickIcon = function(iconNum, button)
+-- toggle(unitID): the deck's Shift+click, adds a unit to the selection or removes it
+ClickIcon = function(iconNum, button, toggle)
 	local entry = drawTable[iconNum+1]
 	if not entry then return end
 	local unitID = entry.units
@@ -609,7 +611,9 @@ ClickIcon = function(iconNum, button)
 
 	local alt, ctrl, meta, shift = GetModKeyState()
 
-	if (button == 1) then -- left mouse
+	if (button == 1 and shift and toggle) then
+		toggle(unitID)
+	elseif (button == 1) then -- left mouse
 		SelectUnitArray({unitID}, shift) -- ++kmar 05-01-2016 - allow shift clicking to append
 	elseif (button == 2) then -- middle mouse
 		SelectUnitArray({unitID}, shift) -- ++kmar 05-01-2016

@@ -1,56 +1,72 @@
 <rml>
 <head>
-	<title>MC:L Tickets and Resources</title>
+	<title>MC:L Tickets</title>
 	<link type="text/rcss" href="mcl.rcss"/>
 	<style>
-		/* Same layout as the old gl version (16px Battletech Oldstyle with a
-		   heavy outline, measured from the top of the screen at 1080p).
-		   Each block can be moved with Ctrl+drag. */
-		body {
-			font-family: "Battletech Oldstyle";
-			font-weight: normal;
-			font-size: 16dp;
-			line-height: 16dp;
-			font-effect: outline(2dp #000000);
+		/* The Tickets panel, see LuaUI/Widgets/mcl_gui_ticketCounter.lua.
+		   The panel has the look of the Dropship panel (dropzone.rml) and grows by one row per
+		   side, and one line per player on a side that has several. Top right corner, above the target card (target_card.rml). H+drag moves it. */
+		body { font-family: Numans; font-weight: normal; }
+
+		#tickets_panel {
+			position: absolute;
+			box-sizing: border-box;
+			right: 0; top: 0;
+			width: 15%; min-width: 260dp; /* as wide as the Unit Card */
+			padding: 9dp 12dp 8dp 12dp;
+			image-color: #666666ff;
+			decorator: ninepatch(mcl-window-outer, mcl-window-inner, 40dp);
+			pointer-events: auto;
+			color: #ffffff;
 		}
-		.hud-block { white-space: nowrap; }
-		#res      { left: 30%;  top: 16dp; }
-		#tonnage  { left: 45%;  top: 16dp; }
-		#timers   { right: 25%; top: 16dp; text-align: right; }
-		#tickets  { right: 16dp; top: 16dp; text-align: right; }
-		#tickets-label { padding-right: 42dp; }
-		#ticket-list { margin-top: 24dp; line-height: 18dp; }
-		.small { font-size: 12dp; line-height: 16dp; }
-		#temps { margin-top: 12dp; }
-		#clock { margin-top: 16dp; }
+		.head { position: relative; height: 24dp; }
+		.title { position: absolute; left: 0; top: 0; font-family: Anta; font-size: 16dp; line-height: 20dp; }
+		.label { position: absolute; top: 0; font-size: 12dp; line-height: 20dp; color: #b0b0b0; white-space: nowrap; }
+		.row { position: relative; height: 38dp; }
+		.player { position: relative; height: 16dp; margin-left: 20dp; font-size: 12dp; line-height: 16dp; white-space: nowrap; }
+		.gap { height: 5dp; }
+		.player .tick { position: absolute; left: 0; top: 3dp; width: 3dp; height: 10dp; }
+		.player .who { position: absolute; left: 8dp; top: 0; width: 82dp; overflow: hidden; }
+		.player .faction { position: absolute; right: 0; top: 0; color: #b0b0b0; }
+		.player.dead, .player.dead .faction { color: #606060; }
+		/* spectators click a side or a player to watch it */
+		.current { background-color: #ffb31a38; }
+		.watching .pick:hover { background-color: #ffffff30; }
+		.stripe { position: absolute; left: 0; top: 3dp; width: 3dp; height: 30dp; }
+		.name {
+			position: absolute;
+			left: 9dp; top: 0; width: 120dp;
+			overflow: hidden;
+			font-family: Anta; font-size: 14dp; line-height: 20dp;
+			white-space: nowrap;
+		}
+		.value { position: absolute; right: 0; top: 0; font-family: Anta; font-size: 17dp; line-height: 20dp; }
+		.row .mcl-bar { position: absolute; left: 9dp; right: 0; top: 21dp; height: 12dp; image-color: #000000ff; }
 	</style>
 </head>
 <body data-model="mcl_ticket_counter">
-	<div id="res" class="mcl-hud hud-block">
-		<div data-rml="cbills"></div>
-		<div data-rml="salvage"></div>
-	</div>
-	<div id="tonnage" class="mcl-hud hud-block">
-		<div data-rml="tonnage"></div>
-		<div data-rml="c3"></div>
-		<div data-rml="aero_c3"></div>
-	</div>
-	<div id="timers" class="mcl-hud hud-block">
-		<div data-rml="drop_time"></div>
-		<div data-if="have_arty" data-rml="arty_time"></div>
-	</div>
-	<div id="tickets" class="mcl-hud hud-block">
-		<div id="tickets-label">Tickets:</div>
-		<div id="ticket-list">
-			<div data-for="line : tickets" data-rml="line"></div>
+	<div id="tickets_panel" class="mcl-window mcl-drag">
+		<div class="head">
+			<div class="title">TICKETS</div>
+			<div class="label" style="right: 0;" data-rml="fps"></div>
 		</div>
-		<div id="temps" class="small">
-			<div data-rml="temp_ambient"></div>
-			<div data-rml="temp_water"></div>
-		</div>
-		<div id="clock" class="small">
-			<div data-rml="game_time"></div>
-			<div data-rml="fps"></div>
+		<div data-for="t : tickets" data-class-watching="spectating">
+			<div class="row pick" data-class-current="t.current" data-event-click="watch(t.team)">
+				<div class="stripe" data-style-background-color="t.color"></div>
+				<div class="name">{{t.name}}</div>
+				<div class="label" style="right: 42dp;">Beacons {{t.beacons}}</div>
+				<div class="value" data-style-color="t.level">{{t.tickets}}</div>
+				<div class="mcl-bar mcl-thin">
+					<div class="mcl-bar-fill" data-style-width="t.fill + '%'" data-style-image-color="t.level"></div>
+				</div>
+			</div>
+			<div class="player pick" data-for="p : t.players" data-class-current="p.current" data-class-dead="p.dead"
+					data-event-click="watch(p.team)">
+				<div class="tick" data-style-background-color="p.color"></div>
+				<div class="who">{{p.name}}</div>
+				<div class="faction">{{p.faction}}</div>
+			</div>
+			<div class="gap" data-if="t.players.size > 0"></div>
 		</div>
 	</div>
 </body>

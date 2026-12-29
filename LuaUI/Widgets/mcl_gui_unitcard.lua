@@ -31,10 +31,14 @@ local olive = { 0.25, 0.3, 0.1, 1.0}
 -- 2026-12: drawn with RmlUi (LuaUI/rml/unit_card.rml) instead of Chili. The
 -- weapon reload colours (empty bed / loaded fill per status) now live in that
 -- file. Same layout, damage display, heat warning, bars, ammo and weapon toggles.
--- Hold Ctrl and drag the card to move it; the spot is saved.
+-- Hold H and drag the card to move it; the spot is saved.
 local RML_FILE   = "LuaUI/rml/unit_card.rml"
 local MODEL_NAME = "mcl_unit_card"
 local MCLUI, document, model
+-- the window about the unit locked on to in third-person direct control
+local TARGET_RML_FILE   = "LuaUI/rml/target_card.rml"
+local TARGET_MODEL_NAME = "mcl_target_card"
+local targetDocument, targetModel
 local savedPositions = {}
 
 local GameConstants = VFS.Include("gamedata/GameConstants.lua", nil, VFS.ZIP)
@@ -207,7 +211,7 @@ end
 -- Model arrays never shrink while the card is open: RmlUi rows bound to an index
 -- that just vanished log "Could not get value from data variable" and an empty
 -- "image-color: ;" on the frame a unit or team changes. Spare rows get show=false.
-local arrayHigh = { weapons = 0, ammo = 0, perks = 0 }
+local arrayHigh = { weapons = 0, ammo = 0, perks = 0, mods = 0 }
 local function PadRows(name, rows, blank)
 	local n = #rows
 	for i = 1, n do rows[i].show = true end
@@ -259,7 +263,7 @@ local function UpdateWeaponRows(unitID, gameFrame)
 end
 
 local function ToggleWeapon(weaponNum)
-	if MCLUI and MCLUI.IsMoveMode() then return end -- Ctrl+click moves the card
+	if MCLUI and MCLUI.IsMoveMode() then return end -- H+click moves the card
 	if currentUnitId and spGetUnitRulesParam(currentUnitId, weapon_Lookup[weaponNum]) ~= "destroyed" then
 		spGiveOrderToUnit(currentUnitId, CMD_WEAPON_TOGGLE, {weaponNum}, {})
 		-- weapon status is authoritative on the synced side; Update() will read it
@@ -267,442 +271,229 @@ local function ToggleWeapon(weaponNum)
 end
 
 -------------------------------------------------------------------------------------
--- Damage display: a still picture of the selected unit's own model in its resting
--- pose (turrets and outposts: deployed), drawn flat (no perspective) with scan lines. Only the damage colours change. Every damageable part is outlined and coloured by its
--- own HP, everything else by the unit's health. Two passes:
---   1. the unit's pieces into doll.geom, storing part, health, depth and shading
---   2. doll.geom into doll.tex, adding outlines, colour and scan lines
--- It is redrawn only when the unit, its damage or the size of the card changes.
--- <texture id="doll-view"> in unit_card.rml shows doll.tex at one texel per pixel.
+-- Damage display: drawn by LuaUI/rml/mcl_doll.lua, shared with the Unit Deck.
+-- <texture id="doll-view"> in unit_card.rml shows it at one texel per pixel.
 -------------------------------------------------------------------------------------
--- piece that starts a part (it takes its child pieces along) = the part's HP param.
--- wheels are matched by number in PieceParam. A piece whose param the unit doesn't
--- have (e.g. infantry arms) belongs to the body.
-local PART_PARAMS = {
-	lupperarm	= "limb_hp_left_arm",
-	rupperarm	= "limb_hp_right_arm",
-	lupperleg	= "limb_hp_left_leg",
-	rupperleg	= "limb_hp_right_leg",
-	turret		= "limb_hp_turret",
-	lwing		= "limb_hp_lwing",
-	rwing		= "limb_hp_rwing",
-	rotory1		= "limb_hp_rotory1",
-	rotory2		= "limb_hp_rotory2",
-	trackl		= "limb_hp_trackl",
-	trackr		= "limb_hp_trackr",
-}
--- seen from above, nose up; everything else is seen from the front
-local TOP_VIEW = { vehicle = true, apc = true, vtol = true, aero = true }
-local DOLL_SUPERSAMPLE = 3	-- doll.geom texels per pixel, per axis
-local DOLL_MARGIN = 0.96	-- share of the picture the unit fills
+local Doll = VFS.Include("LuaUI/rml/mcl_doll.lua", nil, VFS.ZIP)
+local doll = {}				-- the picture of the current unit
 
-local doll = {}				-- textures, shaders and the current unit's pieces and parts
+-------------------------------------------------------------------------------------
+-- Target window: the unit locked on to in third-person direct control
+-- (gui_shooter_control.lua), as it stands and moves right now, seen from the player's
+-- Mech. Drawn like the damage display but every frame, and with the engine's own
+-- piece transforms: gl.UnitPiece draws nothing for a unit that is only on radar.
+-- cus_gl4.lua keeps the transforms of the locked unit up to date.
+-- Tells what sensors can: no health, no weapons.
+-------------------------------------------------------------------------------------
+local target = {}			-- textures, shader, buffers and the shown unit
 
-local DOLL_GEOM_VS = [[
-#version 130
-uniform vec4 rightAxis;		// model axis pointing right in the picture, w = model units to clip space
+local TARGET_VS = [[
+#version 430 core
+#extension GL_ARB_uniform_buffer_object : require
+#extension GL_ARB_shader_storage_buffer_object : require
+#extension GL_ARB_shading_language_420pack : require
+//__DEFINES__
+layout (location = 0) in vec3 pos;
+layout (location = 1) in vec3 normal;
+layout (location = 5) in uvec3 bonesInfo;
+layout (location = 6) in uvec4 instData;
+
+//__ENGINEUNIFORMBUFFERDEFS__
+
+#if USEQUATERNIONS == 0
+	layout(std140, binding = 0) readonly buffer MatrixBuffer { mat4 mat[]; };
+#else
+	//__QUATERNIONDEFS__
+#endif
+
+uniform vec4 rightAxis;		// world axis pointing right in the picture, w = elmos to clip space
 uniform vec4 upAxis;
 uniform vec4 viewAxis;		// towards the viewer, w = depth scale
 uniform vec4 center;		// model point in the middle of the picture
-uniform vec4 part;			// part number, health 0..1, layer, piece number
+
 out float depth;
-out vec3 normal;
+out vec3 turned;
+flat out float piece;
+
 void main() {
-	// the piece matrix is the whole modelview matrix, so this is model space
-	vec3 p = (gl_ModelViewMatrix * gl_Vertex).xyz - center.xyz;
-	normal = mat3(gl_ModelViewMatrix) * gl_Normal;
+	uint bone = bonesInfo.x & 0xFFu;
+	vec3 p;
+	bool shown;
+	#if USEQUATERNIONS == 0
+		mat4 toModel = mat[instData.x + bone + 1u];
+		mat3 toWorld = mat3(mat[instData.x]);
+		shown = toModel[3][3] > 0.0;
+		p = toWorld * ((toModel * vec4(pos, 1.0)).xyz - center.xyz);
+		turned = toWorld * mat3(toModel) * normal;
+	#else
+		Transform toModel = GetPieceModelTransform(instData.x, bone);
+		Transform toWorld = GetModelWorldTransform(instData.x);
+		shown = toModel.trSc.w > 0.0;
+		p = RotateByQuaternion(toWorld.quat, ApplyTransform(toModel, pos) - center.xyz);
+		turned = RotateByQuaternion(toWorld.quat, RotateByQuaternion(toModel.quat, normal));
+	#endif
+	piece = float(bone);
 	depth = clamp(0.5 - 0.5 * dot(p, viewAxis.xyz) * viewAxis.w, 0.0, 1.0);
-	// 0..1 is in range for both clip space conventions; a higher layer is always nearer
 	gl_Position = vec4(dot(p, rightAxis.xyz) * rightAxis.w, dot(p, upAxis.xyz) * upAxis.w,
-		(2.0 - part.z + depth) / 3.0 * 0.98 + 0.01, 1.0);
+		depth * 0.98 + 0.01, 1.0);
+	if (!shown) gl_Position = vec4(2.0, 2.0, 2.0, 1.0); // hidden piece
 }
 ]]
-local DOLL_GEOM_FS = [[
-#version 130
+local TARGET_FS = [[
+#version 430 core
 uniform vec4 viewAxis;
-uniform vec4 part;
 in float depth;
-in vec3 normal;
+in vec3 turned;
+flat in float piece;
+out vec4 fragColor;
 void main() {
-	float facing = abs(dot(normalize(normal + vec3(1e-5)), viewAxis.xyz));
-	gl_FragColor = vec4(part.x, part.y, depth, part.w + 0.9 * facing);
-}
-]]
-local DOLL_VS = [[
-#version 130
-void main() { gl_Position = gl_Vertex; }
-]]
-local DOLL_FS = [[
-#version 130
-#define SS ]] .. DOLL_SUPERSAMPLE .. [[
-
-uniform sampler2D geom;
-uniform vec4 look;			// picture height, scan line period, outline width (pixels)
-
-ivec2 size;
-vec4 Geom(ivec2 p) {
-	if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, size))) return vec4(0.0);
-	return texelFetch(geom, p, 0);
-}
-
-void main() {
-	size = textureSize(geom, 0);
-	// RmlUi has the first texture row at the top, OpenGL at the bottom
-	ivec2 corner = ivec2(int(gl_FragCoord.x), int(look.x) - 1 - int(gl_FragCoord.y)) * SS;
-	int wide = int(look.z * float(SS) + 0.5);	// outline around a part
-	int thin = max(1, wide / 2);				// line between pieces of one part
-
-	// same light and dark rows as the old cutout art
-	float scan = 0.62 + 0.22 * sin(6.2831853 * floor(gl_FragCoord.y) / look.y);
-
-	vec4 sum = vec4(0.0);
-	for (int sy = 0; sy < SS; sy++)
-	for (int sx = 0; sx < SS; sx++) {
-		ivec2 p = corner + ivec2(sx, sy);
-		vec4 c = Geom(p);
-		bool outline = false;
-		bool detail = false;
-		for (int i = 0; i < 8; i++) {
-			ivec2 dir = ivec2[8](ivec2(1,0), ivec2(-1,0), ivec2(0,1), ivec2(0,-1),
-				ivec2(1,1), ivec2(-1,1), ivec2(1,-1), ivec2(-1,-1))[i];
-			outline = outline || Geom(p + dir * wide).x != c.x || Geom(p + dir * thin).x != c.x;
-			vec4 n = Geom(p + dir * thin);
-			detail = detail || floor(n.w) != floor(c.w) || n.z - c.z > 0.12;
-		}
-		if (outline) {
-			sum += vec4(0.0, 0.0, 0.0, 1.0);
-		} else if (c.x > 0.0) {
-			vec3 colour = c.y < 0.01 ? vec3(0.13) : vec3(1.0 - c.y, c.y, 0.0);
-			colour *= scan * (0.65 + 0.6 * fract(c.w) / 0.9);
-			if (detail) colour *= 0.35;
-			sum += vec4(colour, 1.0);
-		}
-	}
-	gl_FragColor = sum / float(SS * SS);	// premultiplied alpha, as RmlUi blends it
+	float facing = abs(dot(normalize(turned + vec3(1e-5)), viewAxis.xyz));
+	fragColor = vec4(1.0, 1.0, depth, piece + 0.9 * facing); // as DOLL_GEOM_FS in mcl_doll.lua
 }
 ]]
 
-local function FreeDoll()
-	for _, name in ipairs({"tex", "geom", "oldTex"}) do
-		if doll[name] then gl.DeleteTexture(doll[name]) end
-	end
-	if doll.geomShader then gl.DeleteShader(doll.geomShader) end
-	if doll.shader then gl.DeleteShader(doll.shader) end
-	doll = {}
-end
-
--- HP param of the part a piece belongs to, or nil for the body
-local function PieceParam(unitID, infos, name)
-	while infos[name] do
-		local param = PART_PARAMS[name]
-		local wheel = name:match("^wheel(%d+)")
-		if wheel and doll.wheeled then
-			param = "limb_hp_wheel" .. wheel
-		end
-		if param and spGetUnitRulesParam(unitID, param) then return param end
-		name = infos[name].parent
-	end
-end
-
--- Deployed pose of an outpost: runs the Setup and Deploy of its own animation script
--- (scripts/anims/outposts) in a sandbox where waiting takes no time and every Move,
--- Turn, Hide and Show is only noted down. Upgrades are not part of Deploy, so their
--- parts stay folded. Returns pose[pieceName] = { move, turn, hidden }.
-local MAX_SLEEPS = 200 -- ends scripts that loop forever, e.g. the dropzone lights
-local function OutpostPose(unitName, numbers)
-	local pose = {}
-	local function Pose(name)
-		pose[name] = pose[name] or { move = {0, 0, 0}, turn = {0, 0, 0} }
-		return pose[name]
-	end
-	local file = "scripts/anims/outposts/" .. (unitName:find("dropzone") and "outpost_dropzone" or unitName) .. ".lua"
-	if not VFS.FileExists(file, VFS.ZIP) then return pose end
-
-	-- stands in for Spring, GG and everything else a script may use: can be indexed and
-	-- called, and does nothing
-	local nothing = setmetatable({}, { __index = function(self) return self end, __call = function() return 0, 0, 0 end })
-	local sleeps = 0
-	local env = {
-		piece = function(...)
-			local names = {...}
-			for i = 1, #names do names[i] = numbers[names[i]] and names[i] or false end
-			return unpack(names)
-		end,
-		Move = function(name, axis, dest) if name then Pose(name).move[axis] = dest end end,
-		Turn = function(name, axis, angle) if name then Pose(name).turn[axis] = angle end end,
-		Hide = function(name) if name then Pose(name).hidden = true end end,
-		Show = function(name) if name then Pose(name).hidden = false end end,
-		Sleep = function()
-			sleeps = sleeps + 1
-			if sleeps > MAX_SLEEPS then error("endless") end
-		end,
-		math = setmetatable({ random = function() return 0 end }, { __index = math }),
-		pairs = pairs, ipairs = ipairs, tonumber = tonumber, string = string, table = table,
-		script = {}, x_axis = 1, y_axis = 2, z_axis = 3,
-		-- shared by all of them, from scripts/Outpost.lua
-		CRATE_SPEED = 1, base = "base", legs = {}, screws = {}, screwheads = {},
-	}
-	for i = 1, 4 do
-		env.legs[i] = env.piece("leg" .. i)
-		env.screws[i] = env.piece("screw" .. i)
-		env.screwheads[i] = env.piece("screwhead" .. i)
-	end
-	setmetatable(env, { __index = function() return nothing end })
-	VFS.Include(file, env, VFS.ZIP)
-	for _, step in ipairs({"Setup", "Deploy"}) do
-		if rawget(env, step) then
-			local ok, err = pcall(env[step])
-			if not ok and not tostring(err):find("endless") then
-				Spring.Echo("[Unit Card] deployed pose of " .. unitName .. ": " .. tostring(err))
-			end
-		end
-	end
-	return pose
-end
-
--- Deployed pose of a turret, the end of fx() in scripts/Turret.lua: legs folded out,
--- the small ones also standing up on them.
-local function TurretPose(cp)
-	local large = tonumber(cp.slotcost) == 2
-	local pose = {}
-	for i = 1, 6 do
-		if large then
-			pose["leg_" .. i] = { move = {0, 0, 0}, turn = { math.rad(-90), math.rad(-60 * (i - 1) - 30), 0 } }
-		else
-			local angle = math.rad((i == 1 or i == 4) and -110 or 110)
-			pose["leg_" .. i] = { move = {0, 0, 0}, turn = i % 2 == 0 and {0, 0, angle} or {angle, 0, 0} }
-		end
-		-- heat shield and reentry gear, dropped before landing
-		pose["break_" .. i] = { hidden = true }
-	end
-	if not large then pose.base = { move = {0, 3.5, 0}, turn = {0, 0, 0} } end
-	return pose
-end
-
-local IDENTITY = {1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1}
-
--- Matrices are column-major like gl.MultMatrix wants them. Turn angles apply in the
--- engine's order (y, then x, then z).
-local function PieceMatrix(parent, offset, pose)
-	local move, turn = pose and pose.move or {0, 0, 0}, pose and pose.turn or {0, 0, 0}
-	local cx, sx = math.cos(turn[1]), math.sin(turn[1])
-	local cy, sy = math.cos(turn[2]), math.sin(turn[2])
-	local cz, sz = math.cos(turn[3]), math.sin(turn[3])
-	local own = {
-		cy * cz + sy * sx * sz, cx * sz, -sy * cz + cy * sx * sz, 0,
-		-cy * sz + sy * sx * cz, cx * cz, sy * sz + cy * sx * cz, 0,
-		sy * cx, -sx, cy * cx, 0,
-		offset[1] + move[1], offset[2] + move[2], offset[3] + move[3], 1,
-	}
-	local m = {}
-	for column = 0, 3 do
-		for row = 1, 4 do
-			m[column * 4 + row] = parent[row] * own[column * 4 + 1] + parent[4 + row] * own[column * 4 + 2]
-				+ parent[8 + row] * own[column * 4 + 3] + parent[12 + row] * own[column * 4 + 4]
-		end
-	end
-	return m
-end
-
--- Collects the unit's visible pieces, sorts them into parts and frames the unit.
-local function BuildDoll(unitID, unitType)
-	local infos, numbers = {}, Spring.GetUnitPieceMap(unitID) or {}
-	for name, number in pairs(numbers) do
-		infos[name] = Spring.GetUnitPieceInfo(unitID, number)
-	end
-	local ud = UnitDefs[spGetUnitDefID(unitID)]
-	local cp = ud.customParams
-	local pose = {}
-	if unitType == "turret" then
-		pose = TurretPose(cp)
-	elseif unitType == "outpost" then
-		pose = OutpostPose(ud.name, numbers)
-	end
-	-- where each piece sits in the picture
-	local matrices = {}
-	local function Matrix(name)
-		if not infos[name] then return IDENTITY end -- above the root piece
-		if not matrices[name] then
-			matrices[name] = PieceMatrix(Matrix(infos[name].parent), infos[name].offset, pose[name])
-		end
-		return matrices[name]
-	end
-	local top = TOP_VIEW[unitType]
-	doll.wheeled = cp.wheels
-	doll.pieces = {}
-	doll.parts = { { health = 1 } } -- [1] is the body
-	doll.dirty = true
-
-	local tracked = not cp.wheels and (numbers.trackl or numbers.trackr)
-	local partOf = {}
-	local mins, maxs = {math.huge, math.huge, math.huge}, {-math.huge, -math.huge, -math.huge}
-	for name, info in pairs(infos) do
-		-- a tracked vehicle shows its tracks whole, without the road wheels inside them
-		local roadWheel = tracked and name:find("^wheel")
-		if not info.isEmpty and not roadWheel and not (pose[name] and pose[name].hidden) then
-			local m = Matrix(name)
-			for axis = 1, 3 do
-				local mid, reach = m[12 + axis], 0 -- of the piece's bounding box
-				for i = 1, 3 do
-					local along = m[(i - 1) * 4 + axis]
-					mid = mid + along * (info.min[i] + info.max[i]) / 2
-					reach = reach + math.abs(along) * (info.max[i] - info.min[i]) / 2
-				end
-				mins[axis] = math.min(mins[axis], mid - reach)
-				maxs[axis] = math.max(maxs[axis], mid + reach)
-			end
-			local param = PieceParam(unitID, infos, name)
-			local part = 1
-			if param then
-				if not partOf[param] then
-					partOf[param] = #doll.parts + 1
-					doll.parts[partOf[param]] = { param = param, health = 1 }
-				end
-				part = partOf[param]
-			end
-			-- from above the hull covers wheels and tracks: draw them over it, but
-			-- under the turret and rotors
-			local layer = 0
-			if top and param then
-				layer = (param:find("track") or param:find("wheel")) and 1 or param:find("wing") and 0 or 2
-			end
-			doll.pieces[#doll.pieces + 1] = {
-				number = numbers[name], part = part, layer = layer, matrix = m,
-			}
-		end
-	end
-	if #doll.pieces == 0 then mins, maxs = {0, 0, 0}, {0, 0, 0} end -- draws an empty picture
-	doll.center, doll.half = {}, {}
-	for axis = 1, 3 do
-		doll.center[axis] = (mins[axis] + maxs[axis]) / 2
-		doll.half[axis] = math.max(1, (maxs[axis] - mins[axis]) / 2)
-	end
-	-- flat things (vehicle pad, dropzone) are only a line from the front
-	top = top or doll.half[2] < doll.half[1] / 4
-	doll.right = top and {-1, 0, 0} or {1, 0, 0}
-	doll.up = top and {0, 0, 1} or {0, 1, 0}
-	doll.view = top and {0, 1, 0} or {0, 0, 1}
-end
-
-local function UpdateDollHealth(unitHealth)
-	for i, part in ipairs(doll.parts) do
-		local health = i == 1 and unitHealth or (spGetUnitRulesParam(currentUnitId, part.param) or 100) / 100
-		health = Clamp01(health)
-		if part.health ~= health then
-			part.health = health
-			doll.dirty = true
-		end
-	end
-end
-
-local function Dot(a, b) return a[1] * b[1] + a[2] * b[2] + a[3] * b[3] end
-
--- Textures follow the size of the element. The replaced picture is kept until the
--- next draw because RmlUi reads the new src only at its next update. src is set twice:
--- the engine's <texture> element has been seen to stay blank after the first time.
-local function SizeDoll(el, width, height)
-	if doll.resend then
-		doll.resend = false
-		el:SetAttribute("src", doll.tex)
-	end
-	if doll.oldTex then
-		gl.DeleteTexture(doll.oldTex)
-		doll.oldTex = nil
-	end
-	if doll.tex and doll.width == width and doll.height == height then return true end
-	if doll.geom then gl.DeleteTexture(doll.geom) end
-	doll.oldTex = doll.tex
-	doll.width, doll.height = width, height
-	doll.geom = gl.CreateTexture(width * DOLL_SUPERSAMPLE, height * DOLL_SUPERSAMPLE, {
-		format = 0x8814, -- GL_RGBA32F
-		min_filter = GL.NEAREST, mag_filter = GL.NEAREST,
-		wrap_s = GL.CLAMP_TO_EDGE, wrap_t = GL.CLAMP_TO_EDGE,
-		fbo = true, fboDepth = true,
-	})
-	doll.tex = gl.CreateTexture(width, height, {
-		min_filter = GL.NEAREST, mag_filter = GL.NEAREST,
-		wrap_s = GL.CLAMP_TO_EDGE, wrap_t = GL.CLAMP_TO_EDGE,
-		fbo = true,
-	})
-	if not (doll.geom and doll.tex) then return false end
-	el:SetAttribute("src", doll.tex)
-	el.style.visibility = "visible"
-	doll.resend = true
-	doll.dirty = true
-	return true
-end
-
-local function DollShaders()
-	if doll.shader then return true end
-	doll.geomShader = gl.CreateShader({ vertex = DOLL_GEOM_VS, fragment = DOLL_GEOM_FS })
-	doll.shader = doll.geomShader and gl.CreateShader({
-		vertex = DOLL_VS, fragment = DOLL_FS, uniformInt = { geom = 0 },
-	})
-	if not doll.shader then
-		Spring.Echo("[Unit Card] damage display shader failed: " .. tostring(gl.GetShaderLog()))
+local function TargetShader()
+	if target.shader then return true end
+	if not (gl.GetVBO and gl.GetVAO) then return false end
+	VFS.Include("modules/graphics/init.lua").Init(gl)
+	local LuaShader = gl.LuaShader
+	if not LuaShader then return false end
+	local quat = Engine.FeatureSupport and Engine.FeatureSupport.transformsInGL4
+	local source = TARGET_VS
+		:gsub("//__DEFINES__", function() return "#define USEQUATERNIONS " .. (quat and 1 or 0) end)
+		:gsub("//__ENGINEUNIFORMBUFFERDEFS__", function() return LuaShader.GetEngineUniformBufferDefs() end)
+		:gsub("//__QUATERNIONDEFS__", function() return quat and LuaShader.GetQuaternionDefs() or "" end)
+	local shader = LuaShader({ vertex = source, fragment = TARGET_FS }, "Unit Card target")
+	if not shader:Initialize() then return false end
+	local vertices, indices = gl.GetVBO(GL.ARRAY_BUFFER, false), gl.GetVBO(GL.ELEMENT_ARRAY_BUFFER, false)
+	local instance, vao = gl.GetVBO(GL.ARRAY_BUFFER, true), gl.GetVAO()
+	if not (vertices and indices and instance and vao) then
+		shader:Finalize()
 		return false
 	end
-	doll.uniforms = {}
-	for _, name in ipairs({"rightAxis", "upAxis", "viewAxis", "center", "part"}) do
-		doll.uniforms[name] = gl.GetUniformLocation(doll.geomShader, name)
-	end
-	doll.uniforms.look = gl.GetUniformLocation(doll.shader, "look")
+	vertices:ModelsVBO()
+	indices:ModelsVBO()
+	instance:Define(1, {{ id = 6, name = "instData", type = GL.UNSIGNED_INT, size = 4 }})
+	vao:AttachVertexBuffer(vertices)
+	vao:AttachIndexBuffer(indices)
+	vao:AttachInstanceBuffer(instance)
+	target.shader, target.instance, target.vao = shader, instance, vao
+	target.vertices, target.indices = vertices, indices -- the VAO needs them to stay
 	return true
 end
 
-local function DrawDollPieces(unitID, scaleX, scaleY)
-	local u, r, up, v, c = doll.uniforms, doll.right, doll.up, doll.view, doll.center
+local function DrawTargetUnit(scaleX, scaleY)
+	local v, c = target.view, target.center
 	gl.DepthMask(true)
 	gl.Clear(GL.COLOR_BUFFER_BIT, 0, 0, 0, 0)
 	gl.Clear(GL.DEPTH_BUFFER_BIT, 1)
 	gl.DepthTest(GL.LEQUAL)
-	gl.UseShader(doll.geomShader)
-	gl.Uniform(u.rightAxis, r[1], r[2], r[3], scaleX)
-	gl.Uniform(u.upAxis, up[1], up[2], up[3], scaleY)
-	gl.Uniform(u.viewAxis, v[1], v[2], v[3], 1 / math.max(doll.half[1], doll.half[2], doll.half[3]))
-	gl.Uniform(u.center, c[1], c[2], c[3], 0)
-	for i, piece in ipairs(doll.pieces) do
-		gl.Uniform(u.part, piece.part, doll.parts[piece.part].health, piece.layer, i)
-		gl.PushMatrix()
-		gl.MultMatrix(unpack(piece.matrix))
-		gl.UnitPiece(unitID, piece.number)
-		gl.PopMatrix()
-	end
-	gl.UseShader(0)
+	local shader = target.shader
+	shader:Activate()
+	-- level view from the side of the player's Mech
+	shader:SetUniform("rightAxis", v[2], 0, -v[1], scaleX)
+	shader:SetUniform("upAxis", 0, 1, 0, scaleY)
+	shader:SetUniform("viewAxis", v[1], 0, v[2], 1 / target.reach)
+	shader:SetUniform("center", c[1], c[2], c[3], 0)
+	target.vao:Submit()
+	shader:Deactivate()
 	gl.DepthTest(false)
 	gl.DepthMask(false)
 end
 
-local function DrawDollPicture()
-	gl.UseShader(doll.shader)
-	gl.Uniform(doll.uniforms.look, doll.height, math.max(3, math.floor(doll.height / 57 + 0.5)),
-		math.max(1, doll.height / 170), 0)
-	gl.Texture(0, doll.geom)
-	gl.TexRect(-1, -1, 1, 1)
-	gl.Texture(0, false)
-	gl.UseShader(0)
-end
-
-local function DrawDoll()
-	local el = document:GetElementById("doll-view")
+local function DrawTarget()
+	local unitID = target.unitID
+	if target.failed or not (unitID and target.view and Spring.ValidUnitID(unitID)) then return end
+	local el = targetDocument:GetElementById("target-view")
 	local width, height = math.floor(el.offset_width + 0.5), math.floor(el.offset_height + 0.5)
-	if doll.failed or width < 8 or height < 8 or not spGetUnitDefID(currentUnitId) then return end
-	if not (DollShaders() and SizeDoll(el, width, height)) then
-		doll.failed = true
+	if width < 8 or height < 8 then return end
+	if not (Doll.Shaders() and TargetShader() and Doll.SizePicture(target, el, width, height)) then
+		Spring.Echo("[Unit Card] no live picture in the target window")
+		target.failed = true
 		return
 	end
-	if not doll.dirty then return end
-	doll.dirty = false
-
-	-- pixels per model unit
-	local halfW, halfH = width / 2 * DOLL_MARGIN, height / 2 * DOLL_MARGIN
-	local scale = math.min(halfW / math.abs(Dot(doll.half, doll.right)), halfH / math.abs(Dot(doll.half, doll.up)))
-
+	if target.submitted ~= unitID then
+		target.submitted = unitID
+		target.instance:InstanceDataFromUnitIDs(unitID, 6)
+		target.vao:ClearSubmission()
+		target.vao:AddUnitsToSubmission(unitID)
+	end
+	local scale = math.min(width, height) / 2 * Doll.MARGIN / target.reach -- pixels per elmo
 	gl.Blending(false)
 	gl.Culling(false)
-	gl.RenderToTexture(doll.geom, DrawDollPieces, currentUnitId, scale * 2 / width, scale * 2 / height)
-	gl.RenderToTexture(doll.tex, DrawDollPicture)
+	gl.RenderToTexture(Doll.Geom(target), DrawTargetUnit, scale * 2 / width, scale * 2 / height)
+	gl.RenderToTexture(target.tex, Doll.DrawPicture, target, true)
 	gl.Blending(GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA)
+end
+
+local function FreeTarget()
+	Doll.FreePicture(target)
+	if target.shader then target.shader:Finalize() end
+	if target.vao then target.vao:Delete() end
+	if target.instance then target.instance:Delete() end
+	target = {}
+end
+
+local function SetTarget(key, value)
+	if targetModel[key] ~= value then targetModel[key] = value end
+end
+
+local function ShowTargetPicture(show)
+	targetDocument:GetElementById("target-view").style.visibility = show and "visible" or "hidden"
+end
+
+local function UpdateTarget()
+	if not targetModel then return end
+	local shooter = WG.MCLShooterControl
+	local unitID, contact, distance
+	if shooter and shooter.GetLock then unitID, contact, distance = shooter.GetLock() end
+	-- H in direct control shows the empty window, so it can be put in its place
+	local placing = shooter ~= nil and shooter.IsConfigMode()
+		and (MCLUI.IsMoveMode() or MCLUI.IsDragging())
+	SetTarget("visible", unitID ~= nil or placing)
+	if not unitID then
+		target.unitID, target.submitted = nil, nil
+		if placing then
+			SetTarget("name", "No Target")
+			SetTarget("distance", "-")
+			SetTarget("tonnage", "-")
+			SetTarget("speed", "-")
+			ShowTargetPicture(false)
+		end
+		return
+	end
+	if not contact then return end -- off the sensors for a moment: the last readings stay
+
+	local ud = UnitDefs[contact.unitDefID]
+	local cp = ud.customParams
+	if target.unitID ~= unitID then
+		target.unitID = unitID
+		if target.tex then ShowTargetPicture(true) end -- the first one shows itself
+		local m = ud.model or {}
+		if m.minx and m.maxx then
+			target.center = { (m.minx + m.maxx) / 2, (m.miny + m.maxy) / 2, (m.minz + m.maxz) / 2 }
+			target.reach = math.max(8, m.maxx - m.minx, m.maxy - m.miny, m.maxz - m.minz) / 2
+		else
+			target.center = { 0, (ud.height or 40) / 2, 0 }
+			target.reach = math.max(8, contact.radius)
+		end
+		SetTarget("name", ud.humanName)
+		local tons = tonumber(cp.tonnage)
+		SetTarget("tonnage", tons and tons > 0 and (tons .. " t") or "-")
+	end
+
+	local mechID = shooter.GetControlledUnitID()
+	local mx, _, mz = Spring.GetUnitViewPosition(mechID)
+	if mx then
+		local dx, dz = mx - contact.x, mz - contact.z
+		local length = math.max(1, math.sqrt(dx * dx + dz * dz))
+		target.view = { dx / length, dz / length }
+	end
+	-- steps of 10, so the numbers can be read while they change
+	SetTarget("distance", string.format("%d m", math.floor(distance / 10 + 0.5) * 10))
+	-- the speeds in the unit files are km/h: 1 elmo/s is 20 of them for mechs, 30 for others
+	local kph = contact.speed * GAME_SPEED * (cp.baseclass == "mech" and 20 or 30)
+	SetTarget("speed", string.format("%d km/h", math.floor(kph + 0.5)))
 end
 
 -------------------------------------------------------------------------------------
@@ -762,7 +553,7 @@ end
 -------------------------------------------------------------------------------------
 local lastAmmoKey
 local function UpdateStats(health, maxHealth)
-	UpdateDollHealth(health / maxHealth)
+	Doll.UpdateHealth(doll, health / maxHealth)
 
 	Set("jump", math.floor(Clamp01((spGetUnitRulesParam(currentUnitId, "jump_reload_bar") or 0) / 100) * 1000) / 10)
 	Set("xp", math.floor(Clamp01((spGetUnitRulesParam(currentUnitId, "perk_xp") or 0) / 100) * 1000) / 10)
@@ -778,7 +569,7 @@ local function UpdateStats(health, maxHealth)
 				Spring.Echo("ammo type:", v, "is new, please edit the table ammoTypes in mcl_gui_unitcard.lua")
 			end
 			local pct = math.max(0, math.min(100, value))
-			rows[k] = { name = v, pct = pct }
+			rows[k] = { name = v:upper(), pct = pct }
 			keyParts[k] = v .. pct
 		end
 	end
@@ -866,21 +657,44 @@ end
 -- Perk window (#232): the XP button slides it out of the side of the card. Its rows
 -- are the mech's own perk commands (unit_perks.lua keeps their name, level text and
 -- disabled state up to date), and picking one gives that same command.
+-- The View Mods button slides out the same drawer with the mech's installed mods, which
+-- unit_perks.lua keeps as (hidden) commands on the mech.
 -------------------------------------------------------------------------------------
 local PERK_W = 30          -- em, same as #perk-window in unit_card.rml
 local PERK_SLIDE_TIME = 0.2 -- seconds
 local perkCmds = {}        -- [row] = cmdID if it can be bought now, else false
-local perksWanted = false  -- open (or opening)
+local perksWanted = false  -- open (or opening), with the perks or, if model.drawer_mods, the mods
 local perkSlide = 0        -- 0 closed .. 1 fully out
-local lastPerksKey
+local lastPerksKey, lastModsKey
+local modRows = {}
+local shownMod             -- cmdID of the mod whose description is shown
 local mouseWasDown = false
 
 local function BlankPerk() return { show = false, name = "", level = 0, tip = "", status = "locked", src = "/bitmaps/ui/perks/deadshot.png" } end
+
+local function BlankMod() return { show = false, on = false, name = "", note = "" } end
+
+-- describes one mod at the bottom of the drawer: the one last pointed at, else the first
+local function ShowMod(cmdID)
+	local shown = modRows[1]
+	for _, row in ipairs(modRows) do
+		if row.id == cmdID then shown = row end
+	end
+	shownMod = shown and shown.id
+	local rows = {}
+	for i, row in ipairs(modRows) do
+		rows[i] = { on = row == shown, name = row.name, note = row.note }
+	end
+	Set("mod_name", shown and shown.name or "")
+	Set("mod_tip", shown and shown.tip or "")
+	model.mods = PadRows("mods", rows, BlankMod)
+end
 
 local function RefreshPerks()
 	local descs = currentUnitType == "mech" and currentUnitId and Spring.GetUnitCmdDescs(currentUnitId)
 	local mine = descs and Spring.GetUnitTeam(currentUnitId) == Spring.GetMyTeamID() and not Spring.GetSpectatingState()
 	local rows, keyParts = {}, {}
+	local mods, modKeys = {}, {}
 	perkCmds = {}
 	for _, desc in ipairs(descs or {}) do
 		if desc.action and desc.action:find("^perk") then
@@ -900,6 +714,15 @@ local function RefreshPerks()
 				src = "/" .. (desc.texture or "bitmaps/ui/perks/deadshot.png"),
 			}
 			keyParts[i] = desc.id .. status .. text
+		elseif desc.action and desc.action:find("^mod") then
+			local tip = (desc.tooltip or ""):match("^[^\n]*") -- the price and conflicts follow on their own lines
+			mods[#mods + 1] = {
+				id = desc.id,
+				name = desc.name:gsub("%s+", " "):match("^%s*(.-)%s*$"),
+				note = tip:find("^Pre%-built") and "Built in" or "",
+				tip = tip,
+			}
+			modKeys[#mods] = desc.id
 		end
 	end
 	local xp = spGetUnitRulesParam(currentUnitId or -1, "perk_xp") or 0
@@ -909,6 +732,12 @@ local function RefreshPerks()
 	if key ~= lastPerksKey then
 		lastPerksKey = key
 		model.perks = PadRows("perks", rows, BlankPerk)
+	end
+	key = currentUnitId and (currentUnitId .. ":" .. table.concat(modKeys, ","))
+	if key ~= lastModsKey then
+		lastModsKey = key
+		modRows = mods
+		ShowMod(shownMod)
 	end
 	return #rows > 0
 end
@@ -921,11 +750,12 @@ local function ClosePerks(instantly)
 	end
 end
 
-local function TogglePerks()
-	if MCLUI.IsMoveMode() then return end -- Ctrl+click moves the card
-	if perksWanted then
+local function TogglePerks(mods)
+	if MCLUI.IsMoveMode() then return end -- H+click moves the card
+	if perksWanted and model.drawer_mods == mods then
 		ClosePerks()
 	elseif RefreshPerks() then
+		Set("drawer_mods", mods)
 		perksWanted = true
 	end
 end
@@ -942,7 +772,7 @@ end
 -- a press on any MCL panel: close unless it is on the window or its button
 local function PerkPanelPress(x, y)
 	if not perksWanted or MCLUI.IsMoveMode() then return end
-	for _, id in ipairs({"perk-slide", "perk-box"}) do
+	for _, id in ipairs({"perk-slide", "perk-box", "mods-box"}) do
 		local el = document:GetElementById(id)
 		if el and x >= el.absolute_left and x <= el.absolute_left + el.offset_width
 		and y >= el.absolute_top and y <= el.absolute_top + el.offset_height then
@@ -1017,7 +847,13 @@ function widget:Initialize()
 			ammo = {},
 			markers = {}, perk = false,
 			perks = {}, perk_button = false, perk_open = false, perk_title = "",
-			toggle_perks = function() TogglePerks() end,
+			mods = {}, mod_name = "", mod_tip = "", drawer_mods = false,
+			toggle_perks = function() TogglePerks(false) end,
+			toggle_mods = function() TogglePerks(true) end,
+			show_mod = function(event, index)
+				local row = modRows[(tonumber(index) or -1) + 1]
+				if row and row.id ~= shownMod then ShowMod(row.id) end
+			end,
 			pick_perk = function(event, index) PickPerk((tonumber(index) or -1) + 1) end,
 			toggle_weapon = function(event, index)
 				local row = shownWeapons[(tonumber(index) or -1) + 1]
@@ -1029,10 +865,18 @@ function widget:Initialize()
 		widgetHandler:RemoveWidget()
 		return
 	end
+	targetDocument, targetModel = MCLUI.LoadDocument(TARGET_RML_FILE, {
+		name = TARGET_MODEL_NAME,
+		data = { visible = false, name = "", distance = "", tonnage = "", speed = "" },
+	})
+	if targetDocument then
+		MCLUI.MakeDraggable(targetDocument:GetElementById("target"), savedPositions, "target")
+	end
+
 	local card = document:GetElementById("card")
 	MCLUI.OnPanelPress("unit_card_perks", PerkPanelPress)
 	MCLUI.MakeDraggable(card, savedPositions, "card")
-	-- Ctrl + corner grips scale the whole card; its normal size is the minimum
+	-- H + corner grips scale the whole card; its normal size is the minimum
 	SetCardScale(tonumber(savedPositions.card_scale) or 1)
 	MCLUI.MakeResizable(card, {
 			tl = document:GetElementById("grip-tl"), tr = document:GetElementById("grip-tr"),
@@ -1056,15 +900,46 @@ local function GroupSlotRect()
 end
 WG.MCLUnitCardGroupSlot = GroupSlotRect
 
+-- The card's place on screen, the same way. The Orders panel (mcl_gui_orders.lua) docks
+-- to its bottom edge.
+WG.MCLUnitCardRect = function()
+	if not (document and model and model.visible) then return nil end
+	local card = document:GetElementById("card")
+	if not card or card.offset_width <= 0 then return nil end
+	return card.absolute_left, card.absolute_top, card.offset_width, card.offset_height, cardScale
+end
+
+-- Moves the card up to make room under it, and saves the spot.
+WG.MCLUnitCardMoveUp = function(pixels)
+	local left, top, width, height = WG.MCLUnitCardRect()
+	if not left then return end
+	local vsx, vsy = Spring.GetViewGeometry()
+	local bottom = top + height
+	-- the stylesheet's spot runs a little over the Unit Deck, which starts at 75%
+	if not savedPositions.card then bottom = math.min(bottom, 0.75 * vsy) end
+	top = math.max(0, math.floor(bottom - pixels - height))
+	local style = document:GetElementById("card").style
+	style.left = string.format("%dpx", left)
+	style.top = string.format("%dpx", top)
+	style.right = "auto"
+	style.bottom = "auto"
+	savedPositions.card = { left / vsx, top / vsy }
+end
+
 function widget:Shutdown()
 	WG.MCLUnitCardGroupSlot = nil
+	WG.MCLUnitCardRect, WG.MCLUnitCardMoveUp = nil, nil
 	if nameFont then gl.DeleteFont(nameFont) nameFont = nil end
 	if MCLUI then
 		MCLUI.OnPanelPress("unit_card_perks", nil)
 		MCLUI.CloseDocument(document, model and MODEL_NAME)
+		MCLUI.CloseDocument(targetDocument, targetModel and TARGET_MODEL_NAME)
 	end
 	document, model = nil, nil
-	FreeDoll()
+	targetDocument, targetModel = nil, nil
+	FreeTarget()
+	Doll.FreePicture(doll)
+	Doll.Free()
 end
 
 function widget:GetConfigData()
@@ -1117,6 +992,7 @@ function widget:Update(s)
 	MCLUI.Poll()
 	FitName()
 	UpdatePerkSlide(s)
+	UpdateTarget()
 
 	local health, maxHealth
 
@@ -1146,7 +1022,7 @@ function widget:Update(s)
 		if unitType then
 			ShowCard(true)
 			currentUnitType	= unitType
-			BuildDoll(currentUnitId, unitType)
+			Doll.Build(doll, currentUnitId)
 			FillCardStats()
 			UpdateMarkers(currentUnitId)
 			ClosePerks(true)
@@ -1157,6 +1033,8 @@ function widget:Update(s)
 		else
 			ClosePerks(true)
 			ShowCard(false) -- nothing (or no card-type unit) selected
+			-- a unit without a baseclass (e.g. a beacon) has no picture or stats to update
+			currentUnitId, currentUnitDefId = nil, nil
 		end
 	-- not a new unit lets update it's stats.
 	elseif currentUnitId and spGetUnitDefID(currentUnitId) then
@@ -1181,6 +1059,9 @@ end
 -- call-in; RmlUi puts it on the card right after DrawScreen
 function widget:DrawScreen()
 	if document and model and model.visible and currentUnitId then
-		DrawDoll()
+		Doll.Draw(doll, document:GetElementById("doll-view"))
+	end
+	if targetDocument and targetModel and targetModel.visible then
+		DrawTarget()
 	end
 end

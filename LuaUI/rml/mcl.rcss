@@ -110,6 +110,22 @@ body.mcl-gui-hidden { display: none; }
 	pointer-events: none;
 }
 
+/* A display let into a panel: add mcl-inset to an .mcl-window or .mcl-scroll inside
+   the panel for a dark hex background. hex_tile.png is bitmaps/maphex.png made
+   144px wide, so the hexagons are as big as in the Dropship panel's Mech boxes.
+   The padding only keeps the hexagons inside the frame line; the display's children
+   are placed from the outer edge as before if they are position: absolute. */
+.mcl-inset {
+	box-sizing: border-box;
+	padding: 5dp;
+}
+.mcl-window.mcl-inset {
+	decorator: ninepatch(mcl-window-outer, mcl-window-inner, 62dp) border-box, image(skin/hex_tile.png repeat) content-box;
+}
+.mcl-scroll.mcl-inset {
+	decorator: ninepatch(mcl-scroll-bg-outer, mcl-scroll-bg-inner, 14dp) border-box, image(skin/hex_tile.png repeat) content-box;
+}
+
 /* A progress bar: Chili Progressbar.
    <div class="mcl-bar"><div class="mcl-bar-fill" style="width: 40%"/>
         <div class="mcl-bar-text">caption</div></div>
@@ -205,7 +221,7 @@ body .mcl-btn:active {
 .mcl-btn:hover .mcl-tip { display: block; }
 
 /* A HUD block: text or gauges drawn straight on the screen, no frame. It
-   never takes the mouse, except while Ctrl is held so it can be moved. */
+   never takes the mouse, except while H is held so it can be moved. */
 .mcl-hud {
 	position: absolute;
 	box-sizing: border-box;
@@ -213,7 +229,7 @@ body .mcl-btn:active {
 	drag: none;
 }
 
-/* Ctrl held: panels can be dragged from anywhere, controls pass the drag up,
+/* H held: panels can be dragged from anywhere, controls pass the drag up,
    and an outline shows what can be moved. */
 .mcl-move .mcl-panel {
 	pointer-events: auto;
@@ -226,7 +242,7 @@ body .mcl-btn:active {
 	border: 1dp #ffb31aa0;
 	background-color: #00000060;
 }
-/* Any other element that should move with Ctrl+drag (e.g. a window). */
+/* Any other element that should move with H+drag (e.g. a window). */
 .mcl-move .mcl-drag {
 	pointer-events: auto;
 	drag: drag;
@@ -236,7 +252,7 @@ body .mcl-btn:active {
 .mcl-move .mcl-tip { display: none; }
 
 /* Resize grips and layout toggles (bitmaps/ui/infocard/resize.png, whose top
-   is the direction it points): only shown while Ctrl is held (move mode).
+   is the direction it points): only shown while H is held (move mode).
    Grips are dragged and point out of their corner; toggles are clicked. */
 .mcl-grip, .mcl-toggle {
 	display: none;

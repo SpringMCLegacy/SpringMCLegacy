@@ -14,7 +14,7 @@ end
 --------------------------------------------------------------------------------
 -- 2026-12 (MCL): the wheel is drawn with RmlUi (LuaUI/rml/faction_change.rml)
 -- instead of gl display lists. Same layout, colours, badges and click rules.
--- Hold Ctrl and drag to move it (was: right/middle mouse drag). The faction
+-- Hold H and drag to move it (was: right/middle mouse drag). The faction
 -- badges on start positions (DrawWorld) are still drawn in the world with gl.
 local RML_FILE   = "LuaUI/rml/faction_change.rml"
 local MODEL_NAME = "mcl_faction_change"

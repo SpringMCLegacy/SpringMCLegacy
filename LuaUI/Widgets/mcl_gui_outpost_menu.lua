@@ -31,12 +31,18 @@ end
 --   own mod menus (outpost_mechBay.lua): six for most mechs, Omni Configs and Special
 --   Ammo for an omnimech. The gadget shows the chosen menu's mods on the bay, and those
 --   are the tiles. Left click installs, right click removes, the window stays open.
---   GET OUT, SELL MECH: Mech Bay with a mech in it. No window.
+--   GET OUT, SELL MECH: Mech Bay with a mech in it. No window. Both also on a landed
+--   dropship while it repairs Mechs (scripts/Anims/DropshipRamps.lua gives it the commands).
+--
+-- DEPLOY SUPPORT, UNDEPLOY: on a selected J-27 or Savior, following the rules param
+-- "support_state" (scripts/Vehicle.lua). A Savior with a mech in it also has GET OUT.
 --
 -- The buttons make way while a window is open or a building is being placed, and only
 -- show with the camera within BUTTON_RANGE of the distance where units turn to icons.
 --
 -- A beacon and its outpost slots (points without a landed outpost) select as one.
+--
+-- A drag that catches Mechs, support vehicles or aerofighters selects only those.
 
 local RML_FILE   = "LuaUI/rml/outpost_menu.rml"
 local MODEL_NAME = "mcl_outpost_menu"
@@ -46,6 +52,10 @@ local MODULE_DIR = "/LuaUI/rml/skin/modules/"  -- the same hexagon without a sym
 local BEACON_ID       = UnitDefNames["beacon"].id
 local BEACON_POINT_ID = UnitDefNames["beacon_point"].id
 local MECHBAY_ID      = UnitDefNames["outpost_mechbay"].id
+
+local J27_ID          = UnitDefNames["j27"].id
+local SAVIOR_ID       = UnitDefNames["savior"].id
+local SUPPORT_DEFS    = { J27_ID, SAVIOR_ID }
 
 local BUTTON_RANGE   = 0.66 -- of the outpost points' icon distance
 local ICON_MULT      = VFS.Include("Gamedata/icontypes.lua", nil, VFS.ZIP).beaconpoint.distance
@@ -66,11 +76,28 @@ local UPGRADE_PICS = {
 	perkturretcontrol_2 = "/unitpics/HTurret_Sniper.png",
 }
 
-local OUTPOST_DEFS = {} -- unitDefIDs of every outpost, in a fixed order
+-- by support_state, as in scripts/Vehicle.lua
+local SUPPORT_BUTTONS = {
+	[0] = { action = "support_deploy", text = "DEPLOY SUPPORT" },
+	[1] = { action = "support_deploy", text = "DEPLOYING", busy = true },
+	[2] = { action = "support_undeploy", text = "UNDEPLOY" },
+	[3] = { action = "support_undeploy", text = "UNDEPLOYING", busy = true },
+}
+local NO_CRATES = { action = "support_deploy", text = "OUT OF AMMO", busy = true }
+
+local OUTPOST_DEFS = {} -- unitDefIDs of every outpost, and the dropships that carry Mechs, in a fixed order
 for unitDefID, ud in pairs(UnitDefs) do
-	if ud.customParams.baseclass == "outpost" then OUTPOST_DEFS[#OUTPOST_DEFS + 1] = unitDefID end
+	if ud.customParams.baseclass == "outpost" or ud.customParams.dropship == "mech" then OUTPOST_DEFS[#OUTPOST_DEFS + 1] = unitDefID end
 end
 table.sort(OUTPOST_DEFS)
+
+local CONTROLLABLE_DEFS = {} -- [unitDefID] = true: what a drag picks over everything else
+for unitDefID, ud in pairs(UnitDefs) do
+	local cp = ud.customParams
+	if cp.baseclass == "mech" or cp.support or (cp.baseclass == "aero" and not cp.dropship) then
+		CONTROLLABLE_DEFS[unitDefID] = true
+	end
+end
 
 local spGetUnitRulesParam = Spring.GetUnitRulesParam
 local spGetUnitTeam       = Spring.GetUnitTeam
@@ -96,6 +123,7 @@ local upgradesLeft = {} -- [outpostID] = {time, bool}
 local lastSelected = {} -- [beaconID or pointID] = true, as of the last LinkSelection
 local placing          -- {cmdID, deadline}: build command to activate
 local mouseWasDown = false
+local beforeDrag       -- [unitID] = true, selection when the left button went down
 
 local function Set(key, value)
 	if model[key] ~= value then model[key] = value end
@@ -207,9 +235,10 @@ local function HasTurretSlots(outpostID) -- set once a Turret Control Node has u
 	return spGetUnitRulesParam(outpostID, "turret_slots") ~= nil
 end
 
--- the mech in a Mech Bay (while unpacking, the bay carries its crate)
+-- the mech in a Mech Bay or on a Savior (while unpacking, the bay carries its crate)
 local function LoadedMech(outpostID)
-	if Spring.GetUnitDefID(outpostID) ~= MECHBAY_ID then return end
+	local unitDefID = Spring.GetUnitDefID(outpostID)
+	if unitDefID ~= MECHBAY_ID and unitDefID ~= SAVIOR_ID then return end
 	local mechID = (Spring.GetUnitIsTransporting(outpostID) or {})[1]
 	local ud = mechID and UnitDefs[Spring.GetUnitDefID(mechID) or -1]
 	return ud and ud.customParams.baseclass == "mech" and mechID or nil
@@ -218,6 +247,22 @@ end
 local function HasMech(outpostID)
 	return LoadedMech(outpostID) ~= nil
 end
+
+local function IsMechShip(unitID)
+	return UnitDefs[Spring.GetUnitDefID(unitID)].customParams.dropship == "mech"
+end
+
+-- a dropship only has the command while it can use it
+local function ShipOffers(unitID, action)
+	if not IsMechShip(unitID) then return false end
+	for _, desc in ipairs(Spring.GetUnitCmdDescs(unitID) or {}) do
+		if desc.action == action then return true end
+	end
+	return false
+end
+
+local function CanGetOut(unitID) return HasMech(unitID) or ShipOffers(unitID, "mechbay_out") end
+local function CanSell(unitID) return HasMech(unitID) or ShipOffers(unitID, "mechbay_sell") end
 
 -- the mod menus the bay offers for its mech, and which one is showing
 local function CategoryList(bayID)
@@ -285,8 +330,8 @@ local MENUS = {
 	turrets  = { w = 470, h = 380, button = "DEPLOY TURRETS", available = HasTurretSlots, entries = TurretEntries, title = "Deploy turrets", tip = "Point at a turret to see its details." },
 	upgrades = { w = 420, button = "UPGRADE OUTPOST", available = HasUpgradesLeft, entries = UpgradeEntries },
 	modules  = { w = 380, h = 350, tiles = 8, top = 80, button = "MODIFY MECH", available = HasMech, entries = ModuleEntries, title = "Modify mech", tip = "Point at a module to see what it does.", none = "Nothing here fits this mech." },
-	getout   = { button = "GET OUT", available = HasMech, action = "mechbay_out" },
-	sellmech = { button = "SELL MECH", available = HasMech, action = "mechbay_sell" },
+	getout   = { button = "GET OUT", available = CanGetOut, action = "mechbay_out" },
+	sellmech = { button = "SELL MECH", shipButton = "SELL MECHS", available = CanSell, action = "mechbay_sell" },
 }
 local OUTPOST_MENUS = { "upgrades", "turrets", "modules", "sellmech", "getout" } -- top to bottom
 
@@ -339,6 +384,31 @@ local function InRange(unitID)
 	if not x then return false end
 	local cx, cy, cz = Spring.GetCameraPosition()
 	return (x - cx) ^ 2 + (y - cy) ^ 2 + (z - cz) ^ 2 < range * range
+end
+
+-- When the left button comes up: if it caught any Mechs, support vehicles or aerofighters,
+-- drop whatever else it caught. Units kept from before by shift or ctrl stay selected.
+local function FilterDrag(left)
+	if left then
+		if not beforeDrag then
+			beforeDrag = {}
+			for _, unitID in ipairs(Spring.GetSelectedUnits()) do beforeDrag[unitID] = true end
+		end
+		return
+	elseif not beforeDrag then
+		return
+	end
+	local _, ctrl, _, shift = Spring.GetModKeyState()
+	local before = (ctrl or shift) and beforeDrag or {}
+	beforeDrag = nil
+	local selected = Spring.GetSelectedUnits()
+	local keep, caught = {}, false
+	for _, unitID in ipairs(selected) do
+		local controllable = CONTROLLABLE_DEFS[Spring.GetUnitDefID(unitID)]
+		caught = caught or (controllable and not before[unitID])
+		if controllable or before[unitID] then keep[#keep + 1] = unitID end
+	end
+	if caught and #keep < #selected then Spring.SelectUnitArray(keep) end
 end
 
 -- Selecting a beacon or any of its slots selects them all; shift or ctrl clicking one
@@ -417,8 +487,8 @@ local function FindButtons()
 			if isSelected[spGetUnitRulesParam(pointID, "parent_beacon")] then AddPoint(pointID) end
 		end
 		for _, beaconID in ipairs(selected[BEACON_ID]) do
-			-- outpost_dropZone.lua makes the beacon under a Dropzone unselectable
-			if IsMine(beaconID) and not Spring.GetUnitNoSelect(beaconID) then
+			-- outpost_dropZone.lua marks the beacon that is the Dropzone
+			if IsMine(beaconID) and spGetUnitRulesParam(beaconID, "dropzone") ~= 1 then
 				found[#found + 1] = { unitID = beaconID, action = "dropzone", busy = false, text = "SET DROPZONE", offset = 0 }
 			end
 		end
@@ -429,7 +499,8 @@ local function FindButtons()
 				local first = #found + 1
 				for _, kind in ipairs(OUTPOST_MENUS) do
 					if MENUS[kind].available(outpostID) then
-						found[#found + 1] = { unitID = outpostID, kind = kind, action = MENUS[kind].action, busy = false, text = MENUS[kind].button, offset = 0 }
+						found[#found + 1] = { unitID = outpostID, kind = kind, action = MENUS[kind].action, busy = false,
+							text = IsMechShip(outpostID) and MENUS[kind].shipButton or MENUS[kind].button, offset = 0 }
 					end
 				end
 				-- stacked around the outpost, in two columns (read left to right) if there are many
@@ -440,6 +511,20 @@ local function FindButtons()
 					local b = found[first + i]
 					b.offset = math.floor(i / columns) - (rows - 1) / 2
 					b.column = i % columns - (columns - 1) / 2
+				end
+			end
+		end
+	end
+	for _, unitDefID in ipairs(SUPPORT_DEFS) do
+		for _, supportID in ipairs(selected[unitDefID] or {}) do
+			if IsMine(supportID) and not Spring.GetUnitTransporter(supportID) then
+				local state = spGetUnitRulesParam(supportID, "support_state") or 0
+				local b = SUPPORT_BUTTONS[state]
+				if state == 0 and spGetUnitRulesParam(supportID, "support_crates") == 0 then b = NO_CRATES end
+				local getOut = state == 2 and HasMech(supportID)
+				found[#found + 1] = { unitID = supportID, action = b.action, busy = b.busy or false, text = b.text, offset = getOut and -0.5 or 0 }
+				if getOut then
+					found[#found + 1] = { unitID = supportID, action = MENUS.getout.action, busy = false, text = MENUS.getout.button, offset = 0.5 }
 				end
 			end
 		end
@@ -700,6 +785,7 @@ function widget:Update(dt)
 	if down and not mouseWasDown and openUnit then CloseMenu() end
 	mouseWasDown = down
 
+	FilterDrag(left)
 	LinkSelection()
 	if placing then StartPlacing() end
 	UpdateButtons()

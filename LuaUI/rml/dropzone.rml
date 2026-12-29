@@ -1,0 +1,296 @@
+<rml>
+<head>
+	<title>MC:L Dropship Panel</title>
+	<link type="text/rcss" href="mcl.rcss"/>
+	<style>
+		/* The dropship panel, see LuaUI/Widgets/mcl_gui_dropzone.lua. Same look as the
+		   Unit Card and the Unit Deck. Left edge, between the minimap and the tooltip.
+		   square_buildpics.lua puts the engine's order menu right of it: change its
+		   PANEL_WIDTH together with the width here. */
+		body { font-family: Numans; font-weight: normal; }
+
+		#panel {
+			position: absolute;
+			left: 0; bottom: 112dp;
+			width: 388dp; height: 764dp;
+			image-color: #666666ff;
+			pointer-events: auto;
+			color: #ffffff;
+		}
+		.sub { position: absolute; image-color: #666666ff; }
+		.abs { position: absolute; }
+		.amber { color: #ffb31a; }
+		.bad { color: #ff5a48; }
+		.label { position: absolute; font-size: 12dp; line-height: 20dp; color: #b0b0b0; white-space: nowrap; }
+		.value { position: absolute; font-family: Anta; font-size: 16dp; line-height: 20dp; white-space: nowrap; }
+
+		/* buttons and tabs as in the Unit Deck */
+		.tab, .button {
+			position: absolute;
+			font-family: Anta;
+			font-size: 13dp;
+			font-effect: outline(2dp #000000);
+			color: #b0b0b0;
+			image-color: #000000ff;
+			decorator: ninepatch(mcl-btn-bk-outer, mcl-btn-bk-inner, 10dp);
+		}
+		.tab .fg, .button .fg { decorator: ninepatch(mcl-btn-fg-outer, mcl-btn-fg-inner, 10dp); }
+		.tab.current { image-color: #00ff00ff; color: #ffffff; }
+		.tab.off { color: #505050; }
+		.button { image-color: #575757ff; color: #ffffff; }
+		.button.go { image-color: #00b300ff; }
+		.button.sent { image-color: #ffb31aff; }
+		body .mcl-btn.off, body .mcl-btn.off:hover, body .mcl-btn.off:active { image-color: #0a0a0aff; color: #707070; }
+		body .mcl-btn.off:hover .fg { image-color: #ffffff00; }
+		.caption {
+			position: absolute;
+			left: 0; right: 0; top: 50%;
+			transform: translateY(-50%);
+			text-align: center;
+			white-space: nowrap;
+		}
+
+		/* ---------- the dropship ---------- */
+		#ship { left: 0; right: 0; top: 46dp; height: 76dp; }
+		#ship-pic { position: absolute; left: 9dp; top: 9dp; width: 58dp; height: 58dp; }
+		#ship-name { left: 76dp; top: 8dp; font-size: 18dp; }
+		#ship-status { left: 76dp; top: 29dp; font-size: 13dp; }
+		#ship-bar { position: absolute; left: 76dp; top: 52dp; width: 152dp; height: 14dp; image-color: #000000ff; }
+		/* a button of its own: solid, bordered, the next dropship's unitpic faintly behind the text */
+		#upgrade {
+			right: 9dp; top: 10dp; width: 118dp; height: 56dp;
+			box-sizing: border-box;
+			font-size: 12dp; line-height: 15dp;
+			background-color: #0c0f0eff;
+			border: 2dp #8a8a8a;
+			border-radius: 4dp;
+			decorator: none;
+		}
+		#upgrade .picture { position: absolute; left: 0; right: 0; top: 0; bottom: 0; overflow: hidden; clip: always; }
+		#upgrade img { position: absolute; left: 0; top: -22dp; width: 114dp; height: 114dp; image-color: #5c5c5cff; }
+		#upgrade:hover { border-color: #ffb31a; }
+		#upgrade:hover img { image-color: #888888ff; }
+		#upgrade:active { border-color: #ffffff; }
+		#upgrade.off, #upgrade.off:hover, #upgrade.off:active { border-color: #4a4a4a; }
+		#upgrade.off img, #upgrade.off:hover img { image-color: #303030ff; }
+
+		/* ---------- what to order ---------- */
+		#types { position: absolute; left: 0; top: 128dp; width: 62dp; }
+		.type { left: 0; width: 62dp; height: 62dp; font-family: Numans; font-size: 11dp; }
+		.type img { position: absolute; left: 17dp; top: 9dp; width: 28dp; height: 28dp; image-color: #b0b0b0ff; }
+		.type.current img { image-color: #ffffffff; }
+		.type.off img { image-color: #505050ff; }
+		.type .caption { top: auto; bottom: 9dp; transform: none; }
+		.role { top: 128dp; width: 61dp; height: 28dp; font-size: 12dp; }
+		.role .stripe { position: absolute; left: 10dp; right: 10dp; bottom: 4dp; height: 2dp; }
+
+		#list { left: 66dp; right: 0; top: 156dp; height: 400dp; }
+		#cards { position: absolute; left: 7dp; top: 8dp; right: 6dp; bottom: 8dp; overflow-x: hidden; overflow-y: auto; }
+		scrollbarvertical { width: 7dp; margin-left: 2dp; }
+		scrollbarhorizontal { height: 7dp; }
+		slidertrack { background-color: #00000099; }
+		sliderbar { background-color: #ffb31acc; }
+		scrollbarvertical sliderbar { min-height: 20dp; }
+		scrollbarhorizontal sliderbar { min-width: 20dp; }
+		sliderbar:hover, sliderbar:active { background-color: #ffd27aff; }
+		sliderarrowdec, sliderarrowinc { width: 0; height: 0; }
+
+		.card {
+			position: relative;
+			display: block;
+			float: left;
+			width: 139dp; height: 88dp;
+			text-align: left;
+			/* solid, as in the Unit Deck */
+			background-color: #121614ff;
+			border-radius: 4dp;
+			image-color: #2a2a2aff;
+			decorator: ninepatch(mcl-btn-bk-outer, mcl-btn-bk-inner, 10dp);
+		}
+		.card > .fg { decorator: ninepatch(mcl-btn-fg-outer, mcl-btn-fg-inner, 10dp); image-color: #5a5a5aff; }
+		.card.ordered { background-color: #0c3a12ff; image-color: #005200ff; }
+		.card.ordered > .fg { image-color: #00ff00ff; }
+		body .card.refused:hover, body .card.refused:active { image-color: #2a2a2aff; }
+		body .card.refused.ordered:hover { image-color: #005200ff; }
+		body .card.refused:hover .fg { image-color: #ffffff00; }
+		/* the box of the Unit Card's damage display, small, with a hex grid (from bitmaps/maphex.png).
+		   The widget draws the unit in it, see PICTURES there. */
+		.box {
+			position: absolute;
+			left: 5dp; top: 5dp;
+			width: 56dp; height: 78dp;
+			decorator: ninepatch(mcl-window-outer, mcl-window-inner, 14dp), image(skin/dropzone/box_hex.png);
+			image-color: #808080ff;
+			pointer-events: none;
+		}
+		/* behind the unit: hexagons from bitmaps/ui/perkgrey.png, tinted by the widget (Tint) */
+		.box .hex {
+			position: absolute;
+			left: 3dp; top: 3dp;
+			width: 50dp; height: 72dp;
+			decorator: image(skin/dropzone/unit_hex.png);
+		}
+		/* darkens the picture of what can't be ordered now */
+		.box .shade { position: absolute; left: 3dp; top: 3dp; width: 50dp; height: 72dp; background-color: #000000; opacity: 0; }
+		.card.refused .box .shade { opacity: 0.5; }
+		.card.locked .box .shade { opacity: 0.72; }
+		.transit .slot .shade { opacity: 0.4; }
+		.box texture { position: absolute; left: 3dp; top: 3dp; width: 50dp; height: 72dp; visibility: hidden; }
+		.card .stripe { position: absolute; left: 62dp; top: 10dp; width: 2dp; height: 68dp; }
+		.card .text { position: absolute; left: 67dp; white-space: nowrap; }
+		.card.locked .text { color: #808080; }
+		.card.locked .price { color: #ff5a48; font-size: 11dp; }
+		.name { top: 8dp; font-family: Anta; font-size: 12dp; line-height: 16dp; }
+		.name.long { font-size: 11dp; }
+		.variant { top: 24dp; font-size: 11dp; line-height: 14dp; color: #b0b0b0; }
+		.card .variant.long { width: 68dp; white-space: normal; font-size: 10dp; line-height: 10dp; }
+		.weight { top: 44dp; font-size: 12dp; line-height: 15dp; }
+		.price { top: 60dp; font-family: Anta; font-size: 15dp; line-height: 18dp; color: #ffb31a; }
+		.price.poor { color: #ff5a48; }
+		.count {
+			position: absolute;
+			right: 7dp; top: 41dp;
+			font-family: Anta; font-size: 19dp; line-height: 20dp;
+			color: #00ff00;
+			font-effect: outline(2dp #000000);
+		}
+
+		/* ---------- the order ---------- */
+		#order { left: 0; right: 0; top: 584dp; height: 114dp; }
+		#queue { position: absolute; left: 7dp; right: 7dp; top: 9dp; bottom: 7dp; overflow-x: auto; overflow-y: hidden; white-space: nowrap; }
+		.slot { position: relative; display: inline-block; width: 60dp; height: 88dp; }
+		.slot .box { left: 1dp; pointer-events: auto; }
+		.slot .box:hover { image-color: #ff4030ff; }
+		.transit .slot .box:hover { image-color: #808080ff; }
+		/* ---------- the unit under the mouse ---------- */
+		#info {
+			position: absolute; top: 128dp;
+			width: 256dp; padding: 11dp 12dp;
+			box-sizing: border-box;
+			background-color: #121614f2;
+			border-radius: 4dp;
+			image-color: #666666ff;
+			pointer-events: none;
+			font-size: 11.5dp; line-height: 15dp;
+			decorator: ninepatch(mcl-window-outer, mcl-window-inner, 20dp);
+		}
+		#info .title { font-family: Anta; font-size: 15dp; line-height: 18dp; }
+		#info .grey { color: #b0b0b0; }
+		#info .head { color: #ffb31a; margin-top: 5dp; margin-bottom: 2dp; padding-bottom: 2dp; border-bottom: 1dp #ffffff40; }
+		#info .cell { display: inline-block; width: 50%; white-space: nowrap; vertical-align: top; }
+		#transit {
+			position: absolute;
+			left: 4dp; right: 4dp; top: 40dp; height: 26dp;
+			background-color: #000000d0;
+			border-top: 2dp #ffb31a; border-bottom: 2dp #ffb31a;
+			font-family: Anta; font-size: 18dp; line-height: 26dp;
+			text-align: center;
+			color: #ffb31a;
+			pointer-events: none;
+		}
+	</style>
+</head>
+<body data-model="mcl_dropzone">
+	<div id="panel" class="mcl-window mcl-drag">
+		<div class="mcl-client">
+			<div class="label" style="left: 4dp; top: 0;">C-Bills</div>
+			<div class="value amber" style="right: 200dp; top: 0;">{{cbills}}</div>
+			<div class="label" style="left: 200dp; top: 0;">Salvage</div>
+			<div class="value" style="right: 4dp; top: 0; color: #c6e2ff;">{{salvage}}</div>
+			<div class="label" style="left: 4dp; top: 21dp;">Tonnage</div>
+			<div class="value" style="right: 200dp; top: 21dp; font-size: 15dp;"><span data-class-bad="tons_full">{{tons}}</span><span class="amber">{{tons_order}}</span>{{tons_max}}</div>
+			<div class="label" style="left: 200dp; top: 21dp;">C3 Limit</div>
+			<div class="value" style="right: 4dp; top: 21dp;"><span data-class-bad="c3_full">{{c3}}</span><span class="amber">{{c3_order}}</span>{{c3_max}}</div>
+
+			<div id="ship" class="sub mcl-window mcl-inset">
+				<img id="ship-pic" data-if="ship_pic != ''" data-attr-src="ship_pic"/>
+				<div id="ship-name" class="value">{{ship_name}}</div>
+				<div id="ship-status" class="value" data-style-color="ship_color">{{ship_status}}</div>
+				<div id="ship-bar" class="mcl-bar mcl-thin">
+					<div class="mcl-bar-fill" data-style-width="ship_fill + '%'" data-style-image-color="hull_color"></div>
+				</div>
+				<div id="upgrade" class="mcl-btn button" data-class-off="!upgrade_ready" data-event-click="press_upgrade()">
+					<div class="picture"><img data-if="upgrade_pic != ''" data-attr-src="upgrade_pic"/></div>
+					<div class="caption" data-if="upgrade != ''">Upgrade<br/>{{upgrade}}<br/><span data-class-amber="upgrade_ready">{{upgrade_cost}}</span></div>
+					<div class="caption" data-if="upgrade == ''">Fully<br/>upgraded</div>
+				</div>
+			</div>
+
+			<div id="types">
+				<div class="mcl-btn tab type" data-for="t : types" data-style-top="it_index * 64 + 'dp'"
+						data-class-current="t.current" data-class-off="t.off" data-event-click="pick_type(it_index)">
+					<div class="fg"></div>
+					<img data-attr-src="t.src"></img>
+					<div class="caption">{{t.name}}</div>
+				</div>
+			</div>
+			<div class="mcl-btn tab role" data-for="r : roles" data-if="limit_name == ''" data-style-left="66 + it_index * 61 + 'dp'"
+					data-class-current="r.current" data-event-click="pick_role(it_index)">
+				<div class="fg"></div>
+				<div class="stripe" data-style-background-color="r.color"></div>
+				<div class="caption">{{r.name}}</div>
+			</div>
+
+			<div class="label" style="left: 74dp; top: 132dp;" data-if="limit_name != ''">{{limit_name}}</div>
+			<div class="value" style="right: 8dp; top: 132dp;" data-if="limit_name != ''">{{limit_used}}<span class="amber">{{limit_order}}</span>{{limit_max}}</div>
+
+			<div id="list" class="sub mcl-window mcl-inset">
+				<div id="cards">
+					<div class="mcl-btn card" data-for="c : cards" data-if="c.show"
+							data-class-ordered="c.ordered" data-class-refused="c.refused" data-class-locked="c.locked"
+							data-event-mousedown="press_card(it_index)" data-event-mouseover="hover_card(it_index)" data-event-mouseout="unhover()">
+						<div class="fg"></div>
+						<div class="box"><div class="hex" data-style-image-color="tint"></div><texture class="card-pic" data-attr-slot="it_index"></texture><div class="shade"></div></div>
+						<div class="stripe" data-style-background-color="c.color"></div>
+						<div class="text name" data-class-long="c.long_name">{{c.name}}</div>
+						<div class="text variant" data-class-long="c.long_variant">{{c.variant}}</div>
+						<div class="text weight">{{c.tons}}</div>
+						<div class="text price" data-class-poor="c.poor">{{c.price}}</div>
+						<div class="count">{{c.count}}</div>
+					</div>
+				</div>
+			</div>
+
+			<div class="value" style="left: 4dp; top: 562dp;">{{order_size}}</div>
+			<div class="value" style="left: 0; right: 0; top: 562dp; text-align: center;">{{order_tons}}</div>
+			<div class="value amber" style="right: 4dp; top: 562dp;">{{order_cost}}</div>
+			<div id="order" class="sub mcl-window mcl-inset" data-class-transit="transit">
+				<div id="queue">
+					<div class="slot" data-for="q : queue" data-if="q.show">
+						<div class="box" data-event-mousedown="press_queue(it_index)" data-event-mouseover="hover_queue(it_index)" data-event-mouseout="unhover()">
+							<div class="hex" data-style-image-color="tint"></div>
+							<texture class="queue-pic" data-attr-slot="it_index"></texture>
+							<div class="shade"></div>
+						</div>
+					</div>
+				</div>
+				<div id="transit" data-if="transit">IN TRANSIT</div>
+			</div>
+			<div class="mcl-btn button go" style="left: 0; bottom: 0; width: 288dp; height: 46dp; font-size: 18dp;"
+					data-class-off="!can_deploy" data-class-sent="sent" data-event-click="press_deploy()">
+				<div class="fg"></div><div class="caption">{{deploy}}</div>
+			</div>
+			<div class="mcl-btn button" style="right: 0; bottom: 0; width: 82dp; height: 46dp; font-size: 14dp;"
+					data-class-off="!can_clear" data-event-click="press_clear()">
+				<div class="fg"></div><div class="caption">CLEAR</div>
+			</div>
+		</div>
+
+		<!-- details of the unit under the mouse; the engine's tooltip can't show them for a panel -->
+		<div id="info" class="mcl-window" data-if="info" data-style-left="info_left ? '-258dp' : '390dp'"
+				>
+			<div class="title">{{info_name}}</div>
+			<div class="grey">{{info_role}}</div>
+			<div style="margin-top: 4dp;">
+				<div class="cell"><span class="grey">Tons: </span>{{info_tons}}</div><div class="cell"><span class="grey">Speed: </span>{{info_speed}}</div>
+			</div>
+			<div>
+				<div class="cell"><span class="grey">Armor: </span>{{info_armor}}</div><div class="cell" data-if="info_sinks != ''"><span class="grey">Heatsinks: </span>{{info_sinks}}</div>
+			</div>
+			<div class="head" data-if="info_loadout"><div class="cell">Weapons</div><div class="cell">Equipment</div></div>
+			<div data-for="r : info_rows" data-if="r.show"><div class="cell">{{r.weapon}}</div><div class="cell">{{r.item}}</div></div>
+			<div class="bad" style="margin-top: 5dp;" data-if="info_note != ''">{{info_note}}</div>
+		</div>
+	</div>
+</body>
+</rml>

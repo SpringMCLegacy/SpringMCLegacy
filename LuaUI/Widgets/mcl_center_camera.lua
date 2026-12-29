@@ -15,7 +15,10 @@ function widget:UnitCreated(unitID, unitDefID)
 	local unitDef = UnitDefs[unitDefID]
 	if unitDef.name:find("dropzone") then
 		local x,y,z = Spring.GetUnitPosition(unitID)
-		Spring.SelectUnitArray({unitID})
+		-- select the beacon it stands on (mcl_gui_outpost_menu.lua adds the outpost slots)
+		for _, nearID in ipairs(Spring.GetUnitsInCylinder(x, z, 20, Spring.GetUnitTeam(unitID))) do
+			if Spring.GetUnitDefID(nearID) == UnitDefNames["beacon"].id then Spring.SelectUnitArray({nearID}) end
+		end
 		Spring.GiveOrderToUnit(unitID, Spring.GetGameRulesParam("CMD_MENU_FAST"), {}, {})
 		Spring.SetCameraTarget(x,y,z)
 		widgetHandler:RemoveWidget()

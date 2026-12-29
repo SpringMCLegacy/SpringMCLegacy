@@ -28,7 +28,7 @@ local olive = { 0.25, 0.3, 0.1, 1.0}
 local red = { 1.0, 0.1, 0.1, 1.0}
 
 -- 2026-12: drawn with RmlUi (LuaUI/rml/unit_deck.rml) instead of Chili. Same
--- tabs, 2x2 tiles, clicks and double-clicks. Hold Ctrl and drag to move it.
+-- tabs, 2x2 tiles, clicks and double-clicks. Hold H and drag to move it.
 local RML_FILE   = "LuaUI/rml/unit_deck.rml"
 local MODEL_NAME = "mcl_unit_deck"
 local MCLUI, document, model
@@ -37,31 +37,63 @@ local savedPositions = {}
 local currentLance  = 1
 local maxLance = 1
 local sLance = false
-local noUnit		= "/bitmaps/ui/infocard/no_unit.png"
 
--- Unit pictures go through RmlUi's own <img> (the engine's <texture> element
--- often stayed blank when a tile's picture changed). Same lookup as the engine's
--- build pictures: buildPic, else unitpics/<name>.dds/.png/.pcx/.bmp.
-local unitPicCache = {}
-local function UnitPic(unitDefId)
-	local pic = unitPicCache[unitDefId]
-	if pic then return pic end
-	local ud = UnitDefs[unitDefId]
-	pic = noUnit
-	if ud then
-		if ud.buildpicname and ud.buildpicname ~= "" then
-			pic = "/unitpics/" .. ud.buildpicname
-		else
-			for _, ext in ipairs({".dds", ".png", ".pcx", ".bmp"}) do
-				if VFS.FileExists("unitpics/" .. ud.name .. ext) then
-					pic = "/unitpics/" .. ud.name .. ext
-					break
-				end
-			end
+-- 2026-12-28 (Aidan): the tiles show the unit's own cutout with its damage, as the
+-- Unit Card does, instead of the build picture. One picture per tile.
+local Doll = VFS.Include("LuaUI/rml/mcl_doll.lua", nil, VFS.ZIP)
+local DAMAGE_STEP = 0.02 -- redraw a cutout when a part's health changed this much
+local tileDolls = {}
+local tileUnits = {} -- unit shown by each tile
+
+-- 2026-12-28 (Aidan): the tiles look like the Mech cards of the Dropship panel
+-- (dropzone.rml), with bars for health, heat and ammo in place of weight and price.
+local tonShots = {} -- shots per ton by ammo type, as customParams spells it
+for ammoType, shots in pairs(VFS.Include("gamedata/GameConstants.lua", nil, VFS.ZIP).ammoTypes) do
+	tonShots[ammoType:lower()] = shots
+end
+
+-- what a card shows of a kind of unit: chassis, variant, tons of each ammo type
+local cardInfos = {}
+local function CardInfo(unitDefID)
+	local info = cardInfos[unitDefID]
+	if info then return info end
+	local ud = UnitDefs[unitDefID]
+	local cp = ud.customParams
+	-- unitdefs_post.lua puts the variant behind the name
+	local name, variant = ud.humanName, cp.variant or ""
+	if variant ~= "" and name:sub(-#variant) == variant then name = name:sub(1, -#variant - 2) end
+	info = { name = name, variant = variant, ammo = {}, tons = 0 }
+	local maxAmmo = cp.maxammo and loadstring("return " .. cp.maxammo)
+	for ammoType, shots in pairs(maxAmmo and maxAmmo() or {}) do
+		local tons = shots / (tonShots[ammoType:lower()] or shots)
+		if tons > 0 then
+			info.ammo["ammo_" .. ammoType:lower()] = tons
+			info.tons = info.tons + tons
 		end
 	end
-	unitPicCache[unitDefId] = pic
-	return pic
+	cardInfos[unitDefID] = info
+	return info
+end
+
+-- Font size (dp) that fits the chassis name in the space right of the cutout.
+-- Matches .tile .name in unit_deck.rml; a tile is 7.2% of the screen wide.
+local NAME_SIZE = 12.5
+local NAME_LEFT, NAME_RIGHT = 65, 6
+local nameFont
+local function NameSize(info)
+	local vsx = Spring.GetViewGeometry()
+	local dp = MCLUI.context.dp_ratio
+	local key = vsx .. ":" .. dp
+	if info.sizeKey ~= key then
+		info.sizeKey, info.size = key, NAME_SIZE .. "dp"
+		nameFont = nameFont or gl.LoadFont("fonts/Anta-Regular.ttf", 32, 0, 0)
+		if nameFont then
+			local room = vsx * 0.072 / dp - NAME_LEFT - NAME_RIGHT
+			local width = nameFont:GetTextWidth(info.name)
+			info.size = string.format("%.1fdp", math.max(7, math.min(NAME_SIZE, room / math.max(width, 0.1))))
+		end
+	end
+	return info.size
 end
 
 local lanceNames	= {"ALPHA", "BRAVO", "CHARLIE", "S"}
@@ -111,6 +143,18 @@ local function RefreshTabs()
 	end
 	model.tab_state = states
 	model.locked = not LanceAvailable(currentLance)
+end
+
+-- Shift+click on a tile, as on the map: adds the unit to the selection, or takes it
+-- out if it is in there. Returns true if it was added. The aerofighter tiles use it too.
+local function ToggleSelected(unitID)
+	local units, found = {}, false
+	for _, id in ipairs(spGetSelectedUnits()) do
+		if id == unitID then found = true else units[#units + 1] = id end
+	end
+	if not found then units[#units + 1] = unitID end
+	Spring.SelectUnitArray(units)
+	return not found
 end
 
 local function SelectLance(counter)
@@ -194,15 +238,46 @@ local function SetSupportLance(yesOrNo)
 	RefreshTabs()
 end
 
-local GREEN = "#00ff00ff"
 local function EmptyTiles()
 	local tiles = {}
 	for i = 1, MAX_TILES do
-		tiles[i] = { present = false, name = "", hp_show = true, hp_pct = 0, hp_text = "", hp_color = GREEN, pic = noUnit, transported = false,
+		tiles[i] = { present = false, name = "", bars = true, hp_pct = 0, heat_pct = 0, heat_color = "#000000ff", hot = false, transported = false, selected = false,
+			variant = "", name_size = NAME_SIZE .. "dp", ammo_show = false, ammo_pct = 0,
 			fuel_show = false, fuel = "", count_show = false, count = "",
 			left = "0%", top = "0%", width = "48%", height = "48%" }
 	end
 	return tiles
+end
+
+-- total ammo left, every type counted by its weight in tons
+local function TileAmmo(tile, unitID, info)
+	tile.ammo_show = info.tons > 0
+	if info.tons == 0 then return "-" end
+	local left = 0
+	for param, tons in pairs(info.ammo) do
+		left = left + tons * math.max(0, math.min(100, spGetUnitRulesParam(unitID, param) or 0))
+	end
+	tile.ammo_pct = math.ceil(left / info.tons) -- 0 only when everything is empty
+	return tile.ammo_pct
+end
+
+-- heat bar of a tile: amber when cool, red when hot, blinking when the Unit Card
+-- says DANGER
+local function TileHeat(tile, unitID)
+	local heat = math.max(0, math.min(100, spGetUnitRulesParam(unitID, "heat") or 0))
+	tile.heat_pct = math.floor(heat)
+	tile.heat_color = string.format("#ff%02x%02xff", math.floor(1.79 * (100 - heat)), math.floor(0.26 * (100 - heat)))
+	tile.hot = (spGetUnitRulesParam(unitID, "excess_heat") or 0) > 50
+	return tile.heat_pct .. (tile.hot and "!" or "")
+end
+
+-- names and the bars under health; returns a key that changes when they do
+local function FillCard(tile, unitID)
+	local info = CardInfo(spGetUnitDefID(unitID))
+	tile.name, tile.variant, tile.name_size = info.name, info.variant, NameSize(info)
+	-- a unit in a transport is selected through the transport
+	tile.selected = Spring.IsUnitSelected(Spring.GetUnitTransporter(unitID) or unitID)
+	return tostring(tile.selected) .. ":" .. tile.name_size .. ":" .. TileHeat(tile, unitID) .. ":" .. TileAmmo(tile, unitID, info)
 end
 
 -- Place count tiles on the strip and return its width. Up to 4 fill the deck
@@ -327,7 +402,7 @@ local function SetupTileDrag()
 	area:AddEventListener("dragstart", function(event)
 		local tile = TileOf(event.target_element)
 		if not tile then return end
-		event:StopPropagation() -- the deck itself only moves with Ctrl
+		event:StopPropagation() -- the deck itself only moves with H
 		local index = tonumber(tile:GetAttribute("slot"))
 		local unitID = index and lances[currentLance][index + 1]
 		if MCLUI.IsMoveMode() or currentLance > 3 or not LanceAvailable(currentLance) or not unitID then return end
@@ -406,11 +481,17 @@ function widget:Initialize()
 				if not unitID or MCLUI.IsMoveMode() or DragRecent() or not LanceAvailable(currentLance) then return end
 				-- a mech riding in a dropship is selected through its transport
 				local transport = Spring.GetUnitTransporter(unitID)
+				local _, _, _, shift = Spring.GetModKeyState()
+				if shift then
+					if ToggleSelected(transport or unitID) then WG.currentUnitId = unitID end
+					return
+				end
 				WG.currentUnitId = unitID
 				spSendCommands("selectunits clear +" .. (transport or WG.currentUnitId))
 			end,
 			track_unit = function()
-				if DragRecent() or not LanceAvailable(currentLance) then return end
+				local _, _, _, shift = Spring.GetModKeyState()
+				if shift or DragRecent() or not LanceAvailable(currentLance) then return end
 				spSendCommands("viewselection")
 				spSendCommands("track")
 			end,
@@ -421,7 +502,7 @@ function widget:Initialize()
 			end,
 			aero_release = function(event, index)
 				if currentLance ~= AERO or not WG.MCLAeroDeck or MCLUI.IsMoveMode() then return end
-				WG.MCLAeroDeck.Release(index, event.parameters.button)
+				WG.MCLAeroDeck.Release(index, event.parameters.button, ToggleSelected)
 			end,
 			aero_hover = function(event, index)
 				if currentLance == AERO and WG.MCLAeroDeck then WG.MCLAeroDeck.Hover(index) end
@@ -460,6 +541,10 @@ function widget:Shutdown()
 		MCLUI.CloseDocument(document, model and MODEL_NAME)
 	end
 	document, model = nil, nil
+	for _, pic in pairs(tileDolls) do Doll.FreePicture(pic) end
+	tileDolls = {}
+	Doll.Free()
+	if nameFont then gl.DeleteFont(nameFont) nameFont = nil end
 end
 
 function widget:GetConfigData()
@@ -502,12 +587,14 @@ local function UpdateAeros()
 	if currentLance ~= AERO then return end
 	if count == 0 and WG.MCLAeroDeck then WG.MCLAeroDeck.Hover(nil) end
 	local tiles = EmptyTiles()
+	tileUnits = {}
 	for i = 1, count do
 		local icon, tile = icons[i], tiles[i]
 		tile.present = true
-		tile.name = icon.name
-		tile.pic = icon.pic ~= "" and icon.pic or noUnit
-		tile.hp_show, tile.hp_pct, tile.hp_text, tile.hp_color = icon.hp_show, icon.hp_pct, icon.hp_text, icon.hp_color
+		tile.bars, tile.hp_pct = icon.hp_show, icon.hp_pct -- a stack has no bars
+		tileUnits[i] = icon.unitID
+		if spGetUnitDefID(icon.unitID) then key = key .. "," .. FillCard(tile, icon.unitID) end
+		tile.ammo_show = tile.ammo_show and tile.bars
 		tile.fuel_show, tile.fuel = icon.fuel_show, icon.fuel
 		tile.count_show, tile.count = icon.count_show, icon.count
 	end
@@ -521,6 +608,7 @@ local function updateLance()
 	for unitNumber = 1, MAX_TILES do
 		unitIdCache[unitNumber] = nil
 	end
+	tileUnits = {}
 	
 	-- update all the units in the lance, ensure they have some health
 	for unitNumber,unitId in ipairs(groupUnits)do
@@ -535,12 +623,10 @@ local function updateLance()
 				health, maxHealth = health or 0, maxHealth or 1
 				local tile = tiles[unitNumber]
 				tile.present = true
-				tile.name = currentDef.humanName
-				tile.hp_pct = math.floor(health/maxHealth*1000)/10
-				tile.hp_text = tostring(math.floor(maxHealth - (maxHealth - health)))
-				tile.pic = UnitPic(unitDefId)
+				tile.hp_pct = math.floor(health/maxHealth*100)
+				tileUnits[unitNumber] = unitId
 				tile.transported = Spring.GetUnitTransporter(unitId) and true or false
-				keyParts[#keyParts + 1] = unitNumber .. ":" .. unitDefId .. ":" .. tile.hp_text .. ":" .. tostring(tile.transported)
+				keyParts[#keyParts + 1] = unitNumber .. ":" .. unitDefId .. ":" .. tile.hp_pct .. ":" .. FillCard(tile, unitId) .. ":" .. tostring(tile.transported)
 			end
 			-- else: just a catch all, this was happening after a unit was dead/removed
 		else
@@ -564,6 +650,22 @@ function widget:Update()
 	MCLUI.Poll()
 	UpdateAeros()
 	if currentLance ~= AERO then updateLance() end
+end
+
+-- the cutouts: made here because the engine only allows rendering in a draw call-in
+function widget:DrawScreen()
+	if not document then return end
+	for i, unitID in pairs(tileUnits) do
+		local el = document:GetElementById("doll" .. i)
+		local health, maxHealth = spGetUnitHealth(unitID)
+		if el and health and maxHealth > 0 then
+			local pic = tileDolls[i] or { flat = true }
+			tileDolls[i] = pic
+			if pic.unitID ~= unitID then Doll.Build(pic, unitID) end
+			Doll.UpdateHealth(pic, health / maxHealth, DAMAGE_STEP)
+			Doll.Draw(pic, el)
+		end
+	end
 end
 
 function widget:PlayerChanged()
@@ -598,7 +700,7 @@ function widget:PlayerChanged()
 		for _, mechID in ipairs(sorted) do
 			SetLance(mechID, spGetUnitRulesParam(mechID, "LANCE"))
 		end
-		maxLance = Spring.GetTeamRulesParam(teamID, "LANCES")
+		maxLance = tonumber(Spring.GetTeamRulesParam(teamID, "LANCES") or 1) -- unset for a side without any yet
 		SetMaxLance(maxLance)
 		sLance = (tonumber(Spring.GetTeamRulesParam(teamID, "SUPPORT_LANCE") or 0)) > 0
 		SetSupportLance(sLance)

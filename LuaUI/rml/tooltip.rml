@@ -3,19 +3,27 @@
 	<title>MC:L Tooltip</title>
 	<link type="text/rcss" href="mcl.rcss"/>
 	<style>
-		/* Bottom-left, five 18dp rows of 14dp outlined text, as before. */
+		/* The tooltip panel, see LuaUI/Widgets/mcl_gui_tooltip_replacement.lua. Bottom left
+		   corner, right under the dropship panel (dropzone.rml) and as wide as it. The room
+		   in #text is ROOM_W x ROOM_H in the widget: change them together. */
+		body { font-family: Numans; font-weight: normal; }
+
 		#tooltip {
-			left: 4dp;
-			bottom: 4dp;
-			white-space: nowrap;
-			font-effect: outline(1dp #000000);
+			position: absolute;
+			left: 0; bottom: 0;
+			width: 388dp; height: 112dp;
+			image-color: #666666ff;
+			decorator: ninepatch(mcl-window-outer, mcl-window-inner, 40dp);
+			pointer-events: auto;
+			color: #ffffff;
 		}
-		.row { height: 18dp; line-height: 18dp; }
+		#text { position: absolute; left: 12dp; right: 10dp; top: 8dp; height: 96dp; overflow: hidden; }
+		.title { font-family: Anta; font-size: 15dp; line-height: 19dp; white-space: nowrap; }
 	</style>
 </head>
 <body data-model="mcl_tooltip">
-	<div id="tooltip" class="mcl-hud">
-		<div class="row" data-for="line : lines" data-rml="line"></div>
+	<div id="tooltip" class="mcl-window mcl-drag">
+		<div id="text" data-style-font-size="font" data-style-line-height="row" data-rml="text"></div>
 	</div>
 </body>
 </rml>

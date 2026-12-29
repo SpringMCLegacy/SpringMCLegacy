@@ -26,7 +26,7 @@
 			pointer-events: none;
 		}
 		.mcl-move #wg-panel.passive {
-			pointer-events: auto;             /* still movable with Ctrl */
+			pointer-events: auto;             /* still movable with H */
 		}
 		.wg-btn {
 			float: left;

@@ -1,0 +1,199 @@
+<rml>
+<head>
+	<title>MC:L Orders</title>
+	<link type="text/rcss" href="mcl.rcss"/>
+	<style>
+		/* The orders of the selected units, see LuaUI/Widgets/mcl_gui_orders.lua, which
+		   docks the panel to the Unit Card: it sets left, top or bottom, width and
+		   font-size, and the most #rows may take. The rest of the height is whatever the
+		   selected units' commands need.
+		   Every size is in em of #panel's font-size (10dp, times the card's scale), as
+		   in unit_card.rml. */
+		body { font-family: Numans; font-weight: normal; }
+
+		/* A drawer pulled out from inside the card, like #perk-slide in unit_card.rml: it
+		   starts on the card's own frame line and clips everything on the card side of it,
+		   so it has no edge of its own there. Class "up" = above the card. */
+		#panel {
+			position: absolute;
+			left: 85%; top: 75%;
+			width: 14%;
+			font-size: 10dp;
+			overflow: hidden;
+			clip: always;
+			pointer-events: auto;
+		}
+		/* frame runs on past the clip edge, hiding its card-side border and corners */
+		#skin {
+			position: absolute;
+			left: 0; right: 0; top: -14dp; bottom: 0;
+			image-color: #666666ff;
+		}
+		/* shadow of the card on the drawer */
+		#shade {
+			position: absolute;
+			left: 0; right: 0; top: 0;
+			height: 1.8em;
+			decorator: linear-gradient(180deg, #000000c0, #00000000);
+			pointer-events: none;
+		}
+		#panel.up #skin { top: 0; bottom: -14dp; }
+		#panel.up #shade { top: auto; bottom: 0; decorator: linear-gradient(180deg, #00000000, #000000c0); }
+
+		#content { position: relative; padding: 0.7em 8dp 8dp 8dp; }
+		#panel.up #content { padding: 8dp 8dp 0.7em 8dp; }
+
+		/* the orders have a display of their own; it scrolls when a unit has more than fits */
+		#inset { position: relative; margin-top: 0.2em; image-color: #666666ff; }
+		#rows {
+			position: relative;
+			margin: 0.1em;
+			overflow-x: hidden;
+			overflow-y: auto;
+		}
+		#rows scrollbarvertical { width: 0.6em; margin-left: 0.2em; }
+		#rows scrollbarvertical slidertrack { background-color: #00000099; }
+		#rows scrollbarvertical sliderbar { background-color: #ffb31acc; min-height: 1.6em; }
+		#rows scrollbarvertical sliderbar:hover,
+		#rows scrollbarvertical sliderbar:active { background-color: #ffd27aff; }
+		#rows scrollbarvertical sliderarrowdec,
+		#rows scrollbarvertical sliderarrowinc { width: 0; height: 0; }
+
+		.mcl-btn {
+			image-color: #575757ff;
+			font-effect: outline(1dp #000000);
+			decorator: ninepatch(mcl-btn-bk-outer, mcl-btn-bk-inner, 8dp);
+		}
+		.mcl-btn .fg { decorator: ninepatch(mcl-btn-fg-outer, mcl-btn-fg-inner, 8dp); }
+		.caption {
+			position: absolute;
+			left: 0; right: 0; top: 50%;
+			transform: translateY(-50%);
+			text-align: center;
+			white-space: nowrap;
+		}
+
+		/* ---------- settings: a name and up to three states, as the Unit Deck's tabs ---------- */
+		.mode { position: relative; display: block; height: 2em; }
+		.mode-name {
+			position: absolute;
+			left: 0.5em; top: 0;
+			font-size: 1.1em; line-height: 1.8em;
+			color: #b0b0b0;
+			white-space: nowrap;
+		}
+		.states { position: absolute; left: 20%; right: 0; top: 0; bottom: 0; }
+		.state { position: absolute; top: 0; bottom: 0; image-color: #000000ff; color: #909090; }
+		.state .caption { font-family: Anta; font-size: 1.1em; }
+		.state.on { image-color: #00ff00ff; color: #ffffff; }
+		/* the selected units differ: all their states are lit, darker */
+		.state.some { image-color: #007000ff; color: #ffffff; }
+
+		/* ---------- orders ---------- */
+		#orders, #abilities { display: block; }
+		#abilities { position: relative; clear: both; overflow: hidden; }
+		/* over the Uplink's strikes while they cool down, as IN TRANSIT on the Dropship panel */
+		#wait {
+			position: absolute;
+			left: 0; right: 0; top: 50%;
+			height: 2.6em; margin-top: -1.3em;
+			background-color: #000000d0;
+			pointer-events: none;
+		}
+		#wait div {
+			border-top: 2dp #ffb31a; border-bottom: 2dp #ffb31a;
+			font-family: Anta; font-size: 1.7em; line-height: 1.3em;
+			text-align: center;
+			white-space: nowrap;
+			color: #ffb31a;
+		}
+		.order { display: block; float: left; width: 25%; height: 3.4em; }
+		.order img {
+			position: absolute;
+			left: 50%; top: 0.3em;
+			margin-left: -0.95em;
+			width: 1.9em; height: 1.9em;
+			image-color: #e0e0e0ff;
+		}
+		.order .caption { top: auto; bottom: 0.2em; transform: none; font-size: 0.95em; }
+		.key {
+			position: absolute;
+			right: 0.5em; top: 0.25em;
+			font-family: Anta;
+			font-size: 0.95em;
+			color: #ffb31a;
+		}
+
+		/* ---------- what only this kind of unit can do: strikes, sorties, salvage... ---------- */
+		.ability { display: block; float: left; width: 50%; height: 3.9em; text-align: left; }
+		.ability img { position: absolute; left: 0.4em; top: 0.4em; width: 3.1em; height: 3.1em; }
+		.ability .text { position: absolute; left: 0.7em; right: 0.5em; white-space: nowrap; overflow: hidden; }
+		.ability.pic .text { left: 3.9em; }
+		.ability .name { top: 0.5em; font-family: Anta; font-size: 1.1em; }
+		.ability.alone .name { top: 1.2em; }
+		.ability .name.long { font-size: 0.95em; }
+		.ability .note { bottom: 0.5em; font-size: 1em; color: #c0c0c0; }
+		.ability .note.cost { font-family: Anta; font-size: 1.1em; color: #ffb31a; }
+
+		/* "body" outranks the hover colours of mcl.rcss */
+		.order.lit, .ability.lit { image-color: #00b300ff; }
+		.order.active, .ability.active { image-color: #ffb31aff; }
+		body .mcl-btn.off, body .mcl-btn.off:hover, body .mcl-btn.off:active { image-color: #1a1a1aff; color: #707070; }
+		body .mcl-btn.off:hover .fg { image-color: #ffffff00; }
+		.mcl-btn.off img { image-color: #606060ff; }
+		.mcl-btn.off .key, .ability.off .note, .ability.off .note.cost { color: #806020; }
+	</style>
+</head>
+<body data-model="mcl_orders">
+	<div id="panel" data-if="visible">
+		<div id="skin" class="mcl-window"></div>
+		<div id="content">
+			<div class="mode" data-for="m : modes" data-if="m.show">
+				<div class="mode-name">{{m.name}}</div>
+				<div class="states">
+					<div class="mcl-btn state" data-if="m.n >= 1" data-style-left="'0%'" data-style-width="m.width + '%'"
+							data-class-on="m.on1" data-class-some="m.some1" data-class-off="m.off"
+							data-event-click="press_mode(it_index, 0)" data-event-mouseover="hover('modes', it_index)" data-event-mouseout="hover()">
+						<div class="fg"></div><div class="caption">{{m.text1}}</div>
+					</div>
+					<div class="mcl-btn state" data-if="m.n >= 2" data-style-left="m.width + '%'" data-style-width="m.width + '%'"
+							data-class-on="m.on2" data-class-some="m.some2" data-class-off="m.off"
+							data-event-click="press_mode(it_index, 1)" data-event-mouseover="hover('modes', it_index)" data-event-mouseout="hover()">
+						<div class="fg"></div><div class="caption">{{m.text2}}</div>
+					</div>
+					<div class="mcl-btn state" data-if="m.n >= 3" data-style-left="2 * m.width + '%'" data-style-width="m.width + '%'"
+							data-class-on="m.on3" data-class-some="m.some3" data-class-off="m.off"
+							data-event-click="press_mode(it_index, 2)" data-event-mouseover="hover('modes', it_index)" data-event-mouseout="hover()">
+						<div class="fg"></div><div class="caption">{{m.text3}}</div>
+					</div>
+				</div>
+			</div>
+			<div id="inset" class="mcl-window mcl-inset" data-if="inset"><div id="rows">
+			<div id="orders">
+				<div class="mcl-btn order" data-for="o : orders" data-if="o.show"
+						data-class-lit="o.lit" data-class-active="o.active" data-class-off="o.off"
+						data-event-click="press('orders', it_index)" data-event-mouseover="hover('orders', it_index)" data-event-mouseout="hover()">
+					<div class="fg"></div>
+					<img data-attr-src="o.src"></img>
+					<div class="key">{{o.key}}</div>
+					<div class="caption">{{o.name}}</div>
+				</div>
+			</div>
+			<div id="abilities">
+				<div class="mcl-btn ability" data-for="a : abilities" data-if="a.show"
+						data-class-pic="a.pic" data-class-alone="a.note == ''" data-class-lit="a.lit" data-class-active="a.active" data-class-off="a.off"
+						data-event-click="press('abilities', it_index)" data-event-mousedown="press_right(it_index)"
+						data-event-mouseover="hover('abilities', it_index)" data-event-mouseout="hover()">
+					<div class="fg"></div>
+					<img data-if="a.pic" data-attr-src="a.src"></img>
+					<div class="text name" data-class-long="a.long">{{a.name}}</div>
+					<div class="text note" data-class-cost="a.cost">{{a.note}}</div>
+				</div>
+				<div id="wait" data-if="wait != ''"><div>{{wait}}</div></div>
+			</div>
+			</div></div>
+		</div>
+		<div id="shade"></div>
+	</div>
+</body>
+</rml>

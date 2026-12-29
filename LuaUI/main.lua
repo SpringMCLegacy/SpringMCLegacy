@@ -24,6 +24,11 @@ include("fonts.lua")
 include("layout.lua")   -- contains a simple LayoutButtons()
 include("widgets.lua")  -- the widget handler
 
+-- No engine order menu: every command has its place in an MCL panel, see
+-- Widgets/mcl_gui_orders.lua. The engine still handles hotkeys and cursors.
+ConfigLayoutHandler(false)
+Spring.SetDrawSelectionInfo(false)  -- its "Selected units" text
+
 
 --------------------------------------------------------------------------------
 --

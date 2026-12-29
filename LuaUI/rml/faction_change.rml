@@ -6,7 +6,7 @@
 		/* Same wheel as the gl version: a 256px disc 40% in from the left and 40%
 		   up from the bottom, Clan factions on a red half and Inner Sphere ones on
 		   a blue half (the conic-gradient is built by the widget from sidedata).
-		   Click a badge to pick that faction; Ctrl+drag moves the wheel. */
+		   Click a badge to pick that faction; H+drag moves the wheel. */
 		#wheel {
 			left: 40%;
 			bottom: 40%;

@@ -12,7 +12,7 @@
 		}
 
 		/* Same place and proportions as the Chili card: right edge, 40% down,
-		   15% x 35% of the screen. Ctrl+drag moves it; the spot is saved. */
+		   15% x 35% of the screen. H+drag moves it; the spot is saved. */
 		#card {
 			position: absolute;
 			right: 0;
@@ -24,7 +24,7 @@
 			font-weight: normal;
 			pointer-events: auto;
 			/* every inner size is in em of this, so the widget scales the whole
-			   card by setting width, height and font-size (Ctrl + corner grips) */
+			   card by setting width, height and font-size (H + corner grips) */
 			font-size: 10dp;
 			/* 24dp taller than before (padding adds to the 35% height and the frame
 			   covers it): room for the status marker strip under the name */
@@ -82,6 +82,14 @@
 			from { opacity: 0.2; }
 			to   { opacity: 1; }
 		}
+		/* XP towards the next perk point, a thin line under the button */
+		#xp-line {
+			position: absolute;
+			left: -0.1em; top: 2.6em;
+			width: 2.2em; height: 2dp;
+			background-color: #606060ff;
+		}
+		#xp-fill { height: 2dp; background-color: #ffffffff; }
 		#perk-aura {
 			position: absolute;
 			left: -0.4em; top: -0.4em;
@@ -90,6 +98,31 @@
 			background-color: #ffb31a60;
 			animation: 0.7s cubic-in-out infinite alternate perk-glow;
 		}
+
+		/* the same button in the bottom left corner: opens the drawer with the installed mods */
+		#mods-box {
+			position: absolute;
+			left: 0.4em; bottom: 0.4em;
+			width: 2em; height: 2em;
+			border: 0.1em #808080b0;
+		}
+		#mods-icon {
+			position: absolute;
+			left: -0.1em; top: -0.1em;
+			width: 2.2em; height: 2.2em;
+		}
+		#mods-box:hover { border-color: #ffb31aff; }
+		/* what the two buttons are, while the mouse is on them */
+		#doll .mcl-tip {
+			left: 2em; right: auto; top: 0; bottom: auto;
+			width: 7.4em; /* the text's own: the button is too narrow to size it by */
+			padding: 0.15em 0.4em;
+			font-size: 1.2em;
+			text-align: center;
+		}
+		#doll #perk-box .mcl-tip { width: 5.4em; }
+		#perk-box:hover .mcl-tip, #mods-box:hover .mcl-tip { display: block; }
+		.mcl-move #doll .mcl-tip { display: none; }
 
 		/* Perk window: a drawer pulled out from inside the card. #perk-slide starts on
 		   the card's own frame line and clips everything on the card side of it, so the
@@ -181,6 +214,53 @@
 			image-color: #ffb31aff;
 		}
 		.perk-tip   { position: absolute; left: 0; top: 1.5em; font-size: 1.1em; font-family: Numans; }
+
+		/* The drawer's other content: the installed mods, and what the one pointed at does */
+		#mod-list {
+			position: absolute;
+			left: 0.9em; right: 0.9em; top: 3em; bottom: 13.2em;
+			overflow-y: auto;
+		}
+		.mod-row {
+			display: block;
+			height: 3em;
+			margin-bottom: 0.1em;
+			text-align: left;
+			image-color: #005200ff;
+		}
+		body .mod-row.mcl-btn.on, body .mod-row.mcl-btn:hover, body .mod-row.mcl-btn:active { image-color: #00b300ff; }
+		.mod-pic {
+			position: absolute;
+			left: 0.5em; top: 0.2em;
+			width: 2.6em; height: 2.6em;
+			decorator: image(skin/modules/module_installed.png);
+			image-color: #ffffffff;
+		}
+		.mod-name, .mod-note {
+			position: absolute;
+			top: 50%;
+			transform: translateY(-50%);
+			white-space: nowrap;
+			font-effect: outline(1dp #000000);
+		}
+		.mod-name { left: 2.7em; font-size: 1.3em; }
+		.mod-note { right: 0.8em; font-size: 1.1em; font-family: Numans; color: #c0c0c0; }
+		#mod-none { position: absolute; left: 1.1em; top: 3.4em; font-size: 1.2em; font-family: Numans; color: #909090; }
+		#mod-info {
+			position: absolute;
+			left: 0.9em; right: 0.9em; bottom: 0.9em;
+			height: 11.8em;
+			image-color: #404040ff;
+		}
+		#mod-info .mcl-scroll-border { image-color: #666666ff; }
+		#mod-info-name { position: absolute; left: 0.6em; top: 0.4em; font-size: 1.5em; white-space: nowrap; }
+		#mod-info-tip {
+			position: absolute;
+			left: 0.9em; right: 0.7em; top: 2.7em;
+			font-size: 1.1em;
+			font-family: Numans;
+			color: #d8d8d8;
+		}
 		.sub {
 			position: absolute;
 			image-color: #666666ff;
@@ -245,23 +325,23 @@
 			display: block;
 			height: 10%;
 		}
-		#weapon-list scrollbarvertical, #perk-list scrollbarvertical {
+		#weapon-list scrollbarvertical, #perk-list scrollbarvertical, #mod-list scrollbarvertical {
 			width: 0.6em;
 			margin-left: 0.2em;
 		}
-		#weapon-list scrollbarvertical slidertrack, #perk-list scrollbarvertical slidertrack {
+		#weapon-list scrollbarvertical slidertrack, #perk-list scrollbarvertical slidertrack, #mod-list scrollbarvertical slidertrack {
 			background-color: #00000099;
 		}
-		#weapon-list scrollbarvertical sliderbar, #perk-list scrollbarvertical sliderbar {
+		#weapon-list scrollbarvertical sliderbar, #perk-list scrollbarvertical sliderbar, #mod-list scrollbarvertical sliderbar {
 			background-color: #ffb31acc;
 			min-height: 1.6em;
 		}
-		#weapon-list scrollbarvertical sliderbar:hover, #perk-list scrollbarvertical sliderbar:hover,
-		#weapon-list scrollbarvertical sliderbar:active, #perk-list scrollbarvertical sliderbar:active {
+		#weapon-list scrollbarvertical sliderbar:hover, #perk-list scrollbarvertical sliderbar:hover, #mod-list scrollbarvertical sliderbar:hover,
+		#weapon-list scrollbarvertical sliderbar:active, #perk-list scrollbarvertical sliderbar:active, #mod-list scrollbarvertical sliderbar:active {
 			background-color: #ffd27aff;
 		}
-		#weapon-list scrollbarvertical sliderarrowdec, #perk-list scrollbarvertical sliderarrowdec,
-		#weapon-list scrollbarvertical sliderarrowinc, #perk-list scrollbarvertical sliderarrowinc {
+		#weapon-list scrollbarvertical sliderarrowdec, #perk-list scrollbarvertical sliderarrowdec, #mod-list scrollbarvertical sliderarrowdec,
+		#weapon-list scrollbarvertical sliderarrowinc, #perk-list scrollbarvertical sliderarrowinc, #mod-list scrollbarvertical sliderarrowinc {
 			width: 0; height: 0;
 		}
 		.weapon {
@@ -313,23 +393,18 @@
 
 		/* stats */
 		#stats { left: 0; top: 60%; width: 49%; height: 19%; }
-		.stat-label {
-			position: absolute;
-			left: 0;
-			font-size: 1.2em;
-		}
 		.stat {
 			position: absolute;
-			left: 15%;
-			width: 85%;
-			height: 30%;
+			left: 0;
+			width: 100%;
+			height: 47%;
 			image-color: #000000ff;
+			font-size: 1.2em; /* names in the bars, as in the ammo panel */
+			font-effect: outline(2dp #000000);
 		}
 		#heat-bar  { top: 0; }
-		#jump-bar  { top: 35%; }
-		#xp-bar    { top: 70%; }
+		#jump-bar  { top: 53%; }
 		#jump-bar .mcl-bar-fill { image-color: #4d80ffff; }
-		#xp-bar .mcl-bar-fill   { image-color: #ffffffff; }
 		#excess {
 			position: absolute;
 			left: 0; top: 0;
@@ -356,8 +431,8 @@
 		<div id="perk-slide" data-if="perk_open">
 			<div id="perk-window">
 				<div id="perk-skin" class="mcl-window"></div>
-				<div id="perk-title">{{perk_title}}</div>
-				<div id="perk-list">
+				<div id="perk-title">{{drawer_mods ? 'Installed mods' : perk_title}}</div>
+				<div id="perk-list" data-if="!drawer_mods">
 				<div class="mcl-btn mcl-small perk-row" data-for="k : perks" data-if="k.show"
 					data-class-available="k.status == 'available'"
 					data-class-trained="k.status == 'trained'"
@@ -374,6 +449,16 @@
 					</div>
 				</div>
 				</div><!-- perk-list -->
+				<div id="mod-list" data-if="drawer_mods">
+					<div class="mcl-btn mcl-small mod-row" data-for="m : mods" data-if="m.show" data-class-on="m.on"
+						data-event-mouseover="show_mod(it_index)"><div class="fg"></div><div class="mod-pic"></div><div class="mod-name">{{m.name}}</div><div class="mod-note">{{m.note}}</div></div>
+				</div>
+				<div id="mod-none" data-if="drawer_mods &amp;&amp; mod_name == ''">No mods installed</div>
+				<div id="mod-info" class="mcl-scroll mcl-inset" data-if="drawer_mods">
+					<div id="mod-info-name">{{mod_name}}</div>
+					<div id="mod-info-tip">{{mod_tip}}</div>
+					<div class="mcl-scroll-border"></div>
+				</div>
 			</div>
 			<div id="perk-shade"></div>
 		</div>
@@ -389,20 +474,26 @@
 				</div>
 			</div>
 
-			<div id="doll" class="sub mcl-window">
+			<div id="doll" class="sub mcl-window mcl-inset">
 				<texture id="doll-view"></texture>
 				<div id="heat-screen" data-style-image-color="screen_color">
 					<img id="warning" src="skin/infocard/warning_bar.png" data-style-image-color="warning_color"/>
 					<div id="danger" data-style-color="danger_color">{{danger_text}}</div>
 				</div>
-				<div id="perk-box" data-class-button="perk_button" data-class-lit="perk" data-event-click="toggle_perks()">
+				<div id="perk-box" class="button" data-if="perk_button" data-class-lit="perk" data-event-click="toggle_perks()">
 					<div id="perk-aura" data-if="perk"></div>
-					<img id="perk" src="skin/icons/xp.png" data-if="perk_button"/>
+					<img id="perk" src="skin/icons/xp.png"/>
+					<div id="xp-line"><div id="xp-fill" data-style-width="xp + '%'"></div></div>
+					<div class="mcl-tip">Pilot Perks</div>
+				</div>
+				<div id="mods-box" class="button" data-if="perk_button" data-event-click="toggle_mods()">
+					<img id="mods-icon" src="skin/icons/supported.png"/>
+					<div class="mcl-tip">Equipment Mods</div>
 				</div>
 			</div>
 
 			<div id="wg-slot"></div>
-			<div id="weapons" class="sub mcl-window">
+			<div id="weapons" class="sub mcl-window mcl-inset">
 				<div id="weapon-list" class="mcl-client">
 					<div class="weapon-slot" data-for="w : weapons" data-if="w.show">
 					<div class="mcl-btn weapon"
@@ -420,25 +511,21 @@
 				</div>
 			</div>
 
-			<div id="stats" class="sub mcl-window">
+			<div id="stats" class="sub mcl-window mcl-inset">
 				<div class="mcl-client">
 					<div id="heat-bar" class="mcl-bar mcl-thin stat">
 						<div class="mcl-bar-fill" data-style-width="heat + '%'" data-style-image-color="heat_color"></div>
 						<div id="excess" data-style-width="excess_heat + '%'"></div>
+						<div class="mcl-bar-text">HEAT</div>
 					</div>
 					<div id="jump-bar" class="mcl-bar mcl-thin stat">
 						<div class="mcl-bar-fill" data-style-width="jump + '%'"></div>
+						<div class="mcl-bar-text">JUMPJETS</div>
 					</div>
-					<div id="xp-bar" class="mcl-bar mcl-thin stat">
-						<div class="mcl-bar-fill" data-style-width="xp + '%'"></div>
-					</div>
-					<div class="stat-label" style="top: 0%;">H</div>
-					<div class="stat-label" style="top: 35%;">J</div>
-					<div class="stat-label" style="top: 60%;">XP</div>
 				</div>
 			</div>
 
-			<div id="ammo" class="sub mcl-window">
+			<div id="ammo" class="sub mcl-window mcl-inset">
 				<div class="mcl-client">
 					<div class="mcl-bar mcl-thin ammo" data-for="a : ammo" data-if="a.show" data-style-top="it_index * 25 + '%'">
 						<div class="mcl-bar-fill" data-style-width="a.pct + '%'"></div>

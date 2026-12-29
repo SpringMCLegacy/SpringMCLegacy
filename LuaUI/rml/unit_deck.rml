@@ -6,7 +6,7 @@
 		body { font-family: Numans; font-weight: normal; }
 
 		/* Same place and proportions as the Chili deck: bottom-right corner,
-		   15% x 25% of the screen. Ctrl+drag moves it; the spot is saved. */
+		   15% x 25% of the screen. H+drag moves it; the spot is saved. */
 		#deck {
 			right: 0;
 			top: 75%;
@@ -91,7 +91,7 @@
 
 		.tile { position: absolute; }
 
-		/* Single-row mode (Ctrl + the triangle in the top-right corner): the four
+		/* Single-row mode (H + the triangle in the top-right corner): the four
 		   tiles side by side. Tiles and tabs keep their on-screen size, so the deck
 		   is twice as wide and a bit over half as tall. */
 		#deck.row { width: 30%; height: 14.375%; }
@@ -104,51 +104,72 @@
 		#deck.row #tab5 { left: 56%; width: 14.5%; }
 		#row-toggle { right: 0; top: 0; }
 
-		/* keep the pic's own aspect: height as before, width from the image ratio */
-		.tile .pic {
-			position: absolute;
-			left: 50%; top: 10%;
-			width: auto; height: 80%;
-			transform: translateX(-50%);
-			image-color: #ffffffff;
-		}
-		.tile.transported .pic { image-color: #ff1a1aff; }
-		.tile .name {
-			position: absolute;
-			left: 10%;
-			top: 20%;
-			font-size: 12dp;
-			white-space: nowrap;
-		}
-		.tile .hp {
-			position: absolute;
-			left: 5%;
-			top: 0;
-			width: 90%;
-			height: 20%;
-			image-color: #000000ff;
-			font-size: 12dp;
-			font-effect: outline(2dp #000000);
-		}
-		/* aerofighters: fuel bottom right, stack size bottom left */
-		.tile .fuel, .tile .count {
-			position: absolute;
-			right: 6%;
-			bottom: 4%;
-			font-size: 12dp;
-			font-effect: outline(1dp #000000);
-		}
-		.tile .count { right: auto; left: 6%; }
-
-		/* The clickable layer on top: a clear Chili button, so the tile only
-		   lights up orange under the mouse, as before. */
-		.tile .hit {
+		/* A card like those of the Dropship panel (.card in dropzone.rml), but opaque:
+		   the unit's cutout in a dark box, chassis and variant right of it, and bars
+		   where the panel has weight and price. The widget draws the cutout. */
+		.tile .card {
 			position: absolute;
 			left: 0; top: 0; right: 0; bottom: 0;
-			image-color: #00000000;
+			text-align: left;
+			background-color: #121614ff;
+			border-radius: 4dp;
+			image-color: #2a2a2aff;
+			decorator: ninepatch(mcl-btn-bk-outer, mcl-btn-bk-inner, 10dp);
+		}
+		.tile .card .fg { decorator: ninepatch(mcl-btn-fg-outer, mcl-btn-fg-inner, 10dp); image-color: #5a5a5aff; }
+		.tile.transported .card { background-color: #5a1010ff; }
+		.tile .card.selected { background-color: #0c3a12ff; image-color: #005200ff; }
+		.tile .card.selected .fg { image-color: #00ff00ff; }
+		.tile .box {
+			position: absolute;
+			left: 5dp; top: 5dp; bottom: 5dp;
+			width: 56dp;
+			decorator: ninepatch(mcl-window-outer, mcl-window-inner, 14dp), image(skin/hex_tile.png repeat);
+			image-color: #808080ff;
+			pointer-events: none;
+		}
+		.tile .doll {
+			position: absolute;
+			left: 4dp; top: 5%;
+			width: 48dp; height: 90%;
+			visibility: hidden; /* until the widget has a picture for it */
+		}
+		.tile .name, .tile .variant {
+			position: absolute;
+			left: 65dp;
+			white-space: nowrap;
+			pointer-events: none;
+		}
+		.tile .name { top: 7dp; font-family: Anta; font-size: 12.5dp; line-height: 16dp; } /* size: NameSize in the widget */
+		.tile .variant { top: 23dp; font-size: 11dp; line-height: 14dp; color: #b0b0b0; }
+		.tile .bar {
+			position: absolute;
+			left: 65dp; right: 7dp;
+			height: 14dp;
+			image-color: #000000ff;
+			font-size: 9dp;
+			font-family: Anta;
+			font-effect: outline(1dp #000000);
+			pointer-events: none;
+		}
+		.tile .hp   { bottom: 39dp; }
+		.tile .heat { bottom: 23dp; }
+		.tile .ammo { bottom: 7dp; }
+		/* plain fills: the skin's bulge when they are shorter than their corners */
+		.tile .track { position: absolute; left: 2dp; top: 2dp; right: 2dp; bottom: 2dp; }
+		.tile .fill { height: 100%; background-color: #00d800; border-radius: 2dp; }
+		.tile .ammo .fill { background-color: #7c8894; }
+		.tile .hot .fill { animation: 0.4s cubic-in-out infinite alternate hot; }
+		@keyframes hot { from { opacity: 1; } to { opacity: 0.25; } }
+		/* aerofighters: fuel, or the size of a stack, at the end of the variant line */
+		.tile .fuel, .tile .count {
+			position: absolute;
+			right: 8dp; top: 23dp;
+			font-size: 11dp; line-height: 14dp;
+			pointer-events: none;
 		}
 
-		/* Drag a tile to another slot, or onto another lance's tab. Not with Ctrl
+		/* Drag a tile to another slot, or onto another lance's tab. Not with H
 		   held (that moves the whole deck) and not in a disabled lance. */
 		.tile { drag: drag; }
 		.mcl-move .tile, #deck.locked .tile, #deck.aero .tile { drag: none; }
@@ -167,23 +188,32 @@
 <body data-model="mcl_unit_deck">
 	<div id="deck" class="mcl-hud" data-class-row="single_row" data-class-locked="locked" data-class-aero="aero">
 		<div id="set" class="mcl-window">
-			<div id="lance" class="mcl-scroll">
+			<div id="lance" class="mcl-scroll mcl-inset">
 				<div id="strip"><div id="track" data-style-width="strip_width">
 				<div data-for="t : tiles" data-if="t.present" class="tile"
 					data-style-left="t.left" data-style-top="t.top" data-style-width="t.width" data-style-height="t.height"
 					data-class-transported="t.transported" data-attr-slot="it_index"
 					data-event-mousedown="aero_press(it_index)" data-event-mouseup="aero_release(it_index)"
 					data-event-mouseover="aero_hover(it_index)" data-event-mouseout="aero_unhover(it_index)">
-					<img class="pic" data-attr-src="t.pic"/>
-					<div class="mcl-bar mcl-thin hp" data-if="t.hp_show">
-						<div class="mcl-bar-fill" data-style-width="t.hp_pct + '%'" data-style-image-color="t.hp_color"></div>
-						<div class="mcl-bar-text">{{t.hp_text}}</div>
-					</div>
-					<div class="name">{{t.name}}</div>
-					<div class="fuel" data-if="t.fuel_show">{{t.fuel}}</div>
-					<div class="count" data-if="t.count_show">x{{t.count}}</div>
-					<div class="mcl-btn hit" data-event-click="select_unit(it_index)" data-event-dblclick="track_unit(it_index)">
+					<div class="mcl-btn card" data-class-selected="t.selected" data-event-click="select_unit(it_index)" data-event-dblclick="track_unit(it_index)">
 						<div class="fg"></div>
+						<div class="box"><texture class="doll" data-attr-id="'doll' + (it_index + 1)"></texture></div>
+						<div class="name" data-style-font-size="t.name_size">{{t.name}}</div>
+						<div class="variant">{{t.variant}}</div>
+						<div class="fuel" data-if="t.fuel_show">{{t.fuel}}</div>
+						<div class="count" data-if="t.count_show">x{{t.count}}</div>
+						<div class="mcl-bar mcl-thin bar hp" data-if="t.bars">
+							<div class="track"><div class="fill" data-style-width="t.hp_pct + '%'"></div></div>
+							<div class="mcl-bar-text">HP</div>
+						</div>
+						<div class="mcl-bar mcl-thin bar heat" data-if="t.bars" data-class-hot="t.hot">
+							<div class="track"><div class="fill" data-style-width="t.heat_pct + '%'" data-style-background-color="t.heat_color"></div></div>
+							<div class="mcl-bar-text">HEAT</div>
+						</div>
+						<div class="mcl-bar mcl-thin bar ammo" data-if="t.ammo_show">
+							<div class="track"><div class="fill" data-style-width="t.ammo_pct + '%'"></div></div>
+							<div class="mcl-bar-text">AMMO</div>
+						</div>
 					</div>
 				</div>
 				</div></div>

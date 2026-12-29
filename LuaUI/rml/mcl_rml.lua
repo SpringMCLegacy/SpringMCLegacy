@@ -16,10 +16,15 @@
 --    MCLUI.LoadDocument(path, model)   open a data model + document, Show() it
 --    MCLUI.CloseDocument(doc, model)   clean shutdown counterpart
 --    MCLUI.IsAbove(x, y)               is the mouse over an MCL RmlUi panel?
---    MCLUI.MakeDraggable(el, store, key)  Ctrl+drag moves the panel, position
+--    MCLUI.MakeDraggable(el, store, key)  H+drag moves the panel, position
 --                                      saved in `store[key]` (widget config)
 --    MCLUI.MakeResizable(el, grips, getScale, setScale, store, key)
---                                      Ctrl+drag corner grips scale the panel
+--                                      H+drag corner grips scale the panel
+--    MCLUI.IsHudKeyDown()              is H held (and not being typed)? The panels follow
+--                                      it on the next Poll, see MCLUI.IsMoveMode
+--    MCLUI.IsDragging()                is a panel being moved or resized? True until
+--                                      the mouse button is up
+--    MCLUI.EndDrag()                   leave that panel where it is now and save it
 --    MCLUI.OnPanelPress(key, fn)       fn(mouse_x, mouse_y) on any mouse press on
 --                                      an MCL panel (fn = nil removes it)
 --    MCLUI.Poll()                      call from widget:Update (cheap, once/frame)
@@ -79,8 +84,9 @@ MCLUI.UpdateScale()
 -- Documents
 --------------------------------------------------------------------------------
 
-local trackedDocs = {}   -- doc -> true, used for the Ctrl move-mode class
+local trackedDocs = {}   -- doc -> true, used for the move-mode class (H)
 local pressListeners = {} -- key -> fn, see MCLUI.OnPanelPress
+local finishDrag         -- saves the panel being moved or resized, see MCLUI.EndDrag
 local guiHidden = false  -- F5 hide-interface state, see MCLUI.Poll
 
 -- Presses on RmlUi panels never reach widget:MousePress or Spring.GetMouseState,
@@ -121,6 +127,8 @@ end
 function MCLUI.CloseDocument(doc, modelName)
 	if doc then
 		trackedDocs[doc] = nil
+		MCLUI.EndDrag()
+		finishDrag = nil -- its dragend may never come
 		doc:Close()
 	end
 	if modelName then
@@ -139,13 +147,28 @@ function MCLUI.IsAbove()
 end
 
 --------------------------------------------------------------------------------
--- Dragging. Hold Ctrl and drag any panel registered here. While Ctrl is held
+-- Dragging. Hold H and drag any panel registered here. While H is held
 -- every tracked document gets the class "mcl-move" on its body; mcl.rcss then
 -- turns dragging on for panels and off for the controls inside them.
 --------------------------------------------------------------------------------
 
+local HUD_KEY = string.byte("h")
 local moveMode = false
 local lastPollFrame = -1
+
+-- The key's state is read, not its events, so it can't stick.
+function MCLUI.IsHudKeyDown()
+	return Spring.GetKeyState(HUD_KEY) and not Spring.IsUserWriting()
+end
+
+function MCLUI.IsDragging()
+	return finishDrag ~= nil
+end
+
+-- For whoever is about to move the mouse pointer, which would drag the panel along.
+function MCLUI.EndDrag()
+	if finishDrag then finishDrag() end
+end
 
 local function SetPanelPos(el, x, y)
 	local vsx, vsy = Spring.GetViewGeometry()
@@ -163,7 +186,16 @@ end
 -- Positions are saved as fractions of the screen so they survive resizes.
 function MCLUI.MakeDraggable(el, store, key)
 	if not el then return end
-	local startMX, startMY, startX, startY
+	local startMX, startMY, startX, startY, lastX, lastY
+
+	local function finish()
+		if not startMX then return end
+		startMX = nil
+		if store then
+			local vsx, vsy = Spring.GetViewGeometry()
+			store[key] = { lastX / vsx, lastY / vsy }
+		end
+	end
 
 	if store and store[key] then
 		local vsx, vsy = Spring.GetViewGeometry()
@@ -171,7 +203,7 @@ function MCLUI.MakeDraggable(el, store, key)
 	end
 
 	el:AddEventListener("dragstart", function(event)
-		-- panels only move with Ctrl held; any other drag that bubbles up here
+		-- panels only move with H held; any other drag that bubbles up here
 		-- (e.g. a mech tile dragged in the Unit Deck) must not move the panel
 		if not moveMode then
 			startMX = nil
@@ -186,27 +218,25 @@ function MCLUI.MakeDraggable(el, store, key)
 		local p = event.parameters
 		startMX, startMY = p.mouse_x, p.mouse_y
 		startX, startY = el.absolute_left, el.absolute_top
+		lastX, lastY = startX, startY
+		finishDrag = finish
 	end, false)
 
 	el:AddEventListener("drag", function(event)
 		if not startMX then return end
 		local p = event.parameters
-		SetPanelPos(el, startX + (p.mouse_x - startMX), startY + (p.mouse_y - startMY))
+		lastX, lastY = SetPanelPos(el, startX + (p.mouse_x - startMX), startY + (p.mouse_y - startMY))
 	end, false)
 
 	el:AddEventListener("dragend", function()
-		if not startMX then return end
-		startMX = nil
-		if store then
-			local vsx, vsy = Spring.GetViewGeometry()
-			store[key] = { el.absolute_left / vsx, el.absolute_top / vsy }
-		end
+		finish()
+		if finishDrag == finish then finishDrag = nil end
 	end, false)
 end
 
 -- Corner resizing for a panel that scales uniformly (all inner sizes in % or em).
 -- grips: { tl = el, tr = el, bl = el, br = el } (any subset), elements with class
--- mcl-grip (shown and draggable while Ctrl is held). getScale() returns the
+-- mcl-grip (shown and draggable while H is held). getScale() returns the
 -- current scale, setScale(s) applies it. The opposite corner stays put. Scale is
 -- kept between minScale (default 1: the panel's normal size is its smallest) and
 -- whatever still fits on screen. Position and scale are saved to store[key] and
@@ -219,6 +249,17 @@ function MCLUI.MakeResizable(el, grips, getScale, setScale, store, key, minScale
 		local right = corner:find("r") ~= nil
 		local bottom = corner:find("b") ~= nil
 
+		local function finish()
+			if not startMX then return end
+			startMX = nil
+			if store then
+				local vsx, vsy = Spring.GetViewGeometry()
+				if lastX then store[key] = { lastX / vsx, lastY / vsy } end
+				store[key .. "_scale"] = getScale()
+			end
+			lastX, lastY = nil, nil
+		end
+
 		grip:AddEventListener("dragstart", function(event)
 			event:StopPropagation() -- don't also start moving the panel
 			local p = event.parameters
@@ -226,6 +267,7 @@ function MCLUI.MakeResizable(el, grips, getScale, setScale, store, key, minScale
 			s0 = getScale()
 			L, T = el.absolute_left, el.absolute_top
 			W, H = el.offset_width, el.offset_height
+			finishDrag = finish
 		end, false)
 
 		grip:AddEventListener("drag", function(event)
@@ -258,13 +300,8 @@ function MCLUI.MakeResizable(el, grips, getScale, setScale, store, key, minScale
 
 		grip:AddEventListener("dragend", function(event)
 			event:StopPropagation()
-			startMX = nil
-			if store then
-				local vsx, vsy = Spring.GetViewGeometry()
-				if lastX then store[key] = { lastX / vsx, lastY / vsy } end
-				store[key .. "_scale"] = getScale()
-			end
-			lastX, lastY = nil, nil
+			finish()
+			if finishDrag == finish then finishDrag = nil end
 		end, false)
 	end
 end
@@ -293,9 +330,9 @@ function MCLUI.Poll()
 		end
 	end
 
-	local _, ctrl = Spring.GetModKeyState()
-	if ctrl ~= moveMode then
-		moveMode = ctrl
+	local held = MCLUI.IsHudKeyDown()
+	if held ~= moveMode then
+		moveMode = held
 		for doc in pairs(trackedDocs) do
 			doc:SetClass("mcl-move", moveMode)
 		end

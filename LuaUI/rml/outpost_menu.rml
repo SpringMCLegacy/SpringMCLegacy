@@ -224,7 +224,7 @@
 				<div class="leads" data-if="o.leads"></div>
 			</div>
 		</div>
-		<div id="info" class="mcl-scroll">
+		<div id="info" class="mcl-scroll mcl-inset">
 			<div id="info-name">{{info_name}}</div>
 			<div id="info-cost" data-class-locked="info_locked">{{info_cost}}</div>
 			<div id="info-tip">{{info_tip}}</div>

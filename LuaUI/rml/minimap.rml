@@ -1,0 +1,51 @@
+<rml>
+<head>
+	<title>MC:L Minimap Panel</title>
+	<link type="text/rcss" href="mcl.rcss"/>
+	<style>
+		/* The frame of the minimap, see LuaUI/Widgets/mcl_gui_minimap.lua, which draws the map in
+		   #map. Same width as the Dropship panel and fills the space above it: 1080 - 112
+		   (tooltip) - 764 (dropship) = 204dp. The size is only set here.
+		   minimap_frame.png is tech_dragwindow.png with a hole in it: this document is drawn over
+		   the map. The mouse goes through to the widget, except to move the panel with H. */
+		@spritesheet mcl-skin-minimap {
+			src: skin/minimap_frame.png;
+			mcl-minimap-outer: 0px 0px 128px 128px;
+			mcl-minimap-inner: 62px 62px 4px 4px;
+		}
+		#minimap {
+			position: absolute;
+			box-sizing: border-box;
+			left: 0; top: 0;
+			width: 388dp; height: 204dp;
+			decorator: ninepatch(mcl-minimap-outer, mcl-minimap-inner, 62dp);
+			image-color: #666666ff;
+		}
+		#map { position: absolute; left: 8dp; top: 8dp; right: 8dp; bottom: 27dp; }
+
+		/* a slim row along the bottom, under the map */
+		#readouts {
+			position: absolute;
+			left: 8dp; right: 8dp; bottom: 8dp; height: 19dp;
+			box-sizing: border-box;
+			border-top: 1dp #666666;
+			background-color: #000000a0;
+			font-family: Numans; font-weight: normal; font-size: 12dp; line-height: 18dp;
+			color: #b0b0b0;
+			white-space: nowrap;
+		}
+		#time { position: absolute; left: 8dp; top: 0; }
+		#temp { position: absolute; right: 8dp; top: 0; }
+		.value { font-family: Anta; font-size: 14dp; color: #ffffff; }
+	</style>
+</head>
+<body data-model="mcl_minimap">
+	<div id="minimap" class="mcl-drag">
+		<div id="readouts">
+			<div id="time">Time <span class="value">{{time}}</span></div>
+			<div id="temp">Ambient <span class="value" data-style-color="temp_color">{{temp}}</span></div>
+		</div>
+		<div id="map"></div>
+	</div>
+</body>
+</rml>
