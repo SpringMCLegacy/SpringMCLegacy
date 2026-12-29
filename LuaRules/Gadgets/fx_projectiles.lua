@@ -302,17 +302,41 @@ local function Falling(_, proID, weaponID, x, y, z, vx, vy, vz)
   if GG.FXExplosions then GG.FXExplosions.Falling(proID, falling[weaponID], x, y, z, vx, vy, vz) end
 end
 
+-- The projectiles on screen that the engine draws for this player: those of the player's side
+-- anywhere, others where the player's side sees the ground or the air. GetVisibleProjectiles alone
+-- leaves out the player's own once they fly out of sight, and most enemy ones above unseen ground.
+local function ProjectilesInView(inSight)
+  local list, n, known = {}, 0, {}
+  for _, proID in ipairs(inSight or {}) do known[proID] = true end
+  local _, fullView = Spring.GetSpectatingState()
+  local allyTeam = Spring.GetLocalAllyTeamID()
+  for _, proID in ipairs(Spring.GetVisibleProjectiles(-1, true, true, false) or {}) do
+    local seen = known[proID] or fullView
+    if not seen then
+      local teamID = Spring.GetProjectileTeamID(proID)
+      seen = teamID and teamID >= 0 and Spring.AreTeamsAllied(teamID, Spring.GetLocalTeamID())
+      if not seen then
+        local x, y, z = Spring.GetProjectilePosition(proID)
+        local vx, vy, vz = Spring.GetProjectileVelocity(proID)
+        seen = x and (Spring.IsPosInAirLos(x, y, z, allyTeam) or Spring.IsPosInAirLos(x + vx, y + vy, z + vz, allyTeam))
+      end
+    end
+    if seen then
+      n = n + 1
+      list[n] = proID
+    end
+  end
+  return list
+end
+
 -- Once per game frame, after everything has moved: collects the lights of what is in view.
 local lastFrame = -1
 local firedAt = {} -- proID -> where it was first seen {x, y, z}
-function gadget:DrawGenesis()
-  local frame = Spring.GetGameFrame()
-  if frame == lastFrame or not GG.FXExplosions then return end
-  lastFrame = frame
+local function CollectFlying(inSight)
   local Row = GG.FXExplosions.LightRow
   local rows, low, salvo, beams = {}, {}, {}, {}
   local plasma, rounds, seen = {}, {}, {}
-  for _, proID in ipairs(Spring.GetVisibleProjectiles(-1, true, true, false) or {}) do
+  for _, proID in ipairs(ProjectilesInView(inSight)) do
     local defID = Spring.GetProjectileDefID(proID)
     local fx, shell = defID and flying[defID], defID and shells[defID]
     local x, y, z
@@ -367,6 +391,14 @@ function gadget:DrawGenesis()
   if GG.FXJets then GG.FXJets.CollectLights(rows, Row) end -- engines and jump jets
   firedAt = seen
   GG.FXExplosions.SetLights(rows, plasma, rounds)
+end
+
+function gadget:DrawGenesis()
+  local frame = Spring.GetGameFrame()
+  if frame == lastFrame or not GG.FXExplosions then return end
+  lastFrame = frame
+  -- with full access, or nothing could be read about what is out of sight; ProjectilesInView picks
+  CallAsTeam({ read = Script.ALL_ACCESS_TEAM }, CollectFlying, Spring.GetVisibleProjectiles(-1, true, true, false))
 end
 
 function gadget:Initialize()

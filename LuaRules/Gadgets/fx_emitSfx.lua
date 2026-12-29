@@ -38,6 +38,27 @@ local spGetUnitVectors     = Spring.GetUnitVectors
 local spValidUnitID        = Spring.ValidUnitID
 local spSpawnCEG           = Spring.SpawnCEG
 
+-- Dust blown along the ground, drawn like the dust of an explosion (entries with a dust table in
+-- fx_explosion_fxs.lua). Takes the same arguments as Spring.SpawnCEG, damage being the strength from
+-- 0 to 1, and the unit that raises it. Everything else, and spray over water, stays a CEG.
+local dustFXs = include("LuaRules/Configs/fx_explosion_fxs.lua")
+local lastDust = {} -- unitID -> frame of its last cloud, for those with a pause between them
+local function GroundDust(name, x, y, z, dx, dy, dz, radius, strength, unitID)
+	local dust = dustFXs[name] and dustFXs[name].dust
+	local ground = dust and Spring.GetGroundHeight(x, z)
+	if not dust or ground <= 0 then
+		spSpawnCEG(name, x, y, z, dx or 0, dy or 1, dz or 0, radius or 0, strength or 0)
+		return
+	end
+	if dust.every and unitID then
+		local frame = Spring.GetGameFrame()
+		if frame - (lastDust[unitID] or -100) < dust.every then return end
+		lastDust[unitID] = frame
+	end
+	SendToUnsynced("fx_dust", name, x, ground, z, strength or 1, unitID and Spring.GetUnitAllyTeam(unitID) or -1)
+end
+GG.GroundDust = GroundDust
+
 local function AddCEGJob(unitID, effect, pieceNum, options)
 	local o = effect.options
 	options = options or {}
@@ -135,6 +156,7 @@ local spGetUnitPieceMatrix = Spring.GetUnitPieceMatrix
 local spGetGroundHeight    = Spring.GetGroundHeight
 local TRAIL_THROTTLE = 0.45 -- no smoke trail below this
 local MAX_PUFFS = 5         -- per engine and frame
+local WASH_FULL = 24        -- radius of a nozzle that raises the most dust
 
 local function EngineThrottle(e, frame)
 	return e.from + (e.to - e.from) * math.max(0, math.min(1, (frame - e.start) / e.frames))
@@ -189,7 +211,12 @@ local function LayExhaust(e, throttle, x, y, z, dx, dy, dz)
 			if e.dust >= 1 then
 				e.dust = e.dust - 1
 				local down = (y - ground) / -dy
-				spSpawnCEG("dropship_main_engine_stage3", x + dx * down, ground + 2, z + dz * down, 0, 1, 0, 0, size * e.washSize)
+				local gx, gz, wash = x + dx * down, z + dz * down, size * e.washSize
+				if spGetGroundHeight(gx, gz) <= 0 then
+					spSpawnCEG("dropship_main_engine_stage3", gx, ground + 2, gz, 0, 1, 0, 0, wash) -- steam
+				else
+					GroundDust("dropship_main_engine_stage3", gx, ground, gz, 0, 1, 0, 0, wash / WASH_FULL, e.unitID)
+				end
 			end
 		end
 	end
@@ -627,6 +654,14 @@ end
 
 --------------------------------------------------------------------------------
 
+-- Seen where the player has sight, their own side's everywhere
+local function Dust(_, name, x, y, z, strength, allyTeam)
+	if not explosionsReady then return end
+	local _, fullView = Spring.GetSpectatingState()
+	local ally = Spring.GetLocalAllyTeamID()
+	if fullView or allyTeam == ally or Spring.IsPosInLos(x, y, z, ally) then Explosions.Dust(name, x, y, z, strength) end
+end
+
 local function UpdateLupsSfx()
 	for i, callInfo in pairs(SYNCED.unsyncedBuffer) do
 		--for k,v in pairs(callInfo) do Spring.Echo(k,v) end
@@ -699,6 +734,7 @@ end
 function gadget:Initialize()
 	gadgetHandler:AddSyncAction("fx_updatefx", UpdateLupsSfx)
 	gadgetHandler:AddSyncAction("fx_motor", SetMotor)
+	gadgetHandler:AddSyncAction("fx_dust", Dust)
 	gadgetHandler:AddChatAction("fxdebug", FXDebug, " : toggles the GL4 distortion debug view")
 	-- pcall: a GL4 problem must not take the rest of LuaRules down with it
 	local function Start(module, label, config)
@@ -730,6 +766,7 @@ end
 function gadget:Shutdown()
 	gadgetHandler:RemoveSyncAction("fx_updatefx")
 	gadgetHandler:RemoveSyncAction("fx_motor")
+	gadgetHandler:RemoveSyncAction("fx_dust")
 	gadgetHandler:RemoveChatAction("fxdebug")
 	if jetsReady then Jets.Shutdown() end
 	if distReady then Distortion.Shutdown() end

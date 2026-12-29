@@ -38,7 +38,7 @@ end
 local leopard = {
 	Ribbon("fin1", 4, 12), Ribbon("fin2", 4, 12),
 	Ribbon("fin3", 2, 8),  Ribbon("fin4", 2, 8),
-	Ribbon("nose1", 6, 6), Ribbon("nose22", 6, 6),
+	Ribbon("nose1", 6, 6), Ribbon("nose2", 6, 6),
 }
 local avenger = {
 	Ribbon("fin1", 4, 12), Ribbon("fin2", 4, 12),

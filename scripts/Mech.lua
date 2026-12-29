@@ -658,13 +658,16 @@ function StartJump()
 end
 
 local function JetDust() -- one burning jet blows on the ground, harder the lower the mech is
-	dustJet = dustJet % info.jumpjets + 1
-	local _, y = GetUnitPosition(unitID)
-	local x, _, z = Spring.GetUnitPiecePosDir(unitID, jets[dustJet])
+	local x, y, z = GetUnitPosition(unitID)
+	if info.jumpjets > 0 then -- models without jet pieces (e.g. Vindicator) blow it from under the mech
+		dustJet = dustJet % info.jumpjets + 1
+		local jetX, _, jetZ = Spring.GetUnitPiecePosDir(unitID, jets[dustJet])
+		x, z = jetX, jetZ
+	end
 	local ground = math.max(Spring.GetGroundHeight(x, z), 0) -- steam off the water surface
 	local blow = math.min(1, 1 - (y - ground) / JET_DUST_HEIGHT)
 	if blow > 0 then
-		SpawnCEG("mech_jet_dust", x,ground,z, 0,1,0, 0, blow * (JET_DUST_LIGHT + (1 - JET_DUST_LIGHT) * dustWeight))
+		GG.GroundDust("mech_jet_dust", x,ground,z, 0,1,0, 0, blow * (JET_DUST_LIGHT + (1 - JET_DUST_LIGHT) * dustWeight), unitID)
 	end
 end
 
@@ -687,7 +690,7 @@ function StopJump(pause)
 	landingPause = pause -- frames until the mech may walk, read by MechGait.lua
 	GG.RemoveLupsSfx(unitID, "jumpjets")
 	local x,y,z = GetUnitPosition(unitID)
-	SpawnCEG("mech_land_dust", x,y,z, 0,1,0, 0, dustWeight)
+	GG.GroundDust("mech_land_dust", x,y,z, 0,1,0, 0, dustWeight, unitID)
 	Spring.SpawnExplosion(x,y,z, 0,0,0, {weaponDef = WeaponDefNames["dfa"].id, owner = unitID,  damageAreaOfEffect = unitDef.customParams.tonnage, explosionSpeed = 100})
 	StartThread(anim_StopJump)
 end

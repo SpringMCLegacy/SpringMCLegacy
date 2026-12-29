@@ -192,7 +192,7 @@ function VTOLFlight(body, rotorSpeed)
 		if frame % WASH_PERIOD == 0 and altitude < WASH_HEIGHT and rotor > 0.3 then
 			local strength = WASH_STRENGTH * rotor * rotor * (1 - altitude / WASH_HEIGHT)
 			if strength > 0.02 then
-				Spring.SpawnCEG("mech_jet_dust", x, max(0, ground), z, 0, 1, 0, 0, strength)
+				GG.GroundDust("mech_jet_dust", x, max(0, ground), z, 0, 1, 0, 0, strength, unitID)
 			end
 		end
 		Sleep(33) -- every game frame

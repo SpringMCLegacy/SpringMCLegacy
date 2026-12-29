@@ -62,7 +62,7 @@ GG.RemoveGrassCircle = RemoveGrassCircle
 function EmitSfxName(unitID, pieceName, effectName)
 	if not pieceName then Spring.Echo("Bug report unit_script_utilities L63", UnitDefs[Spring.GetUnitDefID(unitID)].name) return end
 	local x,y,z,dx,dy,dz = GetUnitPiecePosDir(unitID, pieceName)
-	SpawnCEG(effectName, x,y,z, dx, dy, dz)
+	GG.GroundDust(effectName, x,y,z, dx, dy, dz, nil, nil, unitID) -- a CEG, unless it is dust
 end
 GG.EmitSfxName = EmitSfxName
 
@@ -93,11 +93,12 @@ end
 GG.GetUnitDistanceToPoint = GetUnitDistanceToPoint
 
 
-function SpawnDecal(decalName, x, z, size, angle, delay, duration)
+-- killCode: a name for KillDecals to remove it by; allyTeam: only that side (and spectators) can see it
+function SpawnDecal(decalName, x, z, size, angle, delay, killCode, allyTeam)
 	if delay then
-		GG.Delay.DelayCall(SpawnDecal, {decalName, x, z, size, angle, duration}, delay)
+		GG.Delay.DelayCall(SpawnDecal, {decalName, x, z, size, angle, false, killCode, allyTeam}, delay)
 	else
-		SendToUnsynced("SPAWNDECAL", decalName, x, z, size, angle, duration)
+		SendToUnsynced("SPAWNDECAL", decalName, x, z, size, angle, killCode, allyTeam)
 	end
 end
 GG.SpawnDecal = SpawnDecal
@@ -190,7 +191,11 @@ local decalDefs = {
 	decal_start = {
 		alias = 12,
 		size = 200,
-	}
+	},
+	decal_yard = { -- how far a Militia Repair Yard reaches, put down by ai_botBuddy.lua
+		texture	= "militia_yard", -- bitmaps/Tracks/militia_yard.png, the engine loads that folder by file name
+		alpha	= 1,
+	},
 }
 
 -- Mech footprints: bitmaps/Tracks/foot_<chassis>.png, toes to the right. A Mech whose feet mirror each
@@ -202,6 +207,7 @@ local FOOTPRINT_HEAVY	= 1.0	-- ... and a 100 ton Mech's, evenly spread in betwee
 local FOOTPRINT_MARGIN	= 96/84	-- the image is this much larger than the foot, for its soft edge
 
 local killCodes = {} -- killCode = {[decalID1] = true, ...}
+local sideDecals = {} -- [decalID] = the only allyTeam that can see it
 
 -- Every decal that ends is destroyed from here, once a second (the engine never removes Lua decals itself)
 local expiring = {} -- second = {[decalID] = killCode or false, ...}
@@ -233,6 +239,9 @@ function gadget:Shutdown()
 		for decalID in pairs(due) do
 			Spring.DestroyGroundDecal(decalID)
 		end
+	end
+	for decalID in pairs(sideDecals) do -- their gadget puts them down again
+		Spring.DestroyGroundDecal(decalID)
 	end
 end
 
@@ -267,7 +276,20 @@ local function SpawnFootprint(eventID, chassis, isLeft, x, z, fx, fz, length, wi
 	ExpireDecal(decalID, FOOTPRINT_LIFE)
 end
 
-local function SpawnDecal(eventID, decalName, x, z, decalSize, angle, killCode)
+-- 1 = this player may see a decal of that side, 0 = not
+local function SideAlpha(allyTeam)
+	local _, fullView = Spring.GetSpectatingState()
+	return (not allyTeam or fullView or allyTeam == Spring.GetMyAllyTeamID()) and 1 or 0
+end
+
+function gadget:PlayerChanged(playerID)
+	if playerID ~= Spring.GetMyPlayerID() then return end
+	for decalID, allyTeam in pairs(sideDecals) do
+		Spring.SetGroundDecalAlpha(decalID, SideAlpha(allyTeam), 0)
+	end
+end
+
+local function SpawnDecal(eventID, decalName, x, z, decalSize, angle, killCode, allyTeam)
 	--Spring.Echo("UNSYNCED SpawnDecal", eventID, decalName, x, z, decalSize)
 	local decalID = Spring.CreateGroundDecal()
 	killCode = killCode or decalName
@@ -275,14 +297,19 @@ local function SpawnDecal(eventID, decalName, x, z, decalSize, angle, killCode)
 	
 	if decalID then
 		killCodes[killCode][decalID] = true
+		sideDecals[decalID] = allyTeam
 		local decalInfo = decalDefs[decalName]
 		decalSize = decalSize or decalInfo.size
 		-- Initialize textures
-		Spring.SetGroundDecalTexture(decalID, "maindecal_" .. decalInfo.alias, true)
-		Spring.SetGroundDecalTexture(decalID, "normdecal_" .. decalInfo.alias, false)
+		if decalInfo.texture then
+			Spring.SetGroundDecalTexture(decalID, decalInfo.texture, true)
+		else
+			Spring.SetGroundDecalTexture(decalID, "maindecal_" .. decalInfo.alias, true)
+			Spring.SetGroundDecalTexture(decalID, "normdecal_" .. decalInfo.alias, false)
+		end
 		Spring.SetGroundDecalPosAndDims(decalID, x, z, decalSize, decalSize)
 		if decalInfo.alpha then
-			Spring.SetGroundDecalAlpha(decalID, decalInfo.alpha, 0.0)
+			Spring.SetGroundDecalAlpha(decalID, SideAlpha(allyTeam) * decalInfo.alpha, 0.0)
 		end
 		if angle then
 			Spring.SetGroundDecalRotation(decalID, angle)
@@ -331,6 +358,7 @@ local function KillDecals(eventID, killCode)
 	if toKill then
 		for decalID in pairs(toKill) do
 			Spring.DestroyGroundDecal(decalID)
+			sideDecals[decalID] = nil
 		end
 		killCodes[killCode] = nil
 	else

@@ -23,6 +23,11 @@
 --   burst       a ball of plasma that comes apart, with a ring blasted out across the line of fire and
 --               rings (how many) more round it: radius, life, width of a ring's core, brightness
 --   shockwave   ripples the view: its speed
+--   dust        dust and nothing else, for landings, jets, rotors and hovercraft. Named like the CEG it
+--               replaces (that one is still used over water). Each value is {at strength 0, at strength 1}:
+--               reach (how far it runs along the ground), life, puffs (how many, up to 44; few strong
+--               ones look better than many faint ones), thick (1 is as thick as an explosion's);
+--               every: frames between two clouds of the same unit
 --   sight       true: only shown where the player has sight (left out: explosions show everywhere)
 --   pops        smaller blasts that follow: name, count, delay {from, to}, spread, rise
 --------------------------------------------------------------------------------
@@ -138,5 +143,13 @@ fxs.skylightning = Beam(0.55, 0.68, 1.0, 40, 0)
 fxs.skylightning.bolt = { width = 5, stray = 130, strikes = 17, light = 2.6, lightRadius = 1500 }
 
 fxs.nppc.light, fxs.nppc.lightLife, fxs.nppc.ring = 3, 40, 180 -- the orbital strike also runs dust along the ground
+
+-- dust with no blast (GG.GroundDust in fx_emitSfx.lua)
+fxs.mech_land_dust = { dust = { reach = { 26, 80 }, life = { 34, 80 }, puffs = { 16, 36 }, thick = { 0.8, 1.2 } } } -- strength: weight of the Mech
+fxs.mech_jet_dust  = { dust = { reach = { 18, 64 }, life = { 26, 54 }, puffs = { 1.6, 4 }, thick = { 0.35, 1.0 }, every = 3 } } -- jump jets, VTOL rotors
+fxs.mech_jump_dust = { dust = { reach = { 75, 75 }, life = { 70, 70 }, puffs = { 34, 34 }, thick = { 1, 1 } } } -- dropships, turrets
+fxs.dropship_main_engine_stage3 = { dust = { reach = { 45, 170 }, life = { 45, 80 }, puffs = { 2, 4 }, thick = { 0.6, 1 } } }
+fxs.dropship_heavy_dust = { dust = { reach = { 130, 130 }, life = { 100, 100 }, puffs = { 12, 12 }, thick = { 1, 1 } } } -- wrecked dropships
+fxs.hover_dust     = { dust = { reach = { 30, 30 }, life = { 45, 45 }, puffs = { 3.6, 3.6 }, thick = { 1.2, 1.2 } } }
 
 return fxs

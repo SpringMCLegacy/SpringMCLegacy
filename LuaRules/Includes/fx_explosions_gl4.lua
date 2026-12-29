@@ -220,13 +220,14 @@ void main()
 		float reach = amounts.w;
 		float life = (40.0 + shape.y * 0.75) * (0.55 + 0.45 * hash(n + 3.1));
 		float a = age / life;
-		if (reach <= 0.0 || a >= 1.0 || n >= 14.0 + reach * 0.3) { Hide(); return; }
+		bool alone = extra.z < 0.0; // dust without a blast, see Explosions.Dust
+		if (reach <= 0.0 || a >= 1.0 || n >= (alone ? -extra.z : 14.0 + reach * 0.3)) { Hide(); return; }
 		float ang = 2.39996 * n + 6.2832 * hash(0.0) + 0.7 * hash(n); // golden angle: even all round
 		float d = reach * (0.15 + 1.10 * hash(n + 7.0)) * (1.0 - exp(-4.5 * a)); // from standing still to the full reach
 		float s = reach * (0.24 + 0.26 * hash(n + 11.0)) * (0.5 + 1.0 * sqrt(a));
 		size = vec2(s, s * 0.68); // it hugs the ground
 		center.xz += vec2(cos(ang), sin(ang)) * d;
-		if (n < SKIRT) { // these lie over the foot of the fireball, so that it stands in the dust
+		if (n < SKIRT && !alone) { // these lie over the foot of the fireball, so that it stands in the dust
 			vec2 near = normalize(camBack.xz + 0.0001);
 			vec2 off = center.xz - posStart.xz;
 			center.xz = posStart.xz + (off - near * min(dot(off, near), 0.0) * 2.0) * 0.55 + near * R * 0.45;
@@ -235,6 +236,10 @@ void main()
 		roll = (hash(n + 5.0) - 0.5) * 0.7;
 		tint.rgb = mix(earth * 1.14 + 0.02, vec3(0.76, 0.66, 0.56), 0.15);
 		tint.a = 0.40 * smoothstep(0.0, 0.14, a) * pow(1.0 - a, 1.3);
+		if (alone) { // nothing burns to light it, so it is paler, to show against the ground it comes from
+			tint.rgb = mix(earth * 1.35 + 0.05, vec3(0.80, 0.72, 0.62), 0.32);
+			tint.a *= extra.y;
+		}
 		push = s * 0.6;
 		softness = s * 0.8;
 		look.y = hash(n + 13.0) * 40.0;
@@ -1166,6 +1171,11 @@ void main()
 	uv = vec4(0.0);
 	shape = form; color = colHeat; more = extra;
 	if (age < 0.0 || age > 2.0) return;
+	// it trails back no further than the way it has come, up to this very moment: a fast shell has crossed
+	// a hundred elmos by the end of its first frame, and may have hit something by the next
+	more.x += length(velGrav.xyz) * age;
+	shape.y = min(form.y, more.x + 4.0);
+	shape.z = min(form.z, more.x);
 	vec3 camPos = cameraViewInv[3].xyz;
 	vec3 now = posStart.xyz + velGrav.xyz * age;
 	float dist = length(camPos - now);
@@ -1181,7 +1191,7 @@ void main()
 	}
 	float speed = max(length(velGrav.xyz), 0.01);
 	float front = r * 2.5;
-	float s = mix(-front, max(form.y, form.z), (corner.z + corner.x * 0.5 + 0.5) / float(SHELL));
+	float s = mix(-front, max(shape.y, shape.z), (corner.z + corner.x * 0.5 + 0.5) / float(SHELL));
 	float back = max(s, 0.0) / speed;
 	vec3 pos = now - velGrav.xyz * (s / speed) - vec3(0.0, 0.5 * velGrav.w * back * back, 0.0);
 	vec3 along = normalize(-velGrav.xyz - vec3(0.0, velGrav.w * back, 0.0));
@@ -1258,7 +1268,9 @@ void main()
 		+ vec3(1.0, 0.90, 0.68) * exp(-x * x * 3.0) * 2.2 * pow(cool, 7.0);
 	fire += hot * exp(-abs(u) / r * 1.3) * 0.28 * cool * cool * cool;
 	fire *= head * color.a;
-	c += 1.0 - exp(-fire);
+	fire = 1.0 - exp(-fire);
+	c += fire;
+	alpha = max(alpha, max(fire.r, max(fire.g, fire.b))); // only adding light, it would vanish over snow and pale sand
 
 	float edge = smoothstep(r * 4.0, r * 3.0, abs(u));
 	fragColor = vec4(c, alpha) * edge * soft;
@@ -1558,6 +1570,7 @@ end
 function Explosions.Add(name, x, y, z, key, dx, dy, dz)
 	local fx = configs[name]
 	if not instances or not fx then return end
+	if fx.dust then return Explosions.Dust(name, x, y, z, 1) end
 	local frame = spGetGameFrame()
 	if key then
 		if frame - (lastHit[key] or -100) < 4 then return end
@@ -1604,6 +1617,27 @@ function Explosions.Add(name, x, y, z, key, dx, dy, dz)
 			}
 		end
 	end
+end
+
+-- Dust alone, blown along the ground by a landing, jets, rotors or an air cushion: the same dust that
+-- runs out from an explosion. name: a config entry with a dust table; strength: 0 to 1
+function Explosions.Dust(name, x, y, z, strength)
+	local d = configs[name] and configs[name].dust
+	if not instances or not d or #live >= MAX_EXPLOSIONS * 0.75 then return end -- explosions need the rest
+	strength = math.max(0, math.min(1, strength))
+	local frame = spGetGameFrame()
+	local function At(range) return (range[1] + (range[2] - range[1]) * strength) * (0.9 + 0.2 * rand()) end
+	local life = At(d.life)
+	live[#live + 1] = {
+		x, y, z, frame,
+		0, (life - 40) / 0.75, rand(), 0, -- the shader makes the dust last 40 + 0.75 of this
+		0, 0, 0, 1,
+		0.001, 0, 0, At(d.reach),
+		0, At(d.thick), -math.min(RING, At(d.puffs)), 0,
+		1, 1, 1, 1,
+		endFrame = frame + life + 1,
+	}
+	dirty = true
 end
 
 -- A hit of a beam that burns on (config entry with a beam table). Call it for every hit; the
@@ -1676,7 +1710,7 @@ end
 function Explosions.ShellRow(cfg, x, y, z, vx, vy, vz, gravity, flown, seed)
 	local c = cfg.color
 	return { x, y, z, spGetGameFrame(), vx, vy, vz, gravity,
-		cfg.radius, math.min(cfg.length, flown + 4), math.min(cfg.smoke or 0, flown), cfg.fine and 0.00065 or 0.0009,
+		cfg.radius, cfg.length, cfg.smoke or 0, cfg.fine and 0.00065 or 0.0009,
 		c[1], c[2], c[3], cfg.brightness or 1, flown, seed, cfg.smokiness or 0, cfg.glow or 1 }
 end
 
@@ -1893,6 +1927,12 @@ local function Upload()
 	dirty = false
 end
 
+local function TinyTriangle()
+	gl.Vertex(0, 0, 0)
+	gl.Vertex(1, 0, 0)
+	gl.Vertex(0, 1, 0)
+end
+
 function Explosions.Draw()
 	if not instances or not (live[1] or flashes[1] or flying[1] or arcs[1] or sheaths[1] or coils[1] or shells[1] or next(beams) or next(falling)) then return end
 	if dirty then Upload() end
@@ -1920,6 +1960,11 @@ function Explosions.Draw()
 	lightShader:Deactivate()
 
 	gl.DepthTest(true)
+	-- Some Radeon drivers draw the first thing after the light pass fully transparent: autocannon rounds in
+	-- flight vanished whenever no explosion was on screen. So the first thing is a triangle nobody can see.
+	gl.Color(0, 0, 0, 0)
+	gl.BeginEnd(GL.TRIANGLES, TinyTriangle)
+	gl.Color(1, 1, 1, 1)
 	if count > 0 then
 		gl.Blending(GL.ONE, GL.ONE_MINUS_SRC_ALPHA)
 		for i = 1, #TEXTURES do gl.Texture(i - 1, TEXTURES[i]) end
