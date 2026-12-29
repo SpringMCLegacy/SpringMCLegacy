@@ -1,8 +1,8 @@
 function widget:GetInfo()
   return {
     name      = "MC:L - Beacon Ranges",
-    desc      = "Shows a beacon's capture zone in its owner's colour, and captures as colour growing across it",
-    author    = "CarRepairer and Evil4Zerggin; hologram zone by Claude for MCL",
+    desc      = "Ring of segments round each beacon in its owner's colour; captures change it one segment at a time",
+    author    = "CarRepairer and Evil4Zerggin; hologram ring by Claude for MCL",
     date      = "28 August 2009; 25 December 2026",
     license   = "GNU GPL v2",
     layer     = 5,
@@ -10,15 +10,19 @@ function widget:GetInfo()
   }
 end
 
--- The zone is the old ground decal (bitmaps/Decals/03_beacon_zone.png) redrawn as a hologram that
--- follows the terrain. All artwork is white and tinted here:
---   owned beacon           the owner's team colour
---   being decaptured       white grows out from the centre over the owner's colour
---   neutral beacon         white
---   being captured         the capturing team's colour grows out from the centre over the white
--- When the capture stops, the growth shrinks back as the beacon recovers.
--- The zone fades out on steep ground, where the artwork would be stretched.
--- Texture channels: R outline, G honeycomb, B glow, A inside (project beacon-zone/make_beacon_zone.py).
+-- A small hologram round every beacon, a plainer sibling of the Dropzone's (mcl_gui_platters.lua).
+-- Its ring of segments shows who owns the beacon and how a capture is going, clockwise from north:
+--   owned beacon           all segments in the owner's team colour
+--   being decaptured       segments turn grey one at a time
+--   neutral beacon         all grey
+--   being captured         segments turn the capturing team's colour one at a time
+-- The segment being worked on blinks. When the capture stops, segments turn back as the beacon recovers.
+-- The white parts turn like the Dropzone's hologram, the segments stay still.
+-- On the beacon with the player's own Dropzone only the segments are drawn, in the gap left for them in
+-- the Dropzone's hologram (LuaUI/Images/dz).
+-- The large zone decal (decal_beacon_zone, placed by scripts/beacon.lua) is tinted in the owner's colour
+-- and flashes light grey while somebody is capturing the beacon.
+-- The hologram fades out on steep ground, where it would be stretched.
 
 -- function localisations
 -- Synced Read
@@ -27,9 +31,13 @@ local GetTeamUnitsByDefs = Spring.GetTeamUnitsByDefs
 local GetUnitPosition    = Spring.GetUnitPosition
 local GetUnitRulesParam  = Spring.GetUnitRulesParam
 local GetTeamColor       = Spring.GetTeamColor
+local GetMyTeamID        = Spring.GetMyTeamID
 -- Unsynced Read
 local GetFrameTimeOffset = Spring.GetFrameTimeOffset
 local GetGameFrame       = Spring.GetGameFrame
+local GetAllGroundDecals = Spring.GetAllGroundDecals
+local GetGroundDecalQuadPos = Spring.GetGroundDecalQuadPos
+local SetGroundDecalTint = Spring.SetGroundDecalTint
 local IsGUIHidden        = Spring.IsGUIHidden
 local IsSphereInView     = Spring.IsSphereInView
 
@@ -38,50 +46,61 @@ local glBlending     = gl.Blending
 local glCallList     = gl.CallList
 local glDepthMask    = gl.DepthMask
 local glDepthTest    = gl.DepthTest
+local glPolygonOffset = gl.PolygonOffset
 local glTexture      = gl.Texture
 local glUniform      = gl.Uniform
 local glUseShader    = gl.UseShader
 local glVertex       = gl.Vertex
 
-local abs, ceil, max, min = math.abs, math.ceil, math.max, math.min
+local abs, ceil, cos, max, min, pi = math.abs, math.ceil, math.cos, math.max, math.min, math.pi
 
 -- constants
 local FLAG_DEF_ID         = { UnitDefNames["beacon"].id }
-local FLAG_RADIUS         = 460 -- used until the beacon has its BEACON_CAP_RADIUS
 local FLAG_CAP_THRESHOLD  = 20 -- a beacon changes hands when a team's capping points pass this (game_flagManager.lua)
 local GAIA_TEAM_ID        = Spring.GetGaiaTeamID()
-local ZONE_TEXTURE        = "bitmaps/ui/beacon_zone.png"
-local ART_SCALE           = 1012 / 1126 -- the zone's width as a part of the texture's (the rest is room for the glow)
 local SQUARE              = Game.squareSize
 
 -- look
-local NEUTRAL_COLOUR      = {1, 1, 1}
-local LINE_ALPHA          = 0.85 -- outline
-local MESH_ALPHA          = 0.30 -- honeycomb
-local GLOW_ALPHA          = 0.35 -- glow around the outline
-local BACK_ALPHA          = 0.12 -- darkening of the ground behind the honeycomb
-local GROWN_ALPHA         = 0.20 -- extra solid tint of the part that has been captured
-local FRONT_ALPHA         = 0.80 -- bright edge of the growing part
-local SLOPE_START         = 35   -- the zone starts to fade where the ground is steeper than this, degrees
+local RING_RADIUS         = 100  -- outer edge of the hologram, elmos
+local DROPZONE_RADIUS     = 4.75 * 28 -- size of the Dropzone's hologram, as in mcl_gui_platters.lua
+local SEGMENTS            = 24
+local RING_FROM, RING_TO  = 0.62, 0.79 -- inner and outer edge of the segments, parts of the radius
+local DROPZONE_FROM, DROPZONE_TO = 0.555, 0.69 -- the same in the Dropzone's hologram
+local TURN_SPEED          = 15 / 360 -- turns per second of the white parts, the same as the Dropzone's
+local NEUTRAL_COLOUR      = {0.80, 0.83, 0.86, 0.50} -- the 4th is how bright segments of this colour are
+local TEAM_ALPHA          = 0.95 -- the same for team colours
+local LINE_ALPHA          = 0.75 -- white outer line, arcs and dots
+local BACK_ALPHA          = 0.28 -- darkening of the ground behind the segments
+local BLINK_SPEED         = 7    -- of the segment being worked on
+local SLOPE_START         = 35   -- the hologram starts to fade where the ground is steeper than this, degrees
 local SLOPE_END           = 50   -- ... and is down to SLOPE_VISIBLE from here on, so it is never seen stretched over a cliff
 local SLOPE_VISIBLE       = 0.05 -- what is left of it there (0 hides it completely)
-local COMPLETE_SPEED      = 2.5  -- how fast the growth runs out to the edge when the beacon changes hands, zones per second
+local COMPLETE_SPEED      = 2.5  -- how fast the last segments change when the beacon changes hands, rings per second
 local FLASH_TIME          = 0.7  -- seconds of brightening after that
 local POLL_FRAMES         = 6    -- game frames between looks at the beacons' state (it changes every 30)
 
+-- the zone decal; tints are r, g, b, a and 0.5 leaves the decal's own white/grey artwork as it is
+local ZONE_NEUTRAL        = {0.5, 0.5, 0.5, 0.5}
+local ZONE_FLASH          = {0.55, 0.55, 0.55, 0.95} -- light grey
+local ZONE_TEAM_BRIGHT    = 0.6  -- times the team colour
+local ZONE_TEAM_ALPHA     = 0.85 -- above 0.5 = more solid than the neutral decal, so the colour can be read
+local ZONE_FLASH_TIME     = 1.0  -- seconds from one flash to the next
+
 -- variables
 local teams = Spring.GetTeamList()
-local beacons = {}    -- beacons[unitID] = {x, y, z, radius, landed, team, base, fill, shown, target, speed, nextBase, flash}
-local gridLists = {}  -- gridLists[cells] = display list
+local beacons = {}    -- beacons[unitID] = {x, y, z, hasDropZone, landed, team, base, fill, shown, target, speed, nextBase, flash, capturedUntil, decal, tint}
+local dropZoneDefs = {} -- unitDefIDs of the Dropzones
+local ringGrid
 local shader
-local uCentre, uBase, uFill, uState
+local uCentre, uPlane, uRing, uBase, uFill, uState
 local lastTime
 
 local vertexShader = [[
 #version 130
 uniform sampler2D heightTex;
 uniform vec3 centre; // x, z, radius
-out vec2 pos;        // -1 .. 1 across the zone
+uniform vec2 plane;  // height, 1 = lie flat at that height like the Dropzone's hologram, 0 = follow the ground
+out vec2 pos;        // -1 .. 1 across the hologram, north is -y
 out float steepness; // rise over run of the ground
 
 float Height(ivec2 corner) {
@@ -99,7 +118,8 @@ void main() {
 	vec2 rise = vec2(
 		max(abs(Height(corner + ivec2(1, 0)) - h), abs(Height(corner - ivec2(1, 0)) - h)),
 		max(abs(Height(corner + ivec2(0, 1)) - h), abs(Height(corner - ivec2(0, 1)) - h)));
-	steepness = length(rise) / SQUARE;
+	steepness = length(rise) / SQUARE * (1.0 - plane.y);
+	h = mix(h, plane.x, plane.y);
 	vec4 eye = gl_ModelViewMatrix * vec4(world.x, h + 1.0, world.y, 1.0);
 	eye.xyz *= 0.995; // nearer to the camera at the same place on screen: keeps it clear of the coarser distant ground
 	gl_Position = gl_ProjectionMatrix * eye;
@@ -108,67 +128,75 @@ void main() {
 
 local fragmentShader = [[
 #version 130
-uniform sampler2D zoneTex;
-uniform vec3 base;
-uniform vec3 fill;
-uniform vec3 state; // how far the fill has grown (0 .. 1), strength of its edge, flash
+uniform vec4 base;  // colour and brightness of the segments that have not changed
+uniform vec4 fill;  // ... and of those that have
+uniform vec3 state; // part of the ring that has changed (0 .. 1), flash, time
+uniform vec4 ring;  // inner and outer edge of the segments, 1 = with the white parts, how far those have turned
 in vec2 pos;
 in float steepness;
 
-void main() {
-	vec4 art = texture2D(zoneTex, 0.5 + 0.5 * ART_SCALE * pos);
-	vec2 a = abs(pos);
-	float d = max(a.x + a.y * 0.57735, a.y * 1.1547); // 0 at the centre, 1 on the zone's hexagon
-	float edge = state.x * 1.06;
-	float aa = 0.004 + fwidth(d);
-	float grown = state.x > 0.0 ? 1.0 - smoothstep(edge - aa, edge + aa, d) : 0.0;
-	float behind = (edge - d) / 0.10;
-	float front = grown * state.y * (0.35 * exp(-behind * behind * 4.0) + 0.65 * exp(-behind * behind * 90.0));
+const float TAU = 6.2831853;
 
-	vec3 colour = mix(base, fill, grown);
-	float light = LINE_ALPHA * art.r + MESH_ALPHA * art.g + GLOW_ALPHA * art.b * (1.0 - art.r)
-		+ art.a * (GROWN_ALPHA * grown * state.y + FRONT_ALPHA * front);
-	light = min(light * (1.0 + 0.8 * state.z) + 0.25 * state.z * art.a, 1.0);
-	float back = BACK_ALPHA * art.a * smoothstep(0.1, 0.8, d);
-	float alpha = light + back * (1.0 - light);
+float Band(float r, float from, float to, float aa) {
+	return smoothstep(from - aa, from + aa, r) * (1.0 - smoothstep(to - aa, to + aa, r));
+}
+
+// count dashes round the circle, each covering a part of its step
+float Dashes(float turn, float count, float part, float r, float aa) {
+	return smoothstep(-aa, aa, (0.5 * part - abs(fract(turn * count) - 0.5)) * TAU * r / count);
+}
+
+void main() {
+	float r = length(pos);
+	if (r > 1.08) discard;
+	float turn = fract(atan(pos.x, -pos.y) / TAU); // clockwise from north
+	float aa = max(0.004, 0.7 * length(fwidth(pos)));
+
+	float segment = floor(turn * SEGMENTS);
+	float changed = state.x * SEGMENTS;
+	float done = step(segment + 1.0, changed + 0.001);
+	float working = (1.0 - done) * step(segment, changed - 0.001);
+	vec4 colour = mix(base, fill, max(done, working * (0.5 + 0.5 * sin(state.z * BLINK_SPEED))));
+
+	float R0 = ring.x, R1 = ring.y; // the segments
+	float gap = 1.0 - 0.024 * SEGMENTS / (TAU * max(r, 0.3));
+	float block = Band(r, R0, R1, aa) * Dashes(turn, SEGMENTS, gap, r, aa);
+	float outside = max(max(R0 - r, r - R1), 0.0) / 0.05;
+	float light = (block + 0.22 * exp(-outside * outside) * (1.0 - block)) * colour.a * (1.0 + 0.6 * state.y);
+
+	float line = ring.z * LINE_ALPHA * (Band(r, 0.965, 0.985, aa)
+		+ 1.05 * Band(r, 0.86, 0.90, aa) * Dashes(turn + ring.w, 4.0, 0.42, r, aa)
+		+ 0.75 * Band(r, 0.52, 0.54, aa) * Dashes(turn + ring.w, 48.0, 0.35, r, aa));
+
+	float back = BACK_ALPHA * Band(r, R0 - 0.03, R1 + 0.03, 0.03 + aa);
+	float alpha = min(light + line, 1.0);
+	alpha += back * (1.0 - alpha);
 	float level = mix(1.0, SLOPE_VISIBLE, smoothstep(SLOPE_START, SLOPE_END, steepness));
 	if (alpha * level < 0.004) discard;
-	gl_FragColor = vec4(colour * light, alpha) * level; // premultiplied
+	gl_FragColor = vec4(min(colour.rgb * light + vec3(0.92, 0.96, 1.0) * line, 1.0), alpha) * level; // premultiplied
 }
 ]]
 
--- Heightmap squares covering the zone's hexagon and its glow, as corner offsets from the centre
-local function DrawGrid(cells)
-	local limit = cells * 1.10
+-- Heightmap squares covering the hologram, as corner offsets from the centre
+local function DrawGrid()
+	local cells = ceil(RING_RADIUS * 1.08 / SQUARE) + 1
 	for cz = -cells, cells - 1 do
-		local az = min(abs(cz), abs(cz + 1))
 		for cx = -cells, cells - 1 do
-			local ax = min(abs(cx), abs(cx + 1))
-			if ax + az * 0.57735 <= limit and az * 1.1547 <= limit then
-				glVertex(cx, 0, cz)
-				glVertex(cx, 0, cz + 1)
-				glVertex(cx + 1, 0, cz + 1)
-				glVertex(cx + 1, 0, cz)
-			end
+			glVertex(cx, 0, cz)
+			glVertex(cx, 0, cz + 1)
+			glVertex(cx + 1, 0, cz + 1)
+			glVertex(cx + 1, 0, cz)
 		end
 	end
-end
-
-local function GetGrid(radius)
-	local cells = ceil(radius / ART_SCALE / SQUARE) + 1
-	if not gridLists[cells] then
-		gridLists[cells] = gl.CreateList(gl.BeginEnd, GL.QUADS, DrawGrid, cells)
-	end
-	return gridLists[cells]
 end
 
 local function TeamColour(teamID)
 	if teamID == GAIA_TEAM_ID then return NEUTRAL_COLOUR end
 	local r, g, b = GetTeamColor(teamID)
-	return {r, g, b}
+	return {r, g, b, TEAM_ALPHA}
 end
 
-local function UpdateBeacon(unitID, teamID)
+local function UpdateBeacon(unitID, teamID, dropZones)
 	local b = beacons[unitID]
 	if not b then
 		b = {team = teamID, base = TeamColour(teamID), fill = NEUTRAL_COLOUR, shown = 0, target = 0, speed = 0, flash = 0}
@@ -177,9 +205,15 @@ local function UpdateBeacon(unitID, teamID)
 	b.seen = true
 	b.x, b.y, b.z = GetUnitPosition(unitID)
 	b.landed = b.x and b.y <= GetGroundHeight(b.x, b.z) + 5
-	b.radius = GetUnitRulesParam(unitID, "BEACON_CAP_RADIUS") or FLAG_RADIUS
+	b.hasDropZone = false
+	for i = 1, #dropZones do
+		local x, _, z = GetUnitPosition(dropZones[i])
+		if x and abs(x - b.x) < 32 and abs(z - b.z) < 32 then
+			b.hasDropZone = true
+		end
+	end
 
-	if b.team ~= teamID then -- changed hands: run the growth out to the edge, then it is the zone's colour
+	if b.team ~= teamID then -- changed hands: change the last segments, then it is the ring's colour
 		b.team = teamID
 		b.fill = TeamColour(teamID)
 		b.nextBase = b.fill
@@ -199,6 +233,9 @@ local function UpdateBeacon(unitID, teamID)
 		b.fill = (teamID == GAIA_TEAM_ID) and TeamColour(capTeamID) or NEUTRAL_COLOUR
 	end
 	local target = min(cap / (FLAG_CAP_THRESHOLD + 1), 1)
+	if target > b.target then
+		b.capturedUntil = GetGameFrame() / 30 + 1.5 -- the next step comes within a second if they keep at it
+	end
 	if target ~= b.target then
 		b.target = target
 		b.speed = abs(target - b.shown) -- get there in the second until the next change
@@ -206,11 +243,13 @@ local function UpdateBeacon(unitID, teamID)
 end
 
 local function UpdateBeacons()
+	-- mcl_gui_platters.lua draws only the player's own Dropzone
+	local dropZones = GetTeamUnitsByDefs(GetMyTeamID(), dropZoneDefs) or {}
 	for i = 1, #teams do
 		local teamBeacons = GetTeamUnitsByDefs(teams[i], FLAG_DEF_ID)
 		if teamBeacons then
 			for j = 1, #teamBeacons do
-				UpdateBeacon(teamBeacons[j], teams[i])
+				UpdateBeacon(teamBeacons[j], teams[i], dropZones)
 			end
 		end
 	end
@@ -220,7 +259,45 @@ local function UpdateBeacons()
 	end
 end
 
--- Moves the growth on by dt seconds of game time
+-- The decal is made by a gadget, so look for it: centred on the beacon and as large as its capture zone
+local function FindDecals()
+	local missing = false
+	for _, b in pairs(beacons) do
+		missing = missing or (b.landed and not b.decal)
+	end
+	if not missing then return end
+	local decals = GetAllGroundDecals()
+	for i = 1, #decals do
+		local x1, z1, x2, _, _, z2 = GetGroundDecalQuadPos(decals[i])
+		if x1 and x2 - x1 > 400 then
+			for _, b in pairs(beacons) do
+				if not b.decal and abs((x1 + x2) / 2 - b.x) < 4 and abs((z1 + z2) / 2 - b.z) < 4 then
+					b.decal, b.tint = decals[i], nil
+				end
+			end
+		end
+	end
+end
+
+local function TintDecal(b, now)
+	local r, g, bl, a = unpack(ZONE_NEUTRAL)
+	if b.team ~= GAIA_TEAM_ID then
+		local c = TeamColour(b.team)
+		r, g, bl, a = c[1] * ZONE_TEAM_BRIGHT, c[2] * ZONE_TEAM_BRIGHT, c[3] * ZONE_TEAM_BRIGHT, ZONE_TEAM_ALPHA
+	end
+	if now < (b.capturedUntil or 0) then
+		local f = 0.5 - 0.5 * cos(2 * pi * now / ZONE_FLASH_TIME)
+		local grey = ZONE_FLASH
+		r, g, bl, a = r + (grey[1] - r) * f, g + (grey[2] - g) * f, bl + (grey[3] - bl) * f, a + (grey[4] - a) * f
+	end
+	local tint = r + 10 * g + 100 * bl + 1000 * a
+	if tint ~= b.tint then
+		b.tint = tint
+		if not SetGroundDecalTint(b.decal, r, g, bl, a) then b.decal = nil end
+	end
+end
+
+-- Moves the ring on by dt seconds of game time
 local function Animate(b, dt)
 	if b.nextBase then
 		b.shown = b.shown + COMPLETE_SPEED * dt
@@ -239,13 +316,17 @@ end
 
 function widget:Initialize()
 	if not gl.CreateShader then
-		Spring.Echo("[Beacon Ranges] shaders are not available, beacon zones will not be drawn")
+		Spring.Echo("[Beacon Ranges] shaders are not available, beacon rings will not be drawn")
 		widgetHandler:RemoveWidget(self)
 		return
 	end
+	for unitDefID, unitDef in pairs(UnitDefs) do
+		if unitDef.name:find("dropzone") then
+			dropZoneDefs[#dropZoneDefs + 1] = unitDefID
+		end
+	end
 	local constants = {
-		SQUARE = SQUARE, ART_SCALE = ART_SCALE, LINE_ALPHA = LINE_ALPHA, MESH_ALPHA = MESH_ALPHA,
-		GLOW_ALPHA = GLOW_ALPHA, BACK_ALPHA = BACK_ALPHA, GROWN_ALPHA = GROWN_ALPHA, FRONT_ALPHA = FRONT_ALPHA,
+		SQUARE = SQUARE, SEGMENTS = SEGMENTS, LINE_ALPHA = LINE_ALPHA, BACK_ALPHA = BACK_ALPHA, BLINK_SPEED = BLINK_SPEED,
 		SLOPE_START = math.tan(math.rad(SLOPE_START)), SLOPE_END = math.tan(math.rad(SLOPE_END)), SLOPE_VISIBLE = SLOPE_VISIBLE,
 	}
 	local function Fill(source)
@@ -256,7 +337,7 @@ function widget:Initialize()
 	shader = gl.CreateShader({
 		vertex = Fill(vertexShader),
 		fragment = Fill(fragmentShader),
-		uniformInt = {heightTex = 0, zoneTex = 1},
+		uniformInt = {heightTex = 0},
 	})
 	if not shader then
 		Spring.Echo("[Beacon Ranges] shader failed: " .. tostring(gl.GetShaderLog()))
@@ -264,23 +345,29 @@ function widget:Initialize()
 		return
 	end
 	uCentre = gl.GetUniformLocation(shader, "centre")
+	uPlane = gl.GetUniformLocation(shader, "plane")
+	uRing = gl.GetUniformLocation(shader, "ring")
 	uBase = gl.GetUniformLocation(shader, "base")
 	uFill = gl.GetUniformLocation(shader, "fill")
 	uState = gl.GetUniformLocation(shader, "state")
+	ringGrid = gl.CreateList(gl.BeginEnd, GL.QUADS, DrawGrid)
 	UpdateBeacons()
 end
 
 function widget:Shutdown()
 	if shader then gl.DeleteShader(shader) end
-	for _, list in pairs(gridLists) do
-		gl.DeleteList(list)
+	for _, b in pairs(beacons) do
+		if b.decal then SetGroundDecalTint(b.decal, unpack(ZONE_NEUTRAL)) end
 	end
-	gl.DeleteTexture(ZONE_TEXTURE)
+	if ringGrid then gl.DeleteList(ringGrid) end
 end
 
 function widget:GameFrame(n)
 	if n % POLL_FRAMES == 0 then
 		UpdateBeacons()
+	end
+	if n % 30 == 0 then
+		FindDecals()
 	end
 end
 
@@ -290,6 +377,7 @@ function widget:DrawWorldPreUnit()
 	lastTime = now
 	for _, b in pairs(beacons) do
 		Animate(b, dt)
+		if b.decal then TintDecal(b, now) end
 	end
 	if IsGUIHidden() then return end
 
@@ -297,20 +385,30 @@ function widget:DrawWorldPreUnit()
 	glDepthMask(false)
 	glBlending(GL.ONE, GL.ONE_MINUS_SRC_ALPHA)
 	glTexture(0, "$heightmap")
-	glTexture(1, ZONE_TEXTURE)
 	glUseShader(shader)
+	local turned = now * TURN_SPEED % 1
 	for _, b in pairs(beacons) do
-		if b.landed and IsSphereInView(b.x, b.y, b.z, b.radius * 1.1) then
+		if b.landed and IsSphereInView(b.x, b.y, b.z, DROPZONE_RADIUS) then
 			local base, fill = b.base, b.fill
-			glUniform(uCentre, b.x, b.z, b.radius)
-			glUniform(uBase, base[1], base[2], base[3])
-			glUniform(uFill, fill[1], fill[2], fill[3])
-			glUniform(uState, b.shown, min(1, b.shown * 20), b.flash)
-			glCallList(GetGrid(b.radius))
+			if b.hasDropZone then
+				glUniform(uCentre, b.x, b.z, DROPZONE_RADIUS)
+				glUniform(uPlane, b.y, 1)
+				glUniform(uRing, DROPZONE_FROM, DROPZONE_TO, 0, 0)
+				glPolygonOffset(-50, -50) -- as the Dropzone's hologram, which lies flat
+			else
+				glUniform(uCentre, b.x, b.z, RING_RADIUS)
+				glUniform(uPlane, 0, 0)
+				glUniform(uRing, RING_FROM, RING_TO, 1, turned)
+				glPolygonOffset(false)
+			end
+			glUniform(uBase, base[1], base[2], base[3], base[4])
+			glUniform(uFill, fill[1], fill[2], fill[3], fill[4])
+			glUniform(uState, b.shown, b.flash, now % 1000)
+			glCallList(ringGrid)
 		end
 	end
 	glUseShader(0)
-	glTexture(1, false)
+	glPolygonOffset(false)
 	glTexture(0, false)
 	glBlending(GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA)
 	glDepthTest(false)

@@ -3,7 +3,7 @@ local resources = {
 		x = 6216,
 		z = 4069,
 		feature = nil,
-		radiusmult = 3,
+		radiusmult = 2,
 		points = 0,
 	},
 	{ --north west

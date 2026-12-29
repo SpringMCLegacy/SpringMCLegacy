@@ -4,7 +4,7 @@ local resources = {
 		z = 6088,
 		feature = nil,
 		points = 0,
-		radiusmult = 3,		
+		radiusmult = 2,		
 	},
 	{ -- north hill
 		x = 5855,
