@@ -25,7 +25,7 @@ local COM1D = Commando:New{
 	},
 		
 	customparams = {
-		variant         = "COM-2D",
+		variant         = "COM-1D",
 		speed			= 90,
 		price			= 5580,
 		heatlimit 		= 10,
