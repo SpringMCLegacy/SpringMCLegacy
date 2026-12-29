@@ -91,14 +91,6 @@ ENGINE_STAGES = {
 	[5] = {main = 1}, -- burn to orbit
 }
 
-doors = {}
-links = {}
-for i = 1,4 do
-	doors[i] = piece("door" .. i)
-	links[i] = piece("link" .. i)
-end
-
-
 function TakeOff(bugout)
 	StartThread(LandingGearUp)
 	StartEngines()
@@ -132,66 +124,25 @@ function TakeOff(bugout)
 	Spring.DestroyUnit(unitID, false, true)
 end
 
-local WAIT_TIME = 10000
+-- CARGO CODE
+include ("anims/dropshipramps.lua")
 local DOOR_SPEED = math.rad(90)
-local x, _ ,z = Spring.GetUnitPosition(unitID)
-
-local cargoLeft
-
-function UnloadMech(i, lastMech)
-	Signal(2 ^ (i + 1 + #weapons))
-	SetSignalMask(2 ^ (i + 1 + #weapons))
-	local env = Spring.UnitScript.GetScriptEnv(cargo[i])
-	if env and env.script and env.script.StartMoving then -- TODO: shouldn't be required, maybe if cargo died?
-		Spring.UnitScript.CallAsUnit(cargo[i], env.script.StartMoving, false)
-		Spring.SetUnitCOBValue(cargo[i], COB.ACTIVATION, 1)
-	end
-	local currUnitDef = UnitDefs[Spring.GetUnitDefID(cargo[i])]
-	local moveSpeed = currUnitDef.speed * 1.2
-	local pieceNum = (i-1) % 4 +1
-	-- Move to the ramp
-	Spring.UnitScript.AttachUnit(cargoPieces[pieceNum], cargo[i])
-	Move(links[pieceNum], x_axis, (i <= 2 and 1 or -1) * 50, moveSpeed)
-	WaitForMove(links[pieceNum], x_axis)
-	-- We already moved to the edge, proceed down the ramp
-	Move(cargoPieces[pieceNum], z_axis, (i <= 2 and -1 or 1) and 75, moveSpeed) -- 65
-	WaitForMove(cargoPieces[pieceNum], z_axis)
-	Spring.UnitScript.DropUnit(cargo[i])
-	Spring.SetUnitBlocking(cargo[i], true, true, true, true, true, true, true)
-	-- change bugout depending on side of leopard
-	local dx, _, dz = Spring.GetUnitDirection(unitID)
-	local UNLOAD_X = x + 300 * dz * (i <= 2 and 1 or -1)
-	local UNLOAD_Z = z + 300 * dx * (i <= 2 and -1 or 1)
-	Spring.GiveOrderToUnit(cargo[i], CMD.MOVE, {UNLOAD_X, 0, UNLOAD_Z}, {"alt"})
-	--Spring.MarkerAddPoint(UNLOAD_X, 0, UNLOAD_Z)
-	Sleep(1000)
-	Move(cargoPieces[pieceNum], z_axis, 0)
-	Move(links[pieceNum], x_axis, 0)
-	PlaySound("dropship_doorclose")
-	Turn(doors[pieceNum], z_axis, 0, DOOR_SPEED/3)
-	WaitForTurn(doors[pieceNum], z_axis)
-	if i == lastMech then -- This was the last mech out
-		Sleep(2000)
-		TakeOff()
-	end
-end
-
-function UnloadCargo()
-	cargoLeft = numCargo
-	PlaySound("dropship_dooropen")
-	local numCargoAnim = math.min(numCargo, 4) -- in case of more than 4 mechs 
-	for i = 1, numCargoAnim do
-		Turn(links[i], y_axis, (i <= 2 and 1 or -1) * math.rad(90)) -- bad argument #1 to 'Turn' (number expected, got nil), happens when > 4 mechs transported
-		Turn(doors[i], z_axis, (i % 2 == 1 and -1 or 1) * math.rad(140), DOOR_SPEED)
-	end
-	WaitForTurn(doors[numCargoAnim], z_axis)
-	for i = 1, numCargoAnim do
-		Turn(links[i], x_axis, math.rad(25))
-		Turn(cargoPieces[i], x_axis, -math.rad(25))
-	end
-	for i = 1, numCargo do
-		StartThread(UnloadMech, i, numCargo)
-	end	
+RAMPS = {}
+for i = 1, 4 do -- a bay with a door of its own for each Mech, two on either side
+	local door = piece("door" .. i)
+	local side = i <= 2 and 1 or -1
+	RAMPS[i] = {
+		link = piece("link" .. i), linkAxis = x_axis, linkOut = side * 50, pad = cargoPieces[i], padOut = 75,
+		slope = math.rad(25), side = side * math.rad(90), pace = 1.2, pause = 3000,
+		Open = function()
+			Turn(door, z_axis, (i % 2 == 1 and -1 or 1) * math.rad(140), DOOR_SPEED)
+			WaitForTurn(door, z_axis)
+		end,
+		Close = function()
+			Turn(door, z_axis, 0, DOOR_SPEED/3)
+			WaitForTurn(door, z_axis)
+		end,
+	}
 end
 
 function Drop()

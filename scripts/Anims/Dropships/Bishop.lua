@@ -36,9 +36,9 @@ function Crashed()
 	CutEngines()
 	local x,y,z = Spring.GetUnitPosition(unitID)
 	for i = 1, 5 do
-		Spring.SpawnCEG("dropship_heavy_dust", x,y,z)
+		GG.GroundDust("dropship_heavy_dust", x,y,z, 0,1,0, 0,1, unitID)
 	end
-	Spring.SpawnCEG("mech_jump_dust", x,y,z)
+	GG.GroundDust("mech_jump_dust", x,y,z, 0,1,0, 0,1, unitID)
 	--Sleep(3000)
 	local engine1, engine2, engine3, engine4 = piece("engine1", "engine2", "engine3", "engine4")
 	Explode(engine1, SFX.SHATTER)
@@ -236,7 +236,7 @@ function UnloadCargo()
 		local front, up, right = Spring.GetUnitVectors(unitID)
 		GG.SpawnDecal("decal_outpost", TX, TZ, nil, ANGLE)--math.atan2(front[1], front[3]))
 		for i = 1, 5 do
-			SpawnCEG("mech_jump_dust", TX,TY,TZ)
+			GG.GroundDust("mech_jump_dust", TX,TY,TZ, 0,1,0, 0,1, unitID)
 			Sleep(60)
 		end
 		Spring.UnitScript.DropUnit(cargoID)

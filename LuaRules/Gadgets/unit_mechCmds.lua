@@ -217,7 +217,7 @@ local CMD_DESCS_TO_ADD = {
 }
 
 local SUPPORT_CMD_DESCS_TO_ADD = {
-	moveCmdDesc,
+	moveCmdDesc, turnCmdDesc, stopCmdDesc,
 }
 
 local VPAD_CMD_DESCS_TO_ADD = {

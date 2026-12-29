@@ -74,6 +74,7 @@ function TouchDown()
 		Spring.DestroyUnit(unitID, true)
 	else -- safely down
 		stage = 4
+		UnloadAeros()
 		for i = 1, info.numDusts do
 			local pieceNum = piece("dust" .. i)
 			GG.EmitSfxName(unitID, pieceNum, "mech_jump_dust")
@@ -110,6 +111,7 @@ function TakeOff(bugout)
 	Sleep(10000)
 	-- We're out of the atmosphere, bye bye!
 	if bugout then
+		AerosLost(true)
 		for i, cargoID in pairs(cargo) do
 			GG.ChangeTeamResource(teamID, "cbills", UnitDefs[Spring.GetUnitDefID(cargoID)].metalCost)
 			Spring.DestroyUnit(cargoID, false, true)

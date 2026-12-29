@@ -154,6 +154,11 @@ end
 -- TODO: this is copy pasta from L208 outpost_dropZone.lua LockHeavy function, generalise it?
 local locked = {} -- unitID[unitDefID] = true
 
+-- Players order aerofighters from the Dropship (outpost_dropZone.lua), only SmartBot still buys them here
+local function SellsAeros(teamID)
+	return GG.AI_TEAMS and GG.AI_TEAMS[teamID] or false
+end
+
 local function LockAssault(acID, lock) 
 	local cmdDescs = GetUnitCmdDescs(acID)
 	locked[acID] = locked[acID] or {}
@@ -168,7 +173,9 @@ local function LockAssault(acID, lock)
 			EditUnitCmdDesc(acID, i, {hidden = lock})		
 		end
 	end
-	GG.ShowBuildOptionsByType(acID, "order", menuTypeCache, menuCmdIDs, typeStringIndex, locked[acID])
+	-- players have nothing to buy here until the Avenger is unlocked
+	local menu = lock and not SellsAeros(Spring.GetUnitTeam(acID)) and "deploy" or "order"
+	GG.ShowBuildOptionsByType(acID, menu, menuTypeCache, menuCmdIDs, typeStringIndex, locked[acID])
 end
 GG.LockAssault = LockAssault
 
@@ -262,13 +269,15 @@ local function ModifyStockpile(teamID, sortie, amount, oldState, newState)
 	local cmdID = sortie.cmdDesc.id
 	if oldState then -- may be brand spankin' new
 		teamSorties[teamID][-cmdID][oldState] = teamSorties[teamID][-cmdID][oldState] - amount -- attempt to index nil
-	elseif not teamSorties[teamID][-cmdID] then  -- first time, setup
-		teamSorties[teamID][-cmdID] = {
-			active = 0,
-			prep = 0,
-			inbound = 0,
-			ready = 0,
-		}
+	else
+		if not teamSorties[teamID][-cmdID] then  -- first time, setup
+			teamSorties[teamID][-cmdID] = {
+				active = 0,
+				prep = 0,
+				inbound = 0,
+				ready = 0,
+			}
+		end
 		teamAvailableSortieSlots[teamID] = teamAvailableSortieSlots[teamID] - amount
 	end
 	if newState then -- not dieing
@@ -282,6 +291,18 @@ local function ModifyStockpile(teamID, sortie, amount, oldState, newState)
 	Spring.SetTeamRulesParam(teamID, "TEAM_AERO_SLOTS_REMAINING", teamAvailableSortieSlots[teamID])
 	UpdateCMDs(teamID, sortie, teamSorties[teamID][-cmdID][newState] or teamSorties[teamID][-cmdID][oldState], newState or "none")
 end
+
+-- The Dropship has landed with new aerofighters, see scripts/Dropship.lua
+local function DeliverAeros(teamID, aeroDefIDs)
+	GG.PlaySoundForTeam(teamID, "bb_outpost_aircon_preparing", 1)
+	for _, unitDefID in ipairs(aeroDefIDs) do
+		local sortie = sortieDefs[unitDefID]
+		ModifyStockpile(teamID, sortie, 1, nil, "prep")
+		DelayCall(ModifyStockpile, {teamID, sortie, 1, "prep", "ready"}, sortie.prepDelay * 30)
+	end
+	DelayCall(GG.PlaySoundForTeam, {teamID, "bb_outpost_aircon_ready", 1}, sortieDefs[aeroDefIDs[1]].prepDelay * 30)
+end
+GG.DeliverAeros = DeliverAeros
 
 ----------------------------------------------------------------
 --spawning
@@ -569,6 +590,9 @@ function gadget:UnitCreated(unitID, unitDefID, teamID)
 			else
 				-- add in the deploy sortie cmddescs
 				AddSortieDescs(unitID, teamID, cmdDesc.id, false) -- always add
+				if not SellsAeros(teamID) and not UnitDefs[-cmdDesc.id].customParams.unlocklevel then
+					toDelete[cmdDesc.id] = true
+				end
 			end
 		end
 	end
@@ -619,6 +643,7 @@ function gadget:AllowCommand(unitID, unitDefID, teamID, cmdID, cmdParams, cmdOpt
 	-- check if command is a sortie
 	local sortie = sortieCmdIDs[cmdID]
 	if not sortie then
+		if cmdID < 0 and not Spring.FindUnitCmdDesc(unitID, cmdID) then return false end -- not sold here
 		return GG.PurchaseOrders(unitID, unitDefID, teamID, cmdID, cmdOptions, SendPurchaseOrder, menuTypeCache, menuCmdIDs, typeStrings, typeStringIndex, teamAvailableSortieSlots[teamID], locked[unitID])
 	end
 	

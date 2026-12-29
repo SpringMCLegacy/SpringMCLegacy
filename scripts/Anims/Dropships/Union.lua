@@ -97,78 +97,24 @@ ENGINES = {
 }
 
 -- CARGO CODE
+include ("anims/dropshipramps.lua")
 local link, pad, main_door, hanger_door, vtol_pad = piece ("link", "pad", "main_door", "hanger_door", "vtol_pad")
-
-local WAIT_TIME = 10000
 local DOOR_SPEED = math.rad(90)
-local x, _ ,z = Spring.GetUnitPosition(unitID)
---local dx, _, dz = Spring.GetUnitDirection(unitID)
-local dirAngle = HEADING / 2^16 * 2 * math.pi
-local dx = math.sin(dirAngle)
-local dz = math.cos(dirAngle)
-local UNLOAD_X = x + 300 * dx
-local UNLOAD_Z = z + 300 * dz
 
-function UnloadCargo()
-	-- has some custom moves and turns so for not common for now
-	-- but should be doable later without too much hassle
-	PlaySound("dropship_dooropen")
-	Turn(main_door, x_axis, math.rad(110), DOOR_SPEED)
-	Turn(hanger_door, y_axis, math.rad(90), DOOR_SPEED * 0.5)
-	Turn(link, x_axis, math.rad(35), DOOR_SPEED * 10)
-	Turn(vtol_pad, y_axis, math.rad(90), DOOR_SPEED * 10)
-	WaitForTurn(main_door, x_axis)
-	
-	for i, cargoID in ipairs(cargo) do
-		Move(link, z_axis, 0)
-		Move(pad, z_axis, 0)
-		Turn(pad, x_axis, math.rad(-35))
-		Move(vtol_pad, x_axis, 0)
-
-		WaitForMove(link, z_axis)
-		WaitForMove(pad, z_axis)
-		
-		-- start cargo moving anim
-		env = Spring.UnitScript.GetScriptEnv(cargoID)
-		if env and env.script and env.script.StartMoving then -- TODO: shouldn't be required, maybe if cargo died?
-			Spring.UnitScript.CallAsUnit(cargoID, env.script.StartMoving, false)
-			Spring.SetUnitCOBValue(cargoID, COB.ACTIVATION, 1)
-		end
-		
-		-- attach and move
-		local currUnitDef = UnitDefs[Spring.GetUnitDefID(cargoID)]
-		local buildTime = currUnitDef.buildTime
-
-		if currUnitDef.canFly then
-			Spring.UnitScript.AttachUnit(vtol_pad, cargoID)
-			Move(vtol_pad, x_axis, 128, 64)
-			WaitForMove(vtol_pad, x_axis)
-			Spring.SetUnitVelocity(cargoID, 8, 4, 0)
-		else
-			Spring.UnitScript.AttachUnit(pad, cargoID)
-			local moveSpeed = currUnitDef.speed * 0.8 -- 1.2
-			Move(link, z_axis, 73, moveSpeed)
-			WaitForMove(link, z_axis)
-			Move(pad, z_axis, 100, moveSpeed)
-			WaitForMove(pad, z_axis)
-		end
-		if cargoID and Spring.ValidUnitID(cargoID) and not Spring.GetUnitIsDead(cargoID) then
-			Spring.UnitScript.DropUnit(cargoID)
-			Spring.SetUnitBlocking(cargoID, true, true, true, true, true, true, true)
-			if currUnitDef.canFly then
-				Spring.GiveOrderToUnit(cargoID, CMD.MOVE, {TX + 256, 0, Z}, {})
-			else
-				Spring.SetUnitMoveGoal(cargoID, UNLOAD_X +  math.random(-100, 100), 0, UNLOAD_Z +  math.random(-100, 100), 25) -- bug out over here
-			end
-		end
-		Sleep(2000)
-	end
-	StartThread(DeployWeapons, false)
-	PlaySound("dropship_doorclose")
-	Turn(main_door, x_axis, 0, DOOR_SPEED/2)
-	Turn(hanger_door, y_axis, 0, DOOR_SPEED/2)
-	WaitForTurn(hanger_door, y_axis)
-	WaitForTurn(main_door, x_axis)
-	Sleep(WAIT_TIME)
-	TakeOff()
-end
+RAMPS = {{
+	link = link, linkAxis = z_axis, linkOut = 73, pad = pad, padOut = 100, vtolPad = vtol_pad,
+	slope = math.rad(35), side = 0, pace = 0.8, pause = 2000,
+	Open = function()
+		Turn(main_door, x_axis, math.rad(110), DOOR_SPEED)
+		Turn(hanger_door, y_axis, math.rad(90), DOOR_SPEED * 0.5)
+		Turn(vtol_pad, y_axis, math.rad(90), DOOR_SPEED * 10)
+		WaitForTurn(main_door, x_axis)
+	end,
+	Close = function()
+		StartThread(DeployWeapons, false)
+		Turn(main_door, x_axis, 0, DOOR_SPEED/2)
+		Turn(hanger_door, y_axis, 0, DOOR_SPEED/2)
+		WaitForTurn(hanger_door, y_axis)
+		WaitForTurn(main_door, x_axis)
+	end,
+}}

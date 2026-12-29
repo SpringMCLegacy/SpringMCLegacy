@@ -319,7 +319,7 @@ return {
 				id = GetCmdID('PERK_PARKOUR'),
 				action = 'perkparkour',
 				name = GG.Pad("Parkour"),
-				tooltip = 'Quicker jump start, and -1/3 second standing still after landing (none at level 3)',
+				tooltip = '50% Faster jumps and 33% jump recovery', -- of the crouch before and the stop after, see applyPerk
 				texture = 'bitmaps/ui/perks/parkour.png',	
 			},
 			valid = hasJumpjets,
@@ -683,7 +683,7 @@ return {
 				tooltip = 'Unlocks the ability to purchase Savior MRV and J-27 ammo carrier.', --'Unlock mech equipment mods',
 				texture = 'bitmaps/ui/upgrade.png',	
 			},
-			valid = isMechBay,
+			valid = function (unitDefID) return end, --isMechBay, support vehicles are ordered from the Dropship now
 			applyPerk = function (unitID)
 				GG.SetMechBayLevel(unitID, 2)
 			end,

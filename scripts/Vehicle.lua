@@ -486,6 +486,7 @@ end
 function script.HitByWeapon(x, z, weaponID, damage)
 	local wd = WeaponDefs[weaponID]
 	if not wd then return damage end
+	if SupportHit then SupportHit() end -- a deployed Savior shuts its platform
 	local heatDamage = wd.customParams.heatdamage or 0
 	--Spring.Echo(wd.customParams.heatdamage)
 	ChangeHeat(heatDamage)
@@ -1040,7 +1041,9 @@ function script.FireWeapon(weaponID)
 	volleyFrame = GetGameFrame() - ChainFireFrames(weaponID)
 	local targetType, user, targetID = Spring.GetUnitWeaponTarget(unitID, weaponID)
 	if targetType == 1 then
-		if unitDef.transportCapacity > 0 then -- apc
+		if unitDef.customParams.support then
+			-- a Savior with a gun: neither unloads its Mech nor drives closer by itself
+		elseif unitDef.transportCapacity > 0 then -- apc
 			if not deployed then
 				StartThread(UnLoad, targetID)
 			end
@@ -1111,8 +1114,6 @@ end
 
 if unitDef.customParams.support then -- TODO: mech/outpost style includes?
 	
-	local ammoLeft = 6
-	
 	-- Shared support anims
 	local crateID
 	function EnCrate()
@@ -1136,184 +1137,510 @@ if unitDef.customParams.support then -- TODO: mech/outpost style includes?
 		end
 	end
 	
+	-- Called when it has driven down the ramp of the Dropship
+	local function DriveOut()
+		Sleep(3000) -- clear of the ramp
+		if unitDef.name == "brv" then
+			StartThread(SetupArms, true)
+		end
+		GG.FindSupportBase(teamID, unitID)
+	end
 	
-	-- Savior & J-27
-
-	local passengerDefID
-	local passengerInfo
-	local passengerEnv
+	function DroveOut()
+		StartThread(DriveOut)
+	end
 	
-	local function DeployAnim()
-		if unitDef.name == "savior" then
-			local bed, bedL, bedR = piece("bed", "bedl", "bedr")
-			local flapL1, flapL2, flapR1, flapR2 = piece("flapl1", "flapl2", "flapr1", "flapr2")
-			Turn(bed, x_axis, math.rad(-90), ELEVATION_SPEED/2)
-			WaitForTurn(bed, x_axis)
-			Turn(bedL, z_axis, math.rad(-60), ELEVATION_SPEED/2)
-			Turn(bedR, z_axis, math.rad(60), ELEVATION_SPEED/2)
-			WaitForTurn(bedR, z_axis)
-			Turn(flapL1, z_axis, math.rad(179), ELEVATION_SPEED)
-			Turn(flapL2, z_axis, math.rad(179), ELEVATION_SPEED)
-			Turn(flapR1, z_axis, math.rad(-179), ELEVATION_SPEED)
-			Turn(flapR2, z_axis, math.rad(-179), ELEVATION_SPEED)
-			WaitForTurn(flapR2, z_axis)
-			Turn(flapL1, z_axis, math.rad(230), ELEVATION_SPEED)
-			Turn(flapL2, z_axis, math.rad(230), ELEVATION_SPEED)
-			Turn(flapR1, z_axis, math.rad(-230), ELEVATION_SPEED)
-			Turn(flapR2, z_axis, math.rad(-230), ELEVATION_SPEED)
-			WaitForTurn(flapR2, z_axis)
+	-- Savior & J-27: deployed in the field, or sent to one Mech (orders: outpost_mechBay.lua)
+	-- In a function of its own, because this script is near Lua's limit of 200 local variables
+	local function SetupDeploying()
+	-- Tuning
+	local REPAIR_RATE = 0.0375		-- of max HP a second, 75% of a Mech Bay (Outpost_MechBay.lua); body and limbs
+	local SUPPLY_RATE = 0.6			-- of a Mech Bay, for each Mech in the circle of a deployed J-27
+	local SUPPLY_RADIUS = 170		-- same as the Militia's Repair Yard
+	local MAX_CRATES = 6
+	local RESTORE_TIME = 5000		-- a hit shuts the Savior's platform until there were none for this long, like the bay
+	local BOARD_TIME = 40			-- seconds a Mech gets to reach the platform
+	local PLATFORM_SPEED = ELEVATION_SPEED * 2 -- of the Savior's flaps; the bed and its sides move at half of it
+	local TURN_SPEED = 80			-- degrees a second: a Savior turning its back to the Mech it was sent to
+	local MECH_TURN_SPEED = math.rad(120) -- a Mech on the platform turning its back to the truck
+	local CRATE_SLIDE = 4.5			-- how far a deployed J-27 slides its crates out to the sides
+	local CRATE_SPEED = 7			-- elmos a second
+	-- Constants
+	local CMD_DEPOSIT = GG.CustomCommands.GetCmdID("CMD_DEPOSIT")
+	local MOBILE, DEPLOYING, DEPLOYED, UNDEPLOYING = 0, 1, 2, 3 -- unit rules param support_state, also for the UI
+	local SIG_FOLD, SIG_WORK, SIG_BOARD, SIG_SHUT = {}, {}, {}, {}
+	local NOT_WHILE_DEPLOYED = {move = true, turn = true, guard = true, rtb = true, support_repair = true, support_resupply = true} -- by action
+	local isSavior = unitDef.name == "savior"
+	local isJ27 = unitDef.name == "j27"
+	local RING_CODE = "support" .. unitID
+	-- Variables
+	local supportState = MOBILE
+	local jobMech -- the Mech a Savior was sent to; it folds up again once that one is done
+	local jobStopped -- by a Stop order while it was still unfolding
+	local passengerID, passengerInfo, passengerEnv
+	local boarder -- on its way onto the platform
+	local bedReady, shut, hitAgain = false, false, false
+	local ammoLeft = MAX_CRATES
+	local crateUsed = 0 -- how much of the open crate the circle has given away, in full loads of a Mech
+	local supplied -- the Mech a J-27 was sent to and opened a crate for
+	local credits = {} -- [mechID] = seconds' worth of Mech Bay supplies it is due
+	
+	local function SetState(state)
+		supportState = state
+		SetUnitRulesParam(unitID, "support_state", state)
+		for i, cmdDesc in ipairs(Spring.GetUnitCmdDescs(unitID) or {}) do
+			if NOT_WHILE_DEPLOYED[cmdDesc.action] then
+				Spring.EditUnitCmdDesc(unitID, i, {disabled = state ~= MOBILE})
+			end
 		end
 	end
 	
-	function Deploy()
+	local function IsHere(mechID) -- alive and on the ground
+		return mechID and Spring.ValidUnitID(mechID) and not Spring.GetUnitIsDead(mechID) and not Spring.GetUnitTransporter(mechID)
+	end
+	
+	-- Savior: the platform. The bed stands up, its sides swing out and the flaps close round the Mech
+	local bed, bedL, bedR, flapL1, flapL2, flapR1, flapR2, mechlink
+	if isSavior then
+		bed, bedL, bedR = piece("bed", "bedl", "bedr")
+		flapL1, flapL2, flapR1, flapR2 = piece("flapl1", "flapl2", "flapr1", "flapr2")
+		mechlink = piece("mechlink")
+	end
+	
+	local function TurnFlaps(degrees, speed)
+		Turn(flapL1, z_axis, math.rad(degrees), speed)
+		Turn(flapL2, z_axis, math.rad(degrees), speed)
+		Turn(flapR1, z_axis, math.rad(-degrees), speed)
+		Turn(flapR2, z_axis, math.rad(-degrees), speed)
+		WaitForTurn(flapR2, z_axis)
+	end
+	
+	local function OpenPlatform()
+		PlaySound("Hydraulic")
+		Turn(bedL, z_axis, math.rad(-60), PLATFORM_SPEED/2)
+		Turn(bedR, z_axis, math.rad(60), PLATFORM_SPEED/2)
+		WaitForTurn(bedR, z_axis)
+		TurnFlaps(179, PLATFORM_SPEED)
+		TurnFlaps(230, PLATFORM_SPEED)
+		PlaySound("Thunk")
+	end
+	
+	local function ShutPlatform()
+		PlaySound("Hydraulic")
+		TurnFlaps(179, PLATFORM_SPEED)
+		TurnFlaps(0, PLATFORM_SPEED)
+		Turn(bedL, z_axis, 0, PLATFORM_SPEED/2)
+		Turn(bedR, z_axis, 0, PLATFORM_SPEED/2)
+		WaitForTurn(bedR, z_axis)
+	end
+	
+	local function Heading(id) -- in radians
+		return Spring.GetUnitHeading(id) / 32768 * math.pi
+	end
+	
+	local function HeadingDiff(from, to) -- the short way round, in radians
+		return (to - from + math.pi) % (2 * math.pi) - math.pi
+	end
+	
+	-- turns the truck on the spot until the platform is on the side of the Mech, wherever that goes meanwhile
+	local rearTurned = true
+	local function TurnRearTo(mechID)
+		SetSignalMask(SIG_FOLD)
+		local step = math.rad(TURN_SPEED) / 30
+		while IsHere(mechID) do
+			local x, _, z = Spring.GetUnitPosition(unitID)
+			local mx, _, mz = Spring.GetUnitPosition(mechID)
+			local heading = Heading(unitID)
+			local diff = HeadingDiff(heading, math.atan2(x - mx, z - mz))
+			if math.abs(diff) < step then break end
+			heading = HeadingDiff(0, heading + (diff > 0 and step or -step))
+			SetUnitValue(COB.HEADING, math.floor(heading / math.pi * 32768 + 0.5))
+			Sleep(33)
+		end
+		rearTurned = true
+	end
+	
+	-- J-27: the crates
+	-- Slides them out of the bed or back in, a pair at a time from the rear
+	local function SlideCrates(out)
+		for i = 1, MAX_CRATES, 2 do
+			local pair = out and MAX_CRATES - i or i
+			local left, right = piece("ammo" .. pair), piece("ammo" .. (pair + 1))
+			if ammoLeft >= pair then PlaySound("Hydraulic") end
+			Move(left, x_axis, out and -CRATE_SLIDE or 0, CRATE_SPEED)
+			Move(right, x_axis, out and CRATE_SLIDE or 0, CRATE_SPEED)
+			WaitForMove(right, x_axis)
+		end
+		PlaySound("Thunk")
+	end
+	
+	local function UseCrate()
+		if ammoLeft <= 0 then return end
+		Hide(piece("ammo" .. ammoLeft)) -- TODO: cache in a table
+		ammoLeft = ammoLeft - 1
+		--Spring.Echo("I've got", ammoLeft, "left, base is", GG.GetSupportBase(unitID))
+		SetUnitRulesParam(unitID, "support_crates", ammoLeft)
+	end
+	
+	local function Restock()
+		Sleep(33) -- not from inside the order that used up the last crate
+		--Spring.Echo("Awwww gees, I'm all out, best RTB!", GG.GetSupportBase(unitID))
+		Spring.GiveOrderToUnit(unitID, CMD_DEPOSIT, {}, {})
+	end
+	
+	-- Gives a Mech what the bay gives it in a second: one burst for each weapon.
+	-- Returns how much of a full load that was, 0 when it has all it can carry
+	local function GiveBursts(mechID)
+		local mechInfo = GG.lusHelper[Spring.GetUnitDefID(mechID)]
+		local mechEnv = Spring.UnitScript.GetScriptEnv(mechID)
+		if not (mechInfo and mechEnv and mechEnv.ChangeAmmo and mechEnv.currAmmo) then return 0 end
+		local kinds, share = 0, 0
+		for ammoType in pairs(mechEnv.currAmmo) do kinds = kinds + 1 end
+		for weaponNum, ammoType in pairs(mechInfo.ammoTypes) do
+			local current, full = mechEnv.currAmmo[ammoType], mechEnv.maxAmmo[ammoType]
+			if current and full and current < full then
+				local amount = math.min(mechInfo.burstLengths[weaponNum] or 1, full - current)
+				if Spring.UnitScript.CallAsUnit(mechID, mechEnv.ChangeAmmo, ammoType, amount) then
+					share = share + amount / full / kinds
+				end
+			end
+		end
+		return share
+	end
+	
+	local function NeedsAmmo(mechID)
+		local mechEnv = Spring.UnitScript.GetScriptEnv(mechID)
+		for ammoType, current in pairs(mechEnv and mechEnv.currAmmo or {}) do
+			if current < (mechEnv.maxAmmo[ammoType] or 0) then return true end
+		end
+		return false
+	end
+	
+	-- due: seconds of Mech Bay time to add
+	local function Supply(mechID, due)
+		local credit = (credits[mechID] or 0) + due
+		local share = 0
+		while credit >= 1 do
+			credit = credit - 1
+			share = share + GiveBursts(mechID)
+		end
+		credits[mechID] = credit
+		return share
+	end
+	
+	-- the circle of a deployed J-27: every friendly Mech in it, a crate for each full load given
+	local function SupplyCircle()
+		SetSignalMask(SIG_WORK)
+		local x, _, z = Spring.GetUnitPosition(unitID)
+		local allyTeam = Spring.GetUnitAllyTeam(unitID)
+		while true do
+			for _, mechID in ipairs(Spring.GetUnitsInCylinder(x, z, SUPPLY_RADIUS)) do
+				if ammoLeft > 0 and GG.mechCache[Spring.GetUnitDefID(mechID)] and Spring.GetUnitAllyTeam(mechID) == allyTeam
+				and IsHere(mechID) and NeedsAmmo(mechID) then
+					crateUsed = crateUsed + Supply(mechID, SUPPLY_RATE)
+					SetUnitRulesParam(mechID, "yard_repair", Spring.GetGameFrame()) -- "supported" status icon (gui_mcl_healthbar.lua)
+					if crateUsed >= 1 then
+						crateUsed = crateUsed - 1
+						UseCrate()
+					end
+				end
+			end
+			if ammoLeft == 0 then UnDeploy() return end -- and off to the bay
+			Sleep(1000)
+		end
+	end
+	
+	-- A J-27 next to the Mech it was sent to. Called by outpost_mechBay.lua, returns true when there is nothing left to do
+	function SupplyMech(mechID, seconds)
+		if supplied and supplied ~= mechID then -- it left the last one before that was full, the crate is gone all the same
+			supplied = nil
+			UseCrate()
+		end
+		if ammoLeft == 0 then
+			StartThread(Restock)
+			return true
+		end
+		if NeedsAmmo(mechID) then
+			supplied = mechID
+			Supply(mechID, seconds)
+			SetUnitRulesParam(mechID, "yard_repair", Spring.GetGameFrame())
+			return false
+		end
+		if supplied then
+			supplied = nil
+			UseCrate()
+			if ammoLeft == 0 then StartThread(Restock) end
+		end
+		return true
+	end
+	
+	local function RefillAmmoAnim()
+		local baseID = GG.GetSupportBase(unitID)
+		supplied, crateUsed = nil, 0
+		while ammoLeft < MAX_CRATES do
+			Sleep(1000)
+			local dist = Spring.ValidUnitID(baseID) and Spring.GetUnitSeparation(unitID, baseID, true)
+			if not dist or dist > 200 then return end -- it was called away
+			if ammoLeft < MAX_CRATES then
+				ammoLeft = ammoLeft + 1
+				Show(piece("ammo" .. ammoLeft)) -- TODO: cache in a table
+				SetUnitRulesParam(unitID, "support_crates", ammoLeft)
+			end
+		end
+	end
+	
+	function RefillAmmoCrates() -- by outpost_salvageYard.lua, on arrival at the bay
+		StartThread(RefillAmmoAnim)
+	end
+	
+	-- Savior: the Mech
+	local function NeedsRepair(mechID)
+		local curHP, maxHP = Spring.GetUnitHealth(mechID)
+		if curHP < maxHP then return true end
+		local mechEnv = Spring.UnitScript.GetScriptEnv(mechID)
+		for limb, limbMax in pairs(GG.lusHelper[Spring.GetUnitDefID(mechID)].limbHPs) do
+			local limbHP = mechEnv and mechEnv.limbHPControl(limb, 0) or 0
+			if limbHP > 0 and limbHP < limbMax then return true end -- 0 is a lost limb, a job for a Mech Bay
+		end
+		return false
+	end
+	
+	-- Why this unit can't do anything for that Mech, nil if it can
+	function WhyNotSupport(mechID)
+		if isJ27 then
+			if ammoLeft == 0 then return "J-27 is out of ammunition crates" end
+			if not NeedsAmmo(mechID) then return "That Mech has all the ammunition it can carry" end
+		elseif not NeedsRepair(mechID) then
+			return "That Mech has no damage a Savior can repair"
+		end
+	end
+	
+	local function Weld()
+		SetSignalMask(SIG_WORK)
+		local radius = Spring.GetUnitRadius(passengerID) * 0.6
+		local height = Spring.GetUnitHeight(passengerID)
+		while true do
+			-- the flaps work along the hull
+			local reach = math.rad(math.random(205, 250))
+			Turn(flapL1, z_axis, reach, ELEVATION_SPEED/3)
+			Turn(flapR2, z_axis, -reach, ELEVATION_SPEED/3)
+			reach = math.rad(math.random(205, 250))
+			Turn(flapL2, z_axis, reach, ELEVATION_SPEED/3)
+			Turn(flapR1, z_axis, -reach, ELEVATION_SPEED/3)
+			PlaySound("MechbayWelding")
+			local x, y, z = Spring.GetUnitPiecePosDir(unitID, mechlink)
+			local angle = math.random() * 2 * math.pi
+			x, z = x + math.sin(angle) * radius, z + math.cos(angle) * radius
+			y = y + height * (0.2 + 0.6 * math.random())
+			for i = 1, 10 do
+				GG.ExplosionFX("weld", x, y + i * 0.3, z)
+				Sleep(133)
+			end
+			Sleep(math.random(5, 15) * 100)
+		end
+	end
+	
+	local function Repair()
+		SetSignalMask(SIG_WORK)
+		local mechID = passengerID
+		StartThread(Weld)
+		while true do
+			if Spring.GetUnitTransporter(mechID) ~= unitID then return script.TransportDrop() end -- it died in here
+			if not NeedsRepair(mechID) then break end
+			local curHP, maxHP = Spring.GetUnitHealth(mechID)
+			Spring.SetUnitHealth(mechID, math.min(curHP + maxHP * REPAIR_RATE, maxHP))
+			for limb, limbMax in pairs(passengerInfo.limbHPs) do
+				if passengerEnv.limbHPControl and passengerEnv.limbHPControl(limb, 0) > 0 then
+					Spring.UnitScript.CallAsUnit(mechID, passengerEnv.limbHPControl, limb, -limbMax * REPAIR_RATE)
+				end
+			end
+			Sleep(1000)
+		end
+		Sleep(5000) -- always wait 5 seconds before shoving the mech out
+		script.TransportDrop(mechID)
+	end
+	
+	local function TakeAboard(mechID)
+		boarder = nil
+		passengerID = mechID
+		passengerInfo = GG.lusHelper[Spring.GetUnitDefID(mechID)]
+		passengerEnv = Spring.UnitScript.GetScriptEnv(mechID) or {}
+		if passengerEnv.script then
+			Spring.UnitScript.CallAsUnit(mechID, passengerEnv.script.StopMoving)
+		end
+		-- it walked in facing the truck, now it turns round to stand with its back to it
+		local facing = HeadingDiff(Heading(unitID), Heading(mechID))
+		Turn(mechlink, y_axis, facing)
+		Spring.UnitScript.AttachUnit(mechlink, mechID)
+		Turn(mechlink, y_axis, math.pi, MECH_TURN_SPEED)
+		StartThread(Repair)
+	end
+	
+	-- Walks a Mech onto the platform, once that is free
+	local function Board(mechID)
+		SetSignalMask(SIG_BOARD)
+		local walking, close = false, 0
+		for i = 1, BOARD_TIME * 4 do
+			if not IsHere(mechID) then break end
+			local dist
+			if bedReady and not passengerID and (not boarder or boarder == mechID) then
+				local x, y, z = Spring.GetUnitPiecePosDir(unitID, mechlink)
+				if not walking then
+					boarder = mechID
+					Spring.GiveOrderToUnit(mechID, CMD.STOP, {}, {})
+				elseif i % 4 == 0 then
+					local order = Spring.GetUnitCommands(mechID, 1)[1]
+					if order and not order.options.internal then break end -- it was called away
+				end
+				if not walking or i % 4 == 0 then Spring.SetUnitMoveGoal(mechID, x, y, z, 8) end
+				walking = true
+				local mx, _, mz = Spring.GetUnitPosition(mechID)
+				dist = math.sqrt((mx - x) ^ 2 + (mz - z) ^ 2)
+				if dist < 80 then close = close + 1 end
+				if dist < 20 or close > 24 then return TakeAboard(mechID) end -- right there, or can't get any nearer
+			end
+			Sleep(250)
+		end
+		if boarder == mechID then boarder = nil end
+		if jobMech == mechID then UnDeploy() end
+	end
+	
+	local function CloseUp() -- under fire
+		SetSignalMask(SIG_SHUT)
+		bedReady = false
+		script.TransportDrop()
+		if supportState ~= DEPLOYED then return end -- its job is over, it folds up instead
+		ShutPlatform()
+		repeat -- stay shut for as long as the hits keep coming
+			hitAgain = false
+			Sleep(RESTORE_TIME)
+		until not hitAgain
+		OpenPlatform()
+		bedReady, shut = true, false
+	end
+	
+	function SupportHit()
+		hitAgain = true
+		if isSavior and supportState == DEPLOYED and not shut then
+			shut = true
+			StartThread(CloseUp)
+		end
+	end
+	
+	-- Deploying
+	local function Unfold()
+		SetSignalMask(SIG_FOLD)
+		SetState(DEPLOYING)
+		if isSavior then
+			PlaySound("Hydraulic")
+			if jobMech then
+				rearTurned = false
+				StartThread(TurnRearTo, jobMech)
+			end
+			Turn(bed, x_axis, math.rad(-90), PLATFORM_SPEED/2)
+			WaitForTurn(bed, x_axis)
+			OpenPlatform()
+			while not rearTurned do Sleep(100) end
+			bedReady = true
+		else
+			SlideCrates(true)
+			local x, _, z = Spring.GetUnitPosition(unitID)
+			SetUnitRulesParam(unitID, "support_ring", 1) -- so outpost_mechBay.lua can clean up
+			GG.SpawnDecal("decal_yard", x, z, SUPPLY_RADIUS, nil, nil, RING_CODE, Spring.GetUnitAllyTeam(unitID))
+		end
+		SetState(DEPLOYED)
+		if jobStopped then
+			UnDeploy()
+		elseif jobMech then
+			StartThread(Board, jobMech)
+		elseif isJ27 then
+			StartThread(SupplyCircle)
+		end
+	end
+	
+	-- mechID: fold out for this Mech only
+	function Deploy(mechID)
+		if supportState ~= MOBILE then return end
+		jobMech, jobStopped = mechID, false
+		script.StopMoving()
+		Spring.ClearUnitGoal(unitID)
 		GG.SpeedChange(unitID, unitDefID, 0)
 		Spring.MoveCtrl.Enable(unitID)
 		speedHeld = true
-		StartThread(DeployAnim)
+		StartThread(Unfold)
 	end
 	
-	local CMD_DEPOSIT = GG.CustomCommands.GetCmdID("CMD_DEPOSIT")
-	local function UnDeployAnim()
-		if unitDef.name == "savior" then
-			local bed, bedL, bedR = piece("bed", "bedl", "bedr")
-			local flapL1, flapL2, flapR1, flapR2 = piece("flapl1", "flapl2", "flapr1", "flapr2")
-			Turn(flapL1, z_axis, math.rad(179), ELEVATION_SPEED)
-			Turn(flapL2, z_axis, math.rad(179), ELEVATION_SPEED)
-			Turn(flapR1, z_axis, math.rad(-179), ELEVATION_SPEED)
-			Turn(flapR2, z_axis, math.rad(-179), ELEVATION_SPEED)
-			WaitForTurn(flapR2, z_axis)
-			Turn(flapL1, z_axis, math.rad(0), ELEVATION_SPEED)
-			Turn(flapL2, z_axis, math.rad(0), ELEVATION_SPEED)
-			Turn(flapR1, z_axis, math.rad(0), ELEVATION_SPEED)
-			Turn(flapR2, z_axis, math.rad(0), ELEVATION_SPEED)
-			WaitForTurn(flapR2, z_axis)
-			Turn(bedL, z_axis, math.rad(0), ELEVATION_SPEED/2)
-			Turn(bedR, z_axis, math.rad(0), ELEVATION_SPEED/2)
-			WaitForTurn(bedR, z_axis)
-			Turn(bed, x_axis, math.rad(0), ELEVATION_SPEED/2)
+	-- A Stop order: calls off the job of a Savior, unless the Mech is already on it
+	function StopJob()
+		if not jobMech or passengerID then return end
+		if supportState == DEPLOYING then
+			jobStopped = true
+		else
+			UnDeploy()
+		end
+	end
+	
+	local function Fold(dropped)
+		SetSignalMask(SIG_FOLD)
+		SetState(UNDEPLOYING)
+		Signal(SIG_WORK)
+		Signal(SIG_BOARD)
+		Signal(SIG_SHUT)
+		jobMech, boarder = nil, nil
+		bedReady, shut = false, false
+		if isSavior then
+			dropped = passengerID or dropped
+			script.TransportDrop()
+			if dropped then Sleep(2500) end -- let it walk clear
+			ShutPlatform()
+			PlaySound("Hydraulic")
+			Turn(bed, x_axis, 0, PLATFORM_SPEED/2)
 			WaitForTurn(bed, x_axis)
-		elseif unitDef.name == "j27" then
-			Hide(piece("ammo" .. ammoLeft)) -- TODO: cache in a table
-			ammoLeft = ammoLeft - 1
-			--Spring.Echo("I've got", ammoLeft, "left, base is", GG.GetSupportBase(unitID))
-			GG.supportStatus = 0
-			if ammoLeft == 0 then
-				GG.supportStatus = 2
-				-- TODO: go home and pick up some more
-				--Spring.Echo("Awwww gees, I'm all out, best RTB!", GG.GetSupportBase(unitID))
-				--Spring.Echo("UnDeployAnim giving CMD_DEPOSIT")
-				Spring.GiveOrderToUnit(unitID, CMD_DEPOSIT, {GG.GetSupportBase(unitID)}, {})
-			end
+		else
+			SetUnitRulesParam(unitID, "support_ring", 0)
+			GG.KillDecals(RING_CODE)
+			credits = {}
+			SlideCrates(false)
 		end
 		Spring.MoveCtrl.Disable(unitID)
 		speedHeld = false
 		ApplySpeed()
+		SetState(MOBILE)
+		if isJ27 and ammoLeft == 0 then StartThread(Restock) end
 	end
 	
-	local REPAIR_RATE = 0.05
-	function Repair(passengerID)
-		SetSignalMask(1024)
-		--StartThread(MechBayRepair)
-		local curHP, maxHP = Spring.GetUnitHealth(passengerID)
-		while curHP ~= maxHP do
-			local newHP = math.min(curHP + maxHP * REPAIR_RATE, maxHP)
-			Spring.SetUnitHealth(passengerID, newHP)
-			--curHP, maxHP = GetUnitHealth(passengerID)
-			curHP, maxHP = Spring.GetUnitHealth(passengerID)
-			Sleep(1000)
-		end
-		Sleep(5000) -- always wait 5 seconds before shoving the mech out
-		script.TransportDrop(passengerID)
+	function UnDeploy(dropped)
+		if supportState == DEPLOYED then StartThread(Fold, dropped) end
 	end
 	
-	local function RefillAmmoAnim()
-		while ammoLeft < 6 do
-			Sleep(1000)
-			ammoLeft = ammoLeft + 1
-			Show(piece("ammo" .. ammoLeft)) -- TODO: cache in a table
+	-- by the engine, when a Mech that was ordered onto the Savior has come near
+	function script.TransportPickup(mechID)
+		if isSavior and supportState == DEPLOYED and mechID ~= jobMech then
+			StartThread(Board, mechID)
 		end
-		GG.supportStatus = 0 -- ready to go out and resupply again
 	end
 	
-	function RefillAmmoCrates()
-		StartThread(RefillAmmoAnim)
+	function script.TransportDrop()
+		if not passengerID then return end
+		Signal(SIG_WORK) -- kill repair threads
+		local mechID = passengerID
+		passengerID = nil
+		if Spring.ValidUnitID(mechID) and Spring.GetUnitTransporter(mechID) == unitID and not Spring.GetUnitIsDead(mechID) then
+			Spring.UnitScript.DropUnit(mechID)
+			-- bug out over there, away from the back of the truck
+			local x, _, z = Spring.GetUnitPosition(unitID)
+			local dx, dz = Spring.GetVectorFromHeading(Spring.GetUnitHeading(unitID))
+			Spring.SetUnitMoveGoal(mechID, x - 150 * dx, 0, z - 150 * dz, 30)
+		end
+		if supportState == DEPLOYED then
+			StartThread(TurnFlaps, 230, ELEVATION_SPEED/2) -- as they were
+			if jobMech then UnDeploy(true) end
+		end
 	end
 	
-	local suppliedAmmos = {}
+	end
+	SetupDeploying()
 	
-	function ResupplyAmmoType(passengerID, weaponNum, ammoType)
-		if ammoType then
-			suppliedAmmos[ammoType] = false -- so the loop has something to go over
-			local moreToDo = true
-			while moreToDo do
-				local amount = passengerInfo.burstLengths[weaponNum] or 1
-				local tookSome = passengerEnv.ChangeAmmo(ammoType, amount)
-				--if tookSome then Spring.Echo("Deduct " .. amount .. " " .. ammoType) end
-				moreToDo = moreToDo and tookSome
-				Sleep(1000)
-			end
-			suppliedAmmos[ammoType] = true
-		end
-	end
-
-	function Resupply(passengerID)
-		SetSignalMask(1024)
-		local ammoTypes = passengerInfo.ammoTypes
-		if passengerEnv.ChangeAmmo then
-			for weaponNum, ammoType in pairs(ammoTypes) do
-				StartThread(ResupplyAmmoType, passengerID, weaponNum, ammoType)
-			end
-		end
-		local resupplied = false
-		while not resupplied do
-			local allDone = true
-			for ammoType, done in pairs(suppliedAmmos) do
-				allDone = allDone and done
-			end
-			resupplied = allDone
-			Sleep(1000)
-		end
-		Sleep(1000) -- always wait 1 second before shoving the mech out
-		--Spring.Echo("Resupply is all done!")
-		script.TransportDrop(passengerID)
-	end
-
-	function script.TransportPickup (passengerID)
-		script.StopMoving()
-		-- stop movement again here in case of CMD_LOAD_ONTO being used
-		GG.SpeedChange(unitID, unitDefID, 0)
-		Spring.MoveCtrl.Enable(unitID)
-		speedHeld = true
-		passengerDefID = Spring.GetUnitDefID(passengerID)
-		passengerInfo = GG.lusHelper[passengerDefID]
-		passengerEnv = Spring.UnitScript.GetScriptEnv(passengerID)
-		--Spring.Echo("script.TransportPickup", passengerID, passengerDefID, passengerInfo, passengerEnv)
-		if passengerEnv then
-			Spring.UnitScript.CallAsUnit(passengerID, passengerEnv.script.StopMoving)
-		end
-		-- TODO: pickup animation
-		Spring.UnitScript.AttachUnit(piece("mechlink"), passengerID)
-		if unitDef.name == "savior" then
-			StartThread(Repair, passengerID)
-		elseif unitDef.name == "j27" then
-			StartThread(Resupply, passengerID)
-		end
-	end
-
-
-	function script.TransportDrop (passengerID, x, y, z)
-		local isTransporting = Spring.GetUnitIsTransporting(unitID)
-		if isTransporting and #isTransporting > 0 then
-			Signal(1024) -- kill repair anim & threads
-			passengerID = passengerID or isTransporting[1]
-			if passengerID and Spring.ValidUnitID(passengerID) and not Spring.GetUnitIsDead(passengerID) then
-				Spring.UnitScript.DropUnit(passengerID)
-				--Spring.SetUnitMoveGoal(passengerID, UNLOAD_X, 0, UNLOAD_Z, 50) -- bug out over here
-			end
-			StartThread(UnDeployAnim)
-		end
-	end
-
 	-- Salvager
 	local CRANE_Y = math.rad(30)
 	Spring.SetUnitNanoPieces(unitID, {piece("crane_wrist2")})

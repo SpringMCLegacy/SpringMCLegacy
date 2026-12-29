@@ -8,6 +8,7 @@ local BRV = Support:New{
 	--},
 	
 	customparams = {
+		needsoutpost	= "outpost_salvageyard", -- can only be ordered while the team has one, see outpost_dropZone.lua
 		tonnage			= 80,
 		variant         = "",
 		speed			= 50,

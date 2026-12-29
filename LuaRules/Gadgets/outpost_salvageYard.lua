@@ -16,6 +16,7 @@ local CMD_SET_BASE = GG.CustomCommands.GetCmdID("CMD_SET_BASE")
 local SALVAGER_ID = UnitDefNames["salvager"].id
 local SALVAGE_RANGE = 4000
 local CMD_DEPOSIT = GG.CustomCommands.GetCmdID("CMD_DEPOSIT")
+local CMD_TURN = GG.CustomCommands.GetCmdID("CMD_TURN")
 
 -- BRV
 local BRV_ID = UnitDefNames["brv"].id
@@ -62,6 +63,7 @@ local GiveOrderToUnit			= Spring.GiveOrderToUnit
 -- GG
 local DelayCall					= GG.Delay.DelayCall
 local COLOURS 					= GG.GameConstants.colours
+local J27_ID = UnitDefNames["j27"].id
 
 -- Constants
 local GAIA_TEAM_ID = Spring.GetGaiaTeamID()
@@ -118,6 +120,7 @@ GG.SYardUpgrade = SYardUpgrade -- for unit_perks, when there is an upgrade worth
 local salvagerYards = {} -- salvagerYards[salvagerID] = yardID
 local yardSalvagers = {} -- for now; yardSalvagers[yardID] = salvagerID
 local idleSalvagers = {} -- idleSalvagers[salvagerID] = true
+local stoppedSupports = {} -- stoppedSupports[salvagerID] = true, after a Stop order it waits for the next one
 
 -- Salvager
 local salvageCmdDesc = {
@@ -128,7 +131,7 @@ local salvageCmdDesc = {
 	tooltip = "Break down a wreck into components to be salvaged at the salvage yard.",
 	cursor	= "Reclaim",
 }
-local depositCmdDesc = { -- also BRV
+local depositCmdDesc = {
 	id 		= CMD_DEPOSIT,
 	type	= CMDTYPE.ICON,
 	name 	= GG.Pad("Deposit", "Salvage"),
@@ -145,29 +148,23 @@ local recoverCmdDesc = {
 	cursor	= "recover",
 }
 
+-- orders that put a stopped Salvager or BRV back to work
+local NEW_WORK = {
+	[CMD.MOVE] = true, [CMD.RECLAIM] = true, [CMD_DEPOSIT] = true, [CMD_RECOVER] = true, [CMD_SET_BASE] = true,
+}
+
+local returnCmdDesc = { -- with a wreck on its bed or without
+	id 		= CMD_DEPOSIT,
+	type	= CMDTYPE.ICON,
+	name 	= GG.Pad("Return", "to Base"),
+	action	= "deposit",
+	tooltip = "Return to the salvage yard, and unload the wreck it carries",
+}
+
 -- Support Vehicles related tables ---------------------------------------------------------------------
-local supportCosts = {
-	[SALVAGER_ID] = tonumber(UnitDefNames["salvager"].customParams.price),
-	[BRV_ID] = tonumber(UnitDefNames["brv"].customParams.price),
-}
-
-local supportDescs = {
+local supportDescs = { -- bought from the Dropship, see outpost_dropZone.lua
 	[SALVAGER_ID] = {GG.setBaseCmdDesc, salvageCmdDesc, depositCmdDesc},
-	[BRV_ID] = {GG.setBaseCmdDesc, recoverCmdDesc},
-}
-
--- Yard Support Ordering Descs
-local newSalvagerCmdDesc = {
-	id 		= -SALVAGER_ID,
-	type	= CMDTYPE.ICON,
-	action	= "newsalvager",
-	tooltip = GG.GetBuildToolTip(SALVAGER_ID, 1, "Build"),
-}
-local newBRVCmdDesc = {
-	id 		= -BRV_ID,
-	type	= CMDTYPE.ICON,
-	action	= "newbrv",
-	tooltip = GG.GetBuildToolTip(BRV_ID, 1, "Build"),
+	[BRV_ID] = {GG.setBaseCmdDesc, recoverCmdDesc, returnCmdDesc},
 }
 
 -- Salavge resource related functions -------------------------------------------------------------------
@@ -218,7 +215,7 @@ local brvAttachers = {}
 local function FeatureDetach(featureID)
 	if not featureAttachers[featureID] then return end
 	Spring.DestroyUnit(featureAttachers[featureID].fake, false, true)
-	brvAttachers[featureAttachers[featureID]] = nil
+	brvAttachers[featureAttachers[featureID].unit] = nil
 	featureAttachers[featureID] = nil
 	Spring.SetFeatureBlocking(featureID, true, true, true, true, true, true, true)
 end
@@ -300,6 +297,20 @@ local function AssociateSupport(yardID, teamID, supportID)
 end
 GG.AssociateSupport = AssociateSupport
 
+-- Straight from the Dropship: work from the nearest outpost of the right kind
+local function FindSupportBase(teamID, supportID)
+	local outpost = UnitDefNames[UnitDefs[GetUnitDefID(supportID)].customParams.needsoutpost]
+	local nearest, nearestDist
+	for _, outpostID in ipairs(Spring.GetTeamUnitsByDefs(teamID, outpost.id) or {}) do
+		local dist = GetUnitSeparation(supportID, outpostID, true)
+		if dist and (not nearestDist or dist < nearestDist) then
+			nearest, nearestDist = outpostID, dist
+		end
+	end
+	if nearest then AssociateSupport(nearest, teamID, supportID) end
+end
+GG.FindSupportBase = FindSupportBase
+
 local function ChangeSupportLance(teamID, unitID, delta)
 	if not teamID or not unitID or not delta or not remainingSupportSlots[teamID] then
 		Spring.Log("outpost_salvageYard", "FLOZi logic fail something was nil", teamID, unitID, delta, remainingSupportSlots[teamID])
@@ -323,9 +334,7 @@ function gadget:UnitCreated(unitID, unitDefID, teamID, builderID)
 		yardQueues[unitID] = {}
 		yardRaws[unitID] = 0
 		yardTeams[unitID] = teamID
-		InsertUnitCmdDesc(unitID, newSalvagerCmdDesc)
-		InsertUnitCmdDesc(unitID, newBRVCmdDesc) -- TODO: lock behind an upgrade
-	elseif supportCosts[unitDefID] then
+	elseif supportDescs[unitDefID] then
 		ChangeSupportLance(teamID, unitID, 1)
 		GG.ClearDefaultCmds(unitID)
 		GG.AddSupportCmds(unitID, supportDescs[unitDefID])
@@ -345,7 +354,8 @@ function gadget:UnitDestroyed(unitID, unitDefID, teamID)
 	end
 	yardSalvagers[unitID] = nil
 	idleSalvagers[unitID] = nil
-	if supportCosts[unitDefID] then
+	stoppedSupports[unitID] = nil
+	if supportDescs[unitDefID] then
 		ChangeSupportLance(teamID, unitID, -1)
 	end
 end
@@ -353,7 +363,7 @@ end
 function gadget:UnitGiven(unitID, unitDefID, newTeam, oldTeam)
 	if yardLevels[unitID] then
 		yardTeams[unitID] = newTeam
-	elseif supportCosts[unitDefID] then
+	elseif supportDescs[unitDefID] then
 		ChangeSupportLance(newTeam, unitID, 1)
 		ChangeSupportLance(oldTeam, unitID, -1)
 	end
@@ -437,7 +447,7 @@ function gadget:ProjectileDestroyed(proID)
 end
 
 function gadget:UnitIdle(unitID, unitDefID, teamID)
-	if supportCosts[unitDefID] then -- is a support
+	if supportDescs[unitDefID] and not stoppedSupports[unitID] then -- is a support
 		local yardID = salvagerYards[unitID]
 		if yardID and ValidUnitID(yardID) and not Spring.GetUnitIsDead(yardID) then
 		--Spring.Echo("Yawn! Nought to do here boss")
@@ -453,9 +463,24 @@ function gadget:UnitIdle(unitID, unitDefID, teamID)
 end
 
 function gadget:AllowCommand(unitID, unitDefID, teamID, cmdID, cmdParams, cmdOptions)
-	local isSalvager = supportCosts[unitDefID] --salvagerYards[unitID]
+	local isSalvager = supportDescs[unitDefID] --salvagerYards[unitID]
+	if isSalvager then
+		if cmdID == CMD.STOP or cmdID == CMD_TURN then
+			stoppedSupports[unitID] = true
+			idleSalvagers[unitID] = false -- or the next wreck near its yard would set it off again
+		elseif NEW_WORK[cmdID] then
+			stoppedSupports[unitID] = nil
+		end
+	end
 	if cmdID == CMD_DEPOSIT then
+		if (Spring.GetUnitRulesParam(unitID, "support_state") or 0) > 0 then return false end -- a deployed J-27
 		local yardID = salvagerYards[unitID]
+		if unitDefID == J27_ID and not (yardID and ValidUnitID(yardID) and not Spring.GetUnitIsDead(yardID)) then
+			salvagerYards[unitID] = nil
+			GG.FindSupportBase(teamID, unitID) -- the nearest Mech Bay there is now
+			yardID = salvagerYards[unitID]
+			if not yardID then Spring.SendMessageToTeam(teamID, "There is no Mech Bay to restock at") end
+		end
 		if yardID then --isSalvager then -- is a Salvager
 			idleSalvagers[unitID] = false
 			local yardID = salvagerYards[unitID]
@@ -539,21 +564,17 @@ function gadget:AllowCommand(unitID, unitDefID, teamID, cmdID, cmdParams, cmdOpt
 			Spring.RemoveUnitCmdDesc(unitID, FindUnitCmdDesc(unitID, CMD_SCRAP)) -- TODO: hide / disable instead?
 		elseif cmdID < 0 then 
 			local cBills = GG.GetTeamResource(teamID, "cbills")
-			local supportCost = supportCosts[-cmdID]
-			if supportCost then -- purchasing a support vehicle
-				GG.CheckSupportCosts(unitID, teamID, cmdID, supportCost)
-			else -- Rezzing a mech, in theory
-				local cost = tonumber(UnitDefs[-cmdID].customParams.price) * RECOVER_DISCOUNT
-				local tons = tonumber(UnitDefs[-cmdID].customParams.tonnage)
-				local tonnage = GG.GetTeamResource(teamID, "tonnage")
-				if cBills >= cost and tonnage >= tons then
-					env = Spring.UnitScript.GetScriptEnv(unitID)
-					Spring.UnitScript.CallAsUnit(unitID, env.Recover, tons)
-					Spring.RemoveUnitCmdDesc(unitID, FindUnitCmdDesc(unitID, cmdID))
-					GG.ChangeTeamResource(teamID, "cbills", -cost)
-					GG.ChangeTeamResource(teamID, "tonnage", -tons)
-					return true
-				end
+			-- Rezzing a mech, in theory
+			local cost = Spring.IsNoCostEnabled() and 0 or tonumber(UnitDefs[-cmdID].customParams.price) * RECOVER_DISCOUNT
+			local tons = tonumber(UnitDefs[-cmdID].customParams.tonnage)
+			local tonnage = GG.GetTeamResource(teamID, "tonnage")
+			if cBills >= cost and tonnage >= tons then
+				env = Spring.UnitScript.GetScriptEnv(unitID)
+				Spring.UnitScript.CallAsUnit(unitID, env.Recover, tons)
+				Spring.RemoveUnitCmdDesc(unitID, FindUnitCmdDesc(unitID, cmdID))
+				GG.ChangeTeamResource(teamID, "cbills", -cost)
+				GG.ChangeTeamResource(teamID, "tonnage", -tons)
+				return true
 			end
 			GG.PlaySoundForTeam(teamID, "bb_insufficient_cbills", 1)
 		end
@@ -567,7 +588,9 @@ function gadget:CommandFallback(unitID, unitDefID, teamID, cmdID, cmdParams, cmd
 		local yardID = salvagerYards[unitID]
 		local dist = GetUnitSeparation(unitID, yardID)
 		--Spring.Echo("CMD_DEPOSIT", unitID, yardID, dist)
-		if dist and dist < 50 then
+		if not dist then return true, true end -- it is gone
+		if dist < (unitDefID == J27_ID and 120 or 50) then -- a J-27 stops short of the bay, there may be a Mech in it
+			if unitDefID == J27_ID then Spring.ClearUnitGoal(unitID) end
 			if unitDefID == SALVAGER_ID then -- depositing salvage
 				local raw = GetUnitHarvestStorage(unitID) --or 0
 				local salvage = math.floor(raw / CONVERSION_RATE)
@@ -581,7 +604,7 @@ function gadget:CommandFallback(unitID, unitDefID, teamID, cmdID, cmdParams, cmd
 				end
 				local pos = yardPos[yardID]
 				DelayCall(GiveOrderToUnit, {unitID, CMD.RECLAIM, {pos.x, pos.y, pos.z, SALVAGE_RANGE}, {}}, 1) -- TODO: range change
-			elseif unitDefID == BRV_ID and recoverTargets[yardID] then
+			elseif unitDefID == BRV_ID and recoverTargets[yardID] and brvAttachers[unitID] == recoverTargets[yardID].fID then -- not if it was called back before it had the wreck
 				local featureID = recoverTargets[yardID].fID
 				local featureDef = FeatureDefs[Spring.GetFeatureDefID(featureID)]
 				--Spring.Echo("Made it back, have a " .. featureDef.name .. " to ressurect!")

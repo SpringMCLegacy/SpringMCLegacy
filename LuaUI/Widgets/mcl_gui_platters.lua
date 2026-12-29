@@ -11,6 +11,8 @@ function widget:GetInfo()
 end
 
 local MechDefs = {}
+local SupportDefs = {}
+local SUPPORT_RADIUS_MAX = 62 -- a plate as wide as an assault Mech's; by its own radius a Savior's would be twice that
 local TowerDefs = {}
 local MECH_TEX_SELECT = ":a:luaui/images/mech_select.png"
 local MECH_TEX = ":a:luaui/images/mech.png"
@@ -85,6 +87,8 @@ function widget:Initialize()
 			DZDefs[unitDefID] = true
 		elseif unitDef.customParams.baseclass == "mech" then
 			MechDefs[unitDefID] = true
+		elseif unitDef.customParams.support and unitDef.customParams.needsoutpost then -- not the Militia's Excavator
+			SupportDefs[unitDefID] = true
 		elseif unitDef.customParams.baseclass == "tower" then
 			TowerDefs[unitDefID] = true
 		end
@@ -167,8 +171,9 @@ function widget:DrawWorldPreUnit()
 					glColor(r, g, b, selected and 0.9 or 0.65)
 					glDrawListAtUnit(unitID, DZ_LIST, false, radius, 1.0, radius, 0, 0, 1.0, 0)								
 				end
-			elseif MechDefs[unitDefID] then
+			elseif MechDefs[unitDefID] or SupportDefs[unitDefID] then
 				local radius = Spring.GetUnitRadius(unitID) * 2.25
+				if SupportDefs[unitDefID] then radius = math.min(radius, SUPPORT_RADIUS_MAX) end
 				local rx, ry, rz = Spring.GetUnitRotation(unitID)
 				--local x, y, z = Spring.GetUnitBasePosition(unitID)
 				--local gx, gy, gz = Spring.GetGroundNormal(x, z)

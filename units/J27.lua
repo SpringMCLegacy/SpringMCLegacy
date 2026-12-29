@@ -3,15 +3,11 @@ local J27 = Support:New{
 	description         = "Resupply Vehicle - Supplies ammunition to mechs on the frontline.",
 	trackWidth			= 27,--width to render the decal
 	
-	transportSize		= 3,
-	transportCapacity	= 3, -- 1x transportSize
-	transportMass		= 10000,
-	loadingradius		= 5,
-	holdSteady = true,
 	--weapons	= {	
 	--},
 	
 	customparams = {
+		needsoutpost	= "outpost_mechbay", -- can only be ordered while the team has one, see outpost_dropZone.lua
 		tonnage			= 30,
 		variant         = "",
 		speed			= 60,

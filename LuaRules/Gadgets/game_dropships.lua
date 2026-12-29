@@ -47,6 +47,11 @@ local beaconActive = {} -- beaconActive[beaconID] = dropshipID
 local beaconDropshipQueue = {} -- beaconDropshipQueue[beaconID] = {info1 = {}, info2 = {}, ...}
 
 function SpawnCargo(beaconID, targetID, dropshipID, unitDefID, teamID)
+	if GG.aeroCache[unitDefID] then -- aerofighters only become units when they fly a sortie
+		env = Spring.UnitScript.GetScriptEnv(dropshipID)
+		Spring.UnitScript.CallAsUnit(dropshipID, env.LoadAero, unitDefID, targetID, beaconID)
+		return
+	end
 	local tx, ty, tz = GetUnitPosition(dropshipID)
 	local ty = math.max(0, GetGroundHeight(tx,tz))
 	local cargoID = CreateUnit(unitDefID, tx, ty, tz, "s", teamID, false, false)
@@ -229,7 +234,11 @@ function gadget:UnitDestroyed(unitID, unitDefID, teamID, attackerID, attackerDef
 		dropshipCallers[unitID] = nil
 	end
 	if dropShipCache[unitDefID] == "mech" then  -- TODO: Only tracking mech landers atm
-		teamDropShipHPs[teamID][unitDefID] = {hp = Spring.GetUnitHealth(unitID), frame = Spring.GetGameFrame()}
+		local info = {hp = Spring.GetUnitHealth(unitID), frame = Spring.GetGameFrame()}
+		teamDropShipHPs[teamID][unitDefID] = info
+		-- for the health bar in mcl_gui_dropzone.lua
+		Spring.SetTeamRulesParam(teamID, "DROPSHIP_HP_" .. unitDefID, info.hp)
+		Spring.SetTeamRulesParam(teamID, "DROPSHIP_HP_FRAME_" .. unitDefID, info.frame)
 	end
 	firstTime75[unitID] = nil
 	firstTime50[unitID] = nil
@@ -251,6 +260,7 @@ function gadget:GamePreload()
 end
 
 function gadget:Initialize()
+	Spring.SetGameRulesParam("DROPSHIP_REGEN", REGEN)
 	gadget:GamePreload()
 	for _,unitID in ipairs(Spring.GetAllUnits()) do
 		local teamID = Spring.GetUnitTeam(unitID)

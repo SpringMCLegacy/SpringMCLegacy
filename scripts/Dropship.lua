@@ -94,10 +94,40 @@ function LoadCargo(cargoID, callerUnitID, callerBeaconID)
 		if env.ParentBeacon then
 			Spring.UnitScript.CallAsUnit(cargoID, env.ParentBeacon, targetID, beaconID)
 		end
-		if env.EnCrate then
+		if env.EnCrate and unitDef.customParams.dropship ~= "mech" then -- the big ships have a ramp to drive down
 			Spring.UnitScript.CallAsUnit(cargoID, env.EnCrate)
 		end
 	end
+end
+
+-- Tell a support vehicle it has left the ship, so that it goes to work
+function CargoOut(cargoID)
+	local env = Spring.UnitScript.GetScriptEnv(cargoID)
+	if env and env.DroveOut then
+		Spring.UnitScript.CallAsUnit(cargoID, env.DroveOut)
+	end
+end
+
+-- Aerofighters are not units while they are aboard: on landing they join the team's sorties
+local aeros = {} -- unitDefIDs
+
+function LoadAero(aeroDefID, callerUnitID, callerBeaconID)
+	beaconID = callerBeaconID
+	callerID = callerUnitID
+	aeros[#aeros + 1] = aeroDefID
+end
+
+function UnloadAeros()
+	if #aeros > 0 then GG.DeliverAeros(teamID, aeros) end
+	aeros = {}
+end
+
+function AerosLost(refund)
+	for _, aeroDefID in ipairs(aeros) do
+		GG.ChangeTeamResource(teamID, "tonnage", UnitDefs[aeroDefID].energyCost)
+		if refund then GG.ChangeTeamResource(teamID, "cbills", UnitDefs[aeroDefID].metalCost) end
+	end
+	aeros = {}
 end
 
 -- ENGINES
@@ -463,12 +493,13 @@ function script.HitByWeapon(x, z, weaponID, damage)
 end
 
 function script.Killed()
+	AerosLost(false)
 	local x,y,z = Spring.GetUnitPosition(unitID)
 	y = Spring.GetGroundHeight(x,z) + 5
 	for i = 1, 5 do
-		Spring.SpawnCEG("dropship_heavy_dust", x,y,z)
+		GG.GroundDust("dropship_heavy_dust", x,y,z, 0,1,0, 0,1, unitID)
 	end
-	Spring.SpawnCEG("mech_jump_dust", x,y,z)
+	GG.GroundDust("mech_jump_dust", x,y,z, 0,1,0, 0,1, unitID)
 	
 	Explode(piece("hull") or piece("body"), SFX.SHATTER)
 	for _, turret in pairs(turrets) do

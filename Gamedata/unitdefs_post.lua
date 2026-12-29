@@ -329,6 +329,9 @@ for name, ud in pairs(UnitDefs) do
 			ud.power = ud.buildcostmetal
 		else -- vehicle, vtol, apc?
 			ud.buildCostMetal = (cp.price or 100) * modOptions.pricemult
+			if cp.support and cp.needsoutpost then -- ordered from the Dropship like mechs, so they use up tonnage too
+				ud.buildCostEnergy = tonumber(cp.tonnage) or 0
+			end
 		end
 	end
 	if cp.normaltex and not VFS.FileExists(cp.normaltex) then 
@@ -537,6 +540,10 @@ for name, ud in pairs(UnitDefs) do
 		ud.levelground = false
 	elseif cp.baseclass == "aero" and not cp.dropship then
 		table.insert(AEROCON_BUILDOPTIONS, name)
+		if VALID_SIDES[side] and not cp.unlocklevel then -- aerofighters, but not the Avenger
+			cp.needsoutpost = "outpost_aircon" -- where they are launched from
+			table.insert(DROPZONE_BUILDOPTIONS[side], name)
+		end
 		if AERO_SIZE_TEST and not cp.spawnattarget and ud.objectname and ud.objectname:lower():find("^aero/") then
 			local small = ud.objectname:gsub("%.[sS]3[oO]$", "_s66.s3o")
 			if VFS.FileExists("objects3d/" .. small, VFS.ZIP) then
@@ -545,6 +552,12 @@ for name, ud in pairs(UnitDefs) do
 				Spring.Echo("[UnitDefs_post.lua]: AERO_SIZE_TEST: no small model " .. small .. " for " .. name .. ", keeping full size")
 			end
 			if ud.maxdamage then ud.maxdamage = ud.maxdamage * AERO_TEST_HP_MULT end
+		end
+	end
+	
+	if cp.support and cp.needsoutpost then -- every faction can order these
+		for _, sideName in pairs(Sides) do
+			table.insert(DROPZONE_BUILDOPTIONS[sideName], name)
 		end
 	end
 	

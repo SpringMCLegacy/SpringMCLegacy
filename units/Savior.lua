@@ -6,8 +6,9 @@ local Savior = Support:New{
 	transportSize		= 3,
 	transportCapacity	= 3, -- 1x transportSize
 	transportMass		= 10000,
-	loadingradius		= 5,
+	loadingradius		= 75, -- from there its script walks the Mech onto the platform
 	holdSteady = true,
+	releaseHeld = true, -- the Mech gets out if the Savior is destroyed
 	weapons	= {	
 		[1] = {
 			name	= "SBL",
@@ -15,6 +16,7 @@ local Savior = Support:New{
 	},
 	
 	customparams = {
+		needsoutpost	= "outpost_mechbay", -- can only be ordered while the team has one, see outpost_dropZone.lua
 		tonnage			= 60,
 		variant         = "",
 		speed			= 60,

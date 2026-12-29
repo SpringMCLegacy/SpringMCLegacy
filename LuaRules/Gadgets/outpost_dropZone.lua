@@ -116,6 +116,8 @@ menuCmdIDs.n = #typeStrings
 
 local mechCache = {} -- mechCache[unitDefID] = "fast"/"cqb"/"flexible"/"ranged" from typeStrings
 GG.mechCache = mechCache 
+local orderKinds = {} -- orderKinds[unitDefID] = "support" or "aero", for what the Dropzone sells besides mechs
+local AERO_TIER = 2 -- the first dropship that carries aerofighters
 
 -- Menu
 local currMenu = {} -- [dropzoneID] = unitType
@@ -127,6 +129,7 @@ local orderCosts = {} -- orderCosts[unitID] = cost
 local orderTons = {} -- orderTons[unitID] = totalTonnage
 local orderSizes = {} -- orderSizes[unitID] = size
 GG.orderSizes = orderSizes -- for the AI, so it never submits an empty order
+local orderKindSizes = {} -- orderKindSizes[dropZoneID] = {mech = size, support = size, aero = size}
 local orderStatus = {} -- orderStatus[unitID] = number, where 0 = Ready for a new order, 1 = order submitted, 2 = dropship in play?
 GG.orderStatus = orderStatus
 -- Dropzones
@@ -164,10 +167,18 @@ GG.AddBuildMenu = AddBuildMenu
 
 local function ClearCmdDescs(unitID)
 	local toDelete = {}
+	local kept = 0
 	for i, cmdDesc in pairs(Spring.GetUnitCmdDescs(unitID)) do
 		if not (cmdDesc.id < 0 or menuCmdIDs[cmdDesc.id]) then -- not a build option or menu
 			toDelete[cmdDesc.id] = true
+		else
+			kept = kept + 1
 		end
+	end
+	-- Never leave a unit without any commands (turrets, Militia): Spring.GetUnitCmdDescs crashes the
+	-- engine on an empty list. TIMEWAIT is on every unit and always hidden, so nobody sees it.
+	if kept == 0 then
+		toDelete[CMD.TIMEWAIT] = nil
 	end
 	for cmdID in pairs(toDelete) do -- have to use cmdIDs as each time we Remove, positions shuffle
 		local i = FindUnitCmdDesc(unitID, cmdID)
@@ -218,7 +229,7 @@ local function 	LockHeavy(dropZoneID, lock)
 	local teamID = Spring.GetUnitTeam(dropZoneID)
 	for i = 1, #cmdDescs do
 		local defID = cmdDescs[i].id
-		if defID < 0 then
+		if defID < 0 and mechCache[-defID] then
 			local class = GetWeight(UnitDefs[-defID].mass)
 			if class == "heavy" or class == "assault" then
 				--Spring.Echo("Hiding", UnitDefs[-defID].name, class)
@@ -239,6 +250,7 @@ local function DropZoneUpgrade(teamID)
 	if newTier <= #(dropZoneLevels) then -- another tier is available beyond what we currently have
 		local newDefID = UnitDefNames[side .. "_dropship_" .. dropZoneLevels[newTier]].id
 		teamDropZoneLevels[teamID] = {def = newDefID, tier = newTier}
+		SetTeamRulesParam(teamID, "DROPSHIP_TIER", newTier) -- for mcl_gui_dropzone.lua
 		local maxTonnage = math.floor(UnitDefs[newDefID].customParams.maxtonnage * tonnageMult)
 		local currMaxTonnage = GG.GetTeamStorage(teamID, "tonnage")
 		local tonnageIncrease = maxTonnage - currMaxTonnage --math.floor(UnitDefs[oldDefID].customParams.maxtonnage * tonnageMult)
@@ -257,18 +269,43 @@ local L = {COLOURS.white .. "L"}
 local C = {COLOURS.cbills .. "C"}
 local T = {COLOURS.tonnage .. "T"}
 
+-- Mechs use C3 slots, supports and aerofighters have limits of their own
+local function KindSlotsLeft(dropZoneID, unitDefID, mechSlots)
+	local teamID = dropZones[dropZoneID]
+	local kind = orderKinds[unitDefID] or "mech"
+	local slots = (kind == "support" and GG.remainingSupportSlots[teamID]) or (kind == "aero" and GG.teamAvailableSortieSlots[teamID]) or mechSlots
+	return slots - (orderKindSizes[dropZoneID] and orderKindSizes[dropZoneID][kind] or 0)
+end
+
+local function ChangeKindSize(dropZoneID, unitDefID, delta)
+	if not dropZones[dropZoneID] then return end
+	local sizes = orderKindSizes[dropZoneID] or {}
+	local kind = orderKinds[unitDefID] or "mech"
+	sizes[kind] = (sizes[kind] or 0) + delta
+	orderKindSizes[dropZoneID] = sizes
+end
+
+-- Supports and aerofighters are no use without the outpost they work from (customParams.needsoutpost)
+local function CanOrder(teamID, unitDefID)
+	if orderKinds[unitDefID] == "aero" and teamDropZoneLevels[teamID].tier < AERO_TIER then return false end
+	local outpost = UnitDefs[unitDefID].customParams.needsoutpost
+	return not outpost or (Spring.GetTeamUnitDefCount(teamID, UnitDefNames[outpost].id) or 0) > 0
+end
+
 local function CheckBuildOptions(unitID, teamID, slotsLeft, cmdID, slotCosts)
 	local money = GG.GetTeamResource(teamID, "cbills")
 	local weightLeft = GG.GetTeamResource(teamID, "tonnage")
+	local noCost = Spring.IsNoCostEnabled()
 	
 	for i, cmdDesc in pairs(GetUnitCmdDescs(unitID)) do
 		local cmdDescID = cmdDesc.id -- localise
 		if cmdDescID < 0 and cmdDescID ~= cmdID then
 			local currParam = cmdDesc.params[1]
 			local cCost = UnitDefs[-cmdDescID].metalCost 
-			cCost = cCost * (cmdDesc.action == "resurrectmech" and GG.RECOVER_DISCOUNT or 1) * (cmdDesc.action == "omniswap" and 0 or 1) -- oh dear
+			cCost = cCost * (cmdDesc.action == "resurrectmech" and GG.RECOVER_DISCOUNT or 1) * (cmdDesc.action == "omniswap" and 0 or 1) * (noCost and 0 or 1) -- oh dear
 			local tCost = UnitDefs[-cmdDescID].energyCost
-			local limitLeft = slotsLeft - (orderSizes[unitID] or (slotCosts and slotCosts[-cmdDescID]) or 0)
+			local limitLeft = dropZones[unitID] and KindSlotsLeft(unitID, -cmdDescID, slotsLeft)
+				or slotsLeft - (orderSizes[unitID] or (slotCosts and slotCosts[-cmdDescID]) or 0)
 			if type(tonumber(currParam)) == "number" then
 				-- units are queued, don't do anything
 			elseif limitLeft < 1 then
@@ -286,6 +323,9 @@ end
 GG.CheckBuildOptions = CheckBuildOptions
 
 function UpdateButtons(unitID, teamID, arrived) -- Toggles Submit Order vs Order Sent
+	if not arrived then
+		Spring.SetUnitRulesParam(unitID, "order_sent", orderStatus[unitID] > 0 and 1 or 0) -- for mcl_gui_dropzone.lua
+	end
 	if arrived then
 		EditUnitCmdDesc(unitID, FindUnitCmdDesc(unitID, CMD_SEND_ORDER), {disabled = true, name = GG.Pad("Dropship", "Arrived")})
 	elseif orderStatus[unitID] == 0 then -- ready for new order
@@ -304,6 +344,7 @@ function OrderFinished(unitID, teamID)
 	orderCosts[unitID] = 0
 	orderTons[unitID] = 0
 	orderSizes[unitID] = 0
+	orderKindSizes[unitID] = nil
 	if dropZones[unitID] then
 		ShowBuildOptionsByType(unitID, currMenu[unitID], mechCache, menuCmdIDs, typeStringIndex, locked[teamID], teamID)
 	end
@@ -418,7 +459,10 @@ local function SetDropZone(beaconID, teamID)
 	teamDropZones[teamID] = dropZoneID
 	dropZoneBeaconIDs[teamID] = beaconID
 	Spring.SetUnitRulesParam(beaconID, "secure", 1)
-	Spring.SetUnitNoSelect(beaconID, true)
+	-- the player selects the beacon, like any other: the Dropzone on it is only a mark on
+	-- the ground, its orders are in the dropship panel (mcl_gui_dropzone.lua)
+	Spring.SetUnitNoSelect(dropZoneID, true)
+	Spring.SetUnitRulesParam(beaconID, "dropzone", 1) -- for mcl_gui_outpost_menu.lua
 	if firstDZCache[teamID] then 
 		GG.PlaySoundForTeam(teamID, "bb_dropzone_reassigned", 1)
 	else -- don't play sound on the first one
@@ -447,7 +491,7 @@ local function PurchaseOrders(unitID, unitDefID, teamID, cmdID, cmdOptions, comp
 		return true
 	elseif cmdID < 0 then
 		local unitDef = UnitDefs[-cmdID]
-		local cost = unitDef.metalCost
+		local cost = Spring.IsNoCostEnabled() and 0 or unitDef.metalCost
 		local weight = unitDef.energyCost
 		local runningTotal = orderCosts[unitID] or 0
 		local runningTons = orderTons[unitID] or 0
@@ -456,7 +500,8 @@ local function PurchaseOrders(unitID, unitDefID, teamID, cmdID, cmdOptions, comp
 		local tonnage = GG.GetTeamResource(teamID, "tonnage")
 		if not rightClick then
 			if cmdOptions.shift or cmdOptions.ctrl then return false end -- otherwise we can (dramatically) circumvent unit limits
-			if (slotsLeft - runningSize) < 1 then  -- not enough C3 bandwidth
+			if dropZones[unitID] and not CanOrder(teamID, -cmdID) then return false end
+			if (dropZones[unitID] and KindSlotsLeft(unitID, -cmdID, slotsLeft) or slotsLeft - runningSize) < 1 then  -- not enough C3 bandwidth
 				GG.PlaySoundForTeam(teamID, "bb_insufficient_c3bandwidth", 1)
 				return false 
 			end
@@ -468,6 +513,7 @@ local function PurchaseOrders(unitID, unitDefID, teamID, cmdID, cmdOptions, comp
 				orderCosts[unitID] = newTotal
 				orderTons[unitID] = newTons
 				orderSizes[unitID] = runningSize + 1
+				ChangeKindSize(unitID, -cmdID, 1)
 				-- Take the costs upfront, can be reimbursed
 				GG.ChangeTeamResource(teamID, "cbills", -cost)
 				GG.ChangeTeamResource(teamID, "tonnage", -weight)
@@ -487,12 +533,14 @@ local function PurchaseOrders(unitID, unitDefID, teamID, cmdID, cmdOptions, comp
 			local cmdDesc = GetUnitCmdDescs(unitID, FindUnitCmdDesc(unitID, cmdID))[1] -- TODO: This is just awful
 			local currNumber = tonumber(cmdDesc.params[1]) or 0
 			if currNumber > 0 then -- only allow if more than 1 of **this** unit currently on order
+				cost = math.min(unitDef.metalCost, runningTotal) -- never more than was paid, it may have been free
 				orderCosts[unitID] = runningTotal - cost
 				orderTons[unitID] = runningTons - weight
 				-- reimburse the costs
 				GG.ChangeTeamResource(teamID, "cbills", cost)
 				GG.ChangeTeamResource(teamID, "tonnage", weight)
 				orderSizes[unitID] = runningSize - 1
+				ChangeKindSize(unitID, -cmdID, -1)
 				CheckBuildOptions(unitID, teamID, slotsLeft)
 				EditUnitCmdDesc(unitID, FindUnitCmdDesc(unitID, CMD_RUNNING_TOTAL), {name = COLOURS.cbills .. GG.Pad(13, "C-Bills", "" .. (runningTotal - cost))})
 				EditUnitCmdDesc(unitID, FindUnitCmdDesc(unitID, CMD_RUNNING_TONS), {name = COLOURS.tonnage .. GG.Pad(11, "Tonnes", "" .. (runningTons - weight))})
@@ -537,6 +585,7 @@ function gadget:AllowCommand(unitID, unitDefID, teamID, cmdID, cmdParams, cmdOpt
 	-- DROPZONE PLACEMENT ORDERS
 	elseif unitDefID == BEACON_ID then
 		if cmdID == dropZoneCmdDesc.id then
+			if dropZoneBeaconIDs[teamID] == unitID then return false end -- it already is, don't reset the dropship timer
 			if GG.deadDropshipTeams[teamID] then 
 				Spring.SendMessageToTeam(teamID, "Cannot establish dropzone - You have no dropship!")
 				--GG.PlaySoundForTeam(teamID, "bb_dropzone_reassign_blocked_noship", 1)
@@ -596,6 +645,7 @@ function gadget:UnitCreated(unitID, unitDefID, teamID)
 			local side = GG.teamSide and GG.teamSide[teamID] or select(5, Spring.GetTeamInfo(teamID))
 			teamDropZoneLevels[teamID] = {def = UnitDefNames[side .. "_dropship_" .. dropZoneLevels[1]].id, tier = 1}
 		end
+		SetTeamRulesParam(teamID, "DROPSHIP_TIER", teamDropZoneLevels[teamID].tier)
 		if teamDropZoneLevels[teamID].tier == 1 then
 			LockHeavy(unitID, true)
 		end
@@ -616,11 +666,14 @@ function gadget:UnitDestroyed(unitID, unitDefID, teamID, attackerID, attackerDef
 		orderStatus[unitID] = 0
 		teamDropZones[teamID] = nil
 		dropZones[unitID] = nil
-		Spring.SetUnitNoSelect(dropZoneBeaconIDs[teamID], false)
+		local beaconID = dropZoneBeaconIDs[teamID]
+		if beaconID and Spring.ValidUnitID(beaconID) then
+			Spring.SetUnitRulesParam(beaconID, "dropzone", 0)
+		end
 		dropZoneBeaconIDs[teamID] = nil
 	elseif GG.dropShipCache[unitDefID] == "mech" then-- main dropship
 		DropZoneCoolDown(teamID)
-	elseif mechCache[unitDefID] then
+	elseif mechCache[unitDefID] or orderKinds[unitDefID] == "support" then -- outpost_airCon.lua does this for aeros
 		-- reimburse 'weight'
 		GG.ChangeTeamResource(teamID, "tonnage", UnitDefs[unitDefID].energyCost)
 	end
@@ -634,7 +687,7 @@ function gadget:UnitGiven(unitID, unitDefID, newTeam, oldTeam)
 		gadget:UnitDestroyed(unitID, unitDefID, oldTeam)
 		if newTeam ~= GAIA_TEAM_ID then
 			gadget:UnitCreated(unitID, unitDefID, newTeam)
-			if mechCache[unitDefID] then -- take tonnage, as usually done on purchase, not Created
+			if mechCache[unitDefID] or orderKinds[unitDefID] == "support" then -- take tonnage, as usually done on purchase, not Created
 				GG.ChangeTeamResource(newTeam, "tonnage", -UnitDefs[unitDefID].energyCost)
 			end
 		end
@@ -649,6 +702,10 @@ function gadget:GamePreload()
 		if cp.baseclass == "mech" then
 			-- sort into light, medium, heavy, assault
 			mechCache[unitDefID] = cp.menu
+		elseif cp.support and cp.needsoutpost then -- not the Excavator
+			orderKinds[unitDefID] = "support"
+		elseif cp.baseclass == "aero" then
+			orderKinds[unitDefID] = "aero"
 		elseif name:find("dropzone") then -- check for dropzones first
 			DROPZONE_IDS[unitDefID] = true
 		end

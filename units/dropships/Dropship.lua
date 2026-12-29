@@ -99,6 +99,7 @@ local Leopard = DropShip:New{
 	},
 		
 	customparams = {
+		mechcapacity	= 4, -- Mechs it can hold for repairs, those it brings from orbit count too
 		radialdist		= 3000,
 		maxtonnage		= START_TONNAGE * TONNAGE_MULT,
 		cooldown		= 20 * 30,
@@ -282,6 +283,7 @@ local Union = DropShip:New{
 	},
 	
 	customparams = {
+		mechcapacity	= 8, -- Mechs it can hold for repairs, those it brings from orbit count too
 		maxtonnage		= (START_TONNAGE + 350) * TONNAGE_MULT,
 		cooldown		= 30 * 30, -- 30s, time before the dropship has regained orbit, refuelled etc ready to drop again
 		-- droptime
@@ -526,6 +528,7 @@ local Overlord = DropShip:New{
 	},
 	
 	customparams = {
+		mechcapacity	= 12, -- Mechs it can hold for repairs, those it brings from orbit count too
 		maxtonnage		= (START_TONNAGE + 650) * TONNAGE_MULT,
 		cooldown		= 50 * 30,
 		barrelrecoildist = 	{[1] = 50, -- Sniper

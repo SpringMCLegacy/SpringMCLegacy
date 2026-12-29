@@ -58,7 +58,7 @@ local CMD_SET_BASE = GG.CustomCommands.GetCmdID("CMD_SET_BASE")
 local CMD_RESUPPLY = GG.CustomCommands.GetCmdID("CMD_RESUPPLY")
 local CMD_FIELDREPAIR = GG.CustomCommands.GetCmdID("CMD_FIELDREPAIR")
 
-local SUPPORT_DIST = 100
+local SUPPORT_DIST = 100 -- how near a support vehicle drives to the Mech it is sent to
 
 -- Support Shared
 local setBaseCmdDesc = {
@@ -71,11 +71,13 @@ local setBaseCmdDesc = {
 }
 GG.setBaseCmdDesc = setBaseCmdDesc
 
+-- Resupply and repair orders are given by clicking on a Mech (DefaultCommand below), the Orders panel leaves
+-- every action that begins with support_ out. Deploying has buttons over the unit (mcl_gui_outpost_menu.lua)
 local resupplyCmdDesc = {
 	id 		= CMD_RESUPPLY,
 	type	= CMDTYPE.ICON_UNIT,
 	name 	= GG.Pad("Resupply", "Ammo", 12),
-	action	= "resupply",
+	action	= "support_resupply",
 	tooltip = "Resupply ammunition to a combat unit",
 	cursor	= "Resupply",
 }
@@ -92,9 +94,34 @@ local repairCmdDesc = {
 	id 		= CMD_FIELDREPAIR,
 	type	= CMDTYPE.ICON_UNIT,
 	name 	= GG.Pad("Repair", "Mech", 12),
-	action	= "repair",
+	action	= "support_repair",
 	tooltip = "Repair a battlemech in the field",
-	cursor	= "Repair", -- TODO: custom cursor?
+	cursor	= "Repair",
+}
+
+local guardCmdDesc = {
+	id 		= CMD.GUARD,
+	type	= CMDTYPE.ICON_UNIT,
+	name 	= GG.Pad(10, "Guard"),
+	action	= "guard",
+	tooltip = "Follow a friendly unit",
+	cursor	= "Guard",
+}
+
+local deployCmdDesc = {
+	id 		= GG.CustomCommands.GetCmdID("CMD_SUPPORT_DEPLOY"),
+	type	= CMDTYPE.ICON,
+	name 	= GG.Pad("Deploy", "Support", 12),
+	action	= "support_deploy",
+	tooltip = "Deploy here: a J-27 resupplies the Mechs around it, a Savior becomes a mobile Mech Bay",
+}
+
+local undeployCmdDesc = {
+	id 		= GG.CustomCommands.GetCmdID("CMD_SUPPORT_UNDEPLOY"),
+	type	= CMDTYPE.ICON,
+	name 	= GG.Pad("Undeploy", 12),
+	action	= "support_undeploy",
+	tooltip = "Pack up, to be able to drive again",
 }
 
 -- J-27
@@ -104,33 +131,17 @@ local CMD_RESUPPLY = GG.CustomCommands.GetCmdID("CMD_RESUPPLY")
 local SAVIOR_ID = UnitDefNames["savior"].id
 local CMD_FIELDREPAIR = GG.CustomCommands.GetCmdID("CMD_FIELDREPAIR")
 
-local supportTargets = {} -- supportID = mechID
-local supportStates = {} -- 0 = Ready, 1 = Active, 2 = RTB
-GG.supportStates = supportStates -- for LUS
-
-local supportCosts = {
-	[J27_ID] = tonumber(UnitDefNames["j27"].customParams.price),
-	[SAVIOR_ID] = tonumber(UnitDefNames["savior"].customParams.price),
-}
-local supportDescs = {
-	[J27_ID] = {GG.setBaseCmdDesc, rtbCmdDesc, resupplyCmdDesc},
-	[SAVIOR_ID] = {GG.setBaseCmdDesc, repairCmdDesc},
+-- The work itself, and the unit rules params support_state (0 mobile, 1 deploying, 2 deployed, 3 undeploying) and
+-- support_crates, are in scripts/Vehicle.lua
+local supportJobs = {} -- supportID = {mechID = mechID, near = bool, frame = n}
+local notWhileDeployed = {
+	[CMD.MOVE] = true, [CMD.FIGHT] = true, [CMD.PATROL] = true, [CMD.GUARD] = true,
+	[rtbCmdDesc.id] = true, [CMD_RESUPPLY] = true, [CMD_FIELDREPAIR] = true, [GetCmdID("CMD_TURN")] = true,
 }
 
--- Yard Support Ordering Descs 
-local newJ27CmdDesc = {
-	id 		= -J27_ID,
-	type	= CMDTYPE.ICON,
-	--name 	= " New \n J-27",
-	action	= "newj27",
-	tooltip = GG.GetBuildToolTip(J27_ID, 1, "Build"),
-}
-local newSaviorCmdDesc = {
-	id 		= -SAVIOR_ID,
-	type	= CMDTYPE.ICON,
-	name 	= " New \n BRV",
-	action	= "newsavior",
-	tooltip = GG.GetBuildToolTip(SAVIOR_ID, 1, "Build"),
+local supportDescs = { -- bought from the Dropship, see outpost_dropZone.lua
+	[J27_ID] = {guardCmdDesc, GG.setBaseCmdDesc, rtbCmdDesc, resupplyCmdDesc, deployCmdDesc, undeployCmdDesc},
+	[SAVIOR_ID] = {guardCmdDesc, GG.setBaseCmdDesc, repairCmdDesc, deployCmdDesc, undeployCmdDesc}, -- and Get Out
 }
 
 -- Command Descriptions
@@ -141,6 +152,8 @@ local getOutCmdDesc = {
 	action	= "mechbay_out",
 	tooltip = "Emergency unload",
 }
+table.insert(supportDescs[SAVIOR_ID], getOutCmdDesc)
+GG.getOutCmdDesc = getOutCmdDesc -- scripts/Anims/DropshipRamps.lua adds it while Mechs are inside
 local sellMechCmdDesc = {
 	id 		= GetCmdID("CMD_MECHBAY_SELLMECH"),
 	type	= CMDTYPE.ICON,
@@ -148,6 +161,11 @@ local sellMechCmdDesc = {
 	action	= "mechbay_sell", -- LuaUI finds these by action (mcl_gui_outpost_menu.lua), so keep them different
 	tooltip = "Sells the mech for C-Bills",
 }
+GG.sellMechCmdDesc = sellMechCmdDesc -- for DropshipRamps.lua too
+
+local function SalePrice(mechID)
+	return UnitDefs[GetUnitDefID(mechID)].metalCost * (modOptions and modOptions.sell or 0.75)
+end
 local scrapMechCmdDesc = {
 	id 		= GetCmdID("CMD_MECHBAY_SCRAPMECH"),
 	type	= CMDTYPE.ICON,
@@ -207,6 +225,44 @@ local omniCache = {} -- unitDefID = unitNameSansConfig
 local omniConfigs = {} -- [unitNameSansConfig]["a"] = true
 local omniOrder = {"p", "a", "b", "c", "d", "e", "f", "g", "h"} -- TODO: maybe autogen this
 
+
+-- Dropships repair and rearm Mechs too, scripts/Anims/DropshipRamps.lua does the rest
+local CMD_BOARD = GetCmdID("CMD_BOARD_DROPSHIP") -- what the engine's load order becomes
+local BOARD_GOAL = 8 -- how close to the goal is close enough
+local boardGoals = {} -- [mechID] = {x, z, frame it was set}
+
+-- Is there anything to repair, or room for more ammo?
+local function MechNeedsService(mechID)
+	local health, maxHealth = Spring.GetUnitHealth(mechID)
+	if health < maxHealth then return true end
+	local info = GG.lusHelper[GetUnitDefID(mechID)]
+	for limb in pairs(info.limbHPs) do
+		if (Spring.GetUnitRulesParam(mechID, "limb_hp_" .. limb) or 100) < 100 then return true end
+	end
+	local env = GetScriptEnv(mechID)
+	for weaponID, ammoType in pairs(info.ammoTypes) do -- ammo comes in bursts, the last few rounds may not fit
+		if env.currAmmo[ammoType] and env.currAmmo[ammoType] + (info.burstLengths[weaponID] or 1) <= env.maxAmmo[ammoType] then
+			return true
+		end
+	end
+	return false
+end
+
+local function OrderAboard(mechID, mechDefID, teamID, shipID, options)
+	local problem
+	if not GG.mechCache[mechDefID] then
+		problem = "Only Mechs can be repaired in a Dropship"
+	elseif not GetScriptEnv(shipID).BoardingOpen() then
+		problem = "The Dropship is not open for loading"
+	elseif not MechNeedsService(mechID) then
+		problem = UnitDefs[mechDefID].humanName .. " needs no repairs or ammo"
+	end
+	if problem then
+		SendMessageToTeam(teamID, problem)
+	else
+		DelayCall(Spring.GiveOrderToUnit, {mechID, CMD_BOARD, {shipID}, options.coded}, 1)
+	end
+end
 
 local function CheckOmniOptions(unitID, teamID, cmdID)
 	local salvage = GG.GetTeamResource(teamID, "salvage")
@@ -278,9 +334,6 @@ local function SetMechBayLevel(unitID, level)
 			omni = omniCache[GetUnitDefID(mechID)] ~= nil
 			ShowOmniMenu(unitID, omni)
 		end
-	elseif level == 2 then -- Enable Support Vehicles
-		InsertUnitCmdDesc(unitID, newJ27CmdDesc)
-		InsertUnitCmdDesc(unitID, newSaviorCmdDesc)
 	elseif level == 3 then -- Harden the mechbay
 		--EditUnitCmdDesc(unitID, SCRAP_POSITION, {disabled = false})
 	end
@@ -317,22 +370,46 @@ local function ShowModsByType(unitID, modType, mechID)
 	end
 end
 
+local function RemoveTransportCmds(unitID)
+	local toRemove = {CMD.LOAD_UNITS, CMD.UNLOAD_UNITS}
+	for _, cmdID in pairs(toRemove) do
+		local cmdDescID = Spring.FindUnitCmdDesc(unitID, cmdID)
+		if cmdDescID then
+			Spring.RemoveUnitCmdDesc(unitID, cmdDescID)
+		end
+	end
+end
+
+-- Whether a support vehicle can be sent to this Mech
+local function IsSupportTarget(unitID, mechID)
+	return mechID and Spring.ValidUnitID(mechID) and not Spring.GetUnitIsDead(mechID) and GG.mechCache[GetUnitDefID(mechID)]
+		and Spring.GetUnitAllyTeam(mechID) == Spring.GetUnitAllyTeam(unitID) and not Spring.GetUnitTransporter(mechID)
+end
+
+local function SupportState(unitID)
+	return Spring.GetUnitRulesParam(unitID, "support_state") or 0
+end
+
+local function CallSupport(unitID, func, ...)
+	local env = GetScriptEnv(unitID)
+	return CallAsUnit(unitID, env[func], ...)
+end
+
 function gadget:UnitCreated(unitID, unitDefID, teamID, builderID)
 	if unitDefID == MECHBAY_ID then
-		local toRemove = {CMD.LOAD_UNITS, CMD.UNLOAD_UNITS}
-		for _, cmdID in pairs(toRemove) do
-			local cmdDescID = Spring.FindUnitCmdDesc(unitID, cmdID)
-			if cmdDescID then
-				Spring.RemoveUnitCmdDesc(unitID, cmdDescID)
-			end
-		end
+		RemoveTransportCmds(unitID)
 		InsertUnitCmdDesc(unitID, GET_OUT_POSITION, getOutCmdDesc)
 		InsertUnitCmdDesc(unitID, SELL_POSITION, sellMechCmdDesc)
 		SetMechBayLevel(unitID, 1)
 		ShowModsByType(unitID, "none", nil) -- don't show any mods until a mech gets in
-	elseif supportCosts[unitDefID] then
-		supportStates[unitID] = 0
+	elseif GG.dropShipCache[unitDefID] == "mech" then -- Mechs are sent to it, it doesn't fetch them
+		for _, cmdID in pairs({CMD.LOAD_UNITS, CMD.UNLOAD_UNITS}) do
+			local cmdDescID = FindUnitCmdDesc(unitID, cmdID)
+			if cmdDescID then RemoveUnitCmdDesc(unitID, cmdDescID) end
+		end
+	elseif supportDescs[unitDefID] then
 		GG.ChangeSupportLance(teamID, unitID, 1)
+		RemoveTransportCmds(unitID)
 		GG.ClearDefaultCmds(unitID)
 		GG.AddSupportCmds(unitID, supportDescs[unitDefID])
 	end
@@ -340,9 +417,10 @@ end
 
 function gadget:UnitDestroyed(unitID, unitDefID, teamID)
 	mechBays[unitID] = nil
-	supportTargets[unitID] = nil
-	supportStates[unitID] = nil
-	if supportCosts[unitDefID] then
+	supportJobs[unitID] = nil
+	boardGoals[unitID] = nil
+	if supportDescs[unitDefID] then
+		if Spring.GetUnitRulesParam(unitID, "support_ring") == 1 then GG.KillDecals("support" .. unitID) end
 		GG.ChangeSupportLance(teamID, unitID, -1)
 	end
 end
@@ -375,28 +453,34 @@ end
 function gadget:UnitGiven(unitID, unitDefID, newTeam, oldTeam)
 	if mechBays[unitID] then
 		ShowModsByType(unitID, "none", nil)	
-	elseif supportCosts[unitDefID] then
-		ChangeSupportLance(newTeam, unitID, 1)
-		ChangeSupportLance(oldTeam, unitID, -1)
+	elseif supportDescs[unitDefID] then
+		GG.ChangeSupportLance(newTeam, unitID, 1)
+		GG.ChangeSupportLance(oldTeam, unitID, -1)
 	end
 end
-
-local function CheckSupportCosts(unitID, teamID, cmdID, supportCost)
-	local cBills = GG.GetTeamResource(teamID, "cbills")
-	supportCost = Spring.IsNoCostEnabled() and 0 or supportCost
-	if cBills >= supportCost then
-		local beaconID = Spring.GetUnitRulesParam(unitID, "beaconID")
-		local bx, _, bz = GetUnitPosition(beaconID)
-		local ux, _, uz = GetUnitPosition(unitID)
-		GG.DropshipDelivery(beaconID, unitID, teamID, GG.teamSide[teamID] .. "_bishop", -cmdID, 0, nil, 0, {x = bx-ux, z = bz-uz})
-		GG.ChangeTeamResource(teamID, "cbills", -supportCost)
-		return true
-	end
-end
-GG.CheckSupportCosts = CheckSupportCosts
 
 function gadget:AllowCommand(unitID, unitDefID, teamID, cmdID, cmdParams, cmdOptions)
-	if unitDefID == MECHBAY_ID then
+	if cmdID == CMD.LOAD_ONTO and GG.dropShipCache[GetUnitDefID(cmdParams[1] or -1) or -1] == "mech" then
+		OrderAboard(unitID, unitDefID, teamID, cmdParams[1], cmdOptions)
+		return false
+	elseif GG.dropShipCache[unitDefID] == "mech" then
+		if cmdID == getOutCmdDesc.id then
+			CallAsUnit(unitID, GetScriptEnv(unitID).GetOut)
+			return false
+		elseif cmdID == sellMechCmdDesc.id then -- only those in for repairs, not what it brought from orbit
+			local cBills = 0
+			for _, mechID in ipairs(CallAsUnit(unitID, GetScriptEnv(unitID).TakeForSale)) do
+				cBills = cBills + SalePrice(mechID)
+				DestroyUnit(mechID, false, true)
+			end
+			if cBills > 0 then
+				GG.ChangeTeamResource(teamID, "cbills", cBills)
+				GG.PlaySoundForTeam(teamID, "Chaching", 10)
+			end
+			return false
+		end
+		return cmdID ~= CMD.LOAD_UNITS and cmdID ~= CMD.UNLOAD_UNITS and cmdID ~= CMD.UNLOAD_UNIT
+	elseif unitDefID == MECHBAY_ID then
 		if cmdID == getOutCmdDesc.id then
 			env = GetScriptEnv(unitID)
 			if env and env.script and env.script.TransportDrop then
@@ -410,7 +494,7 @@ function gadget:AllowCommand(unitID, unitDefID, teamID, cmdID, cmdParams, cmdOpt
 		elseif cmdID == sellMechCmdDesc.id then
 			local transporting = GetUnitIsTransporting(unitID)
 			if transporting[1] then
-				local cBills = UnitDefs[GetUnitDefID(transporting[1])].metalCost * (modOptions and modOptions.sell or 0.75)
+				local cBills = SalePrice(transporting[1])
 				env = GetScriptEnv(unitID)
 				CallAsUnit(unitID, env.script.TransportDrop, transporting[1])
 				DestroyUnit(transporting[1], false, true)
@@ -440,12 +524,8 @@ function gadget:AllowCommand(unitID, unitDefID, teamID, cmdID, cmdParams, cmdOpt
 				--ShowOmniOptions(unitID, omniCache[GetUnitDefID(mechID)], cmdID == CMD_MENU_OMNI)
 			--end
 		elseif cmdID < 0 then 
-			local supportCost = supportCosts[-cmdID]
 			local transporting = GetUnitIsTransporting(unitID)
-			
-			if supportCost then -- purchasing a support vehicle
-				CheckSupportCosts(unitID, teamID, cmdID, supportCost)
-			elseif transporting[1] then  -- an omni config
+			if transporting[1] then  -- an omni config
 				local cost = (IsNoCostEnabled() and 0) or tonumber(UnitDefs[-cmdID].customParams.omniswapcost or 5)
 				if GG.GetTeamResource(teamID, "salvage") >= cost then
 					GG.ChangeTeamResource(teamID, "salvage", -cost)
@@ -468,27 +548,41 @@ function gadget:AllowCommand(unitID, unitDefID, teamID, cmdID, cmdParams, cmdOpt
 				end
 			end
 		end
-	elseif supportCosts[unitDefID] then -- a support vehicle
+	elseif supportDescs[unitDefID] then -- a support vehicle
 		local repair = cmdID == CMD_FIELDREPAIR
 		local resupply = cmdID == CMD_RESUPPLY 
+		local state = SupportState(unitID)
 		if repair or resupply then
-			local savior = unitDefID == SAVIOR_ID
-			local j27 = unitDefID == J27_ID
-			if (repair and savior) or (resupply and j27) then
-				if (supportStates[unitID] or 0) > 0 then return false end -- Already active or RTB
-				local targetID = cmdParams[1]
-				local targetDefID = GetUnitDefID(targetID)
-				if GG.mechCache[targetDefID] then
-					local x,y,z = Spring.GetUnitBasePosition(targetID)
-					Spring.SetUnitMoveGoal(unitID, x, y, z, SUPPORT_DIST)
-					supportTargets[unitID] = targetID
-					return true
-				else
-					return false -- not a mech
-				end
-			else
-				return false -- only Savior can FIELDREPAIR, only J27 can RESUPPLY
+			-- only Savior can FIELDREPAIR, only J27 can RESUPPLY
+			if state > 0 or not (repair and unitDefID == SAVIOR_ID or resupply and unitDefID == J27_ID) then return false end
+			local targetID = cmdParams[1]
+			if not IsSupportTarget(unitID, targetID) then return false end
+			local reason = CallSupport(unitID, "WhyNotSupport", targetID)
+			if reason then
+				SendMessageToTeam(teamID, reason)
+				return false
 			end
+			if not cmdOptions.shift then supportJobs[unitID] = nil end
+		elseif cmdID == CMD.STOP then
+			supportJobs[unitID] = nil
+			CallSupport(unitID, "StopJob")
+		elseif cmdID == deployCmdDesc.id then
+			if state > 0 then return false end
+			if unitDefID == J27_ID and Spring.GetUnitRulesParam(unitID, "support_crates") == 0 then
+				SendMessageToTeam(teamID, "J-27 is out of ammunition crates")
+				return false
+			end
+			CallSupport(unitID, "Deploy")
+		elseif cmdID == undeployCmdDesc.id then
+			if state ~= 2 then return false end
+			CallSupport(unitID, "UnDeploy")
+		elseif cmdID == getOutCmdDesc.id then
+			if unitDefID ~= SAVIOR_ID or not (GetUnitIsTransporting(unitID) or {})[1] then return false end
+			CallAsUnit(unitID, GetScriptEnv(unitID).script.TransportDrop)
+		elseif cmdID == CMD.LOAD_UNITS or cmdID == CMD.UNLOAD_UNITS or cmdID == CMD.UNLOAD_UNIT then
+			return false -- the Mechs come to it
+		elseif state > 0 and notWhileDeployed[cmdID] then
+			return false
 		elseif cmdID == CMD_SET_BASE then
 			local yardID = cmdParams[1]
 			if mechBays[yardID] then -- it is a bay, afterall
@@ -497,34 +591,74 @@ function gadget:AllowCommand(unitID, unitDefID, teamID, cmdID, cmdParams, cmdOpt
 			end
 			return false
 		end
+	elseif cmdID == CMD.LOAD_ONTO and GetUnitDefID(cmdParams[1]) == SAVIOR_ID then
+		if not GG.mechCache[unitDefID] then return false end
+		if SupportState(cmdParams[1]) ~= 2 then
+			SendMessageToTeam(teamID, "That Savior is not deployed")
+			return false
+		end
 	end
 	return true
 end
 
 function gadget:CommandFallback(unitID, unitDefID, teamID, cmdID, cmdParams, cmdOptions)
 	if cmdID == CMD_FIELDREPAIR or cmdID == CMD_RESUPPLY then
-		local targetID = supportTargets[unitID]
-		if Spring.GetUnitIsDead(targetID) then return true, true end
-		if Spring.GetUnitSeparation(unitID, targetID) < SUPPORT_DIST then -- close enough
-			if supportStates[unitID] == 0 then -- ensure this only runs once
-				supportStates[unitID] = 1
-				-- call the unfold anim
-				env = Spring.UnitScript.GetScriptEnv(unitID)
-				Spring.UnitScript.CallAsUnit(unitID, env.Deploy)
-				-- Savior will stop on return, now we want the target to stop what it is doing and move to the back
-				local mechlink = Spring.GetUnitPieceMap(unitID).mechlink
-				local x,y,z = Spring.GetUnitPiecePosDir(unitID, mechlink)
-				Spring.GiveOrderToUnit(targetID, CMD.LOAD_ONTO, {unitID}, {})
-				Spring.SetUnitMoveGoal(targetID, x,y,z, 1)
-				GG.Delay.DelayCall(Spring.UnitScript.CallAsUnit, {unitID, env.script.TransportPickup, targetID}, 30 * 5) -- 5 seconds
-				-- need some command fallback for that? use load_onto?
-			end
+		local targetID = cmdParams[1]
+		local job = supportJobs[unitID]
+		if not job or job.mechID ~= targetID then
+			job = {mechID = targetID}
+			supportJobs[unitID] = job
+		end
+		if job.deployed then -- a Savior, until it has folded up again
+			if SupportState(unitID) > 0 then return true, false end
+			supportJobs[unitID] = nil
 			return true, true
+		elseif not IsSupportTarget(unitID, targetID) then
+			supportJobs[unitID] = nil
+			return true, true
+		end
+		local n = GetGameFrame()
+		if Spring.GetUnitSeparation(unitID, targetID, true) < SUPPORT_DIST + (job.near and 20 or 0) then -- close enough
+			if cmdID == CMD_FIELDREPAIR then -- it unfolds, then its script fetches the Mech
+				CallSupport(unitID, "Deploy", targetID)
+				job.deployed = true
+				return true, false
+			end
+			if not job.near then
+				job.near = true
+				Spring.ClearUnitGoal(unitID)
+			end
+			local done = CallSupport(unitID, "SupplyMech", targetID, math.min(n - (job.frame or n), 30) / 30)
+			job.frame = n
+			if done then supportJobs[unitID] = nil end
+			return true, done
 		else -- not close enough yet, keep going
+			job.near = false
 			local x,y,z = Spring.GetUnitBasePosition(targetID)
-			Spring.SetUnitMoveGoal(unitID, x, y, z, SUPPORT_DIST - 5)
+			if not job.x or (x - job.x)^2 + (z - job.z)^2 > 900 or n > job.goalFrame + 60 then
+				job.x, job.z, job.goalFrame = x, z, n
+				Spring.SetUnitMoveGoal(unitID, x, y, z, SUPPORT_DIST - 20)
+			end
 			return true, false
 		end
+	elseif cmdID == CMD_BOARD then
+		local shipID = cmdParams[1]
+		local env = Spring.ValidUnitID(shipID) and not Spring.GetUnitIsDead(shipID) and GetScriptEnv(shipID)
+		local x, z
+		if env and env.Boarding and not Spring.GetUnitTransporter(unitID) then
+			x, z = CallAsUnit(shipID, env.Boarding, unitID)
+		end
+		local last = boardGoals[unitID]
+		if not x then -- it left, there is no way in, or this Mech is aboard
+			boardGoals[unitID] = nil
+			if last and not Spring.GetUnitTransporter(unitID) then Spring.ClearUnitGoal(unitID) end
+			return true, true
+		end
+		if not last or math.abs(last[1] - x) + math.abs(last[2] - z) > 4 or GetGameFrame() - last[3] > 45 then
+			boardGoals[unitID] = {x, z, GetGameFrame()}
+			Spring.SetUnitMoveGoal(unitID, x, Spring.GetGroundHeight(x, z), z, BOARD_GOAL)
+		end
+		return true, false
 	end
 end
 
@@ -572,8 +706,38 @@ function gadget:Initialize()
 	Spring.AssignMouseCursor("Resupply", "cursorrearm")
 	Spring.SetCustomCommandDrawData(CMD_RESUPPLY, "Resupply", {1,0.7,0.9,0.8}, true)
 	Spring.SetCustomCommandDrawData(CMD_FIELDREPAIR, "repair", {1,0.7,0.9,0.8}, true)
+	Spring.SetCustomCommandDrawData(CMD_BOARD, CMD.LOAD_ONTO, {0.3,1,0.3,0.8}, true)
 end
 
 else
 --	UNSYNCED
-return false end
+
+local J27_ID = UnitDefNames["j27"].id
+local SAVIOR_ID = UnitDefNames["savior"].id
+local MECH_ACTIONS = {[J27_ID] = "support_resupply", [SAVIOR_ID] = "support_repair"}
+local mechCmds = {} -- [unitDefID] = cmdID of that action
+
+-- With only J-27s or only Saviors selected, clicking on a friendly Mech sends them to it
+function gadget:DefaultCommand(targetType, targetID)
+	local selected = Spring.GetSelectedUnits()
+	local supportDefID = selected[1] and Spring.GetUnitDefID(selected[1])
+	local action = MECH_ACTIONS[supportDefID]
+	if not action then return end
+	local mobile = false
+	for _, unitID in ipairs(selected) do
+		if Spring.GetUnitDefID(unitID) ~= supportDefID then return end
+		mobile = mobile or (Spring.GetUnitRulesParam(unitID, "support_state") or 0) == 0
+	end
+	if targetType ~= "unit" then return end -- let engine handle it
+	local targetDef = UnitDefs[Spring.GetUnitDefID(targetID) or -1]
+	if not Spring.IsUnitAllied(targetID) then return end
+	if not (mobile and targetDef and targetDef.customParams.baseclass == "mech") then return CMD.MOVE end
+	if not mechCmds[supportDefID] then
+		for _, cmdDesc in ipairs(Spring.GetUnitCmdDescs(selected[1]) or {}) do
+			if cmdDesc.action == action then mechCmds[supportDefID] = cmdDesc.id end
+		end
+	end
+	return mechCmds[supportDefID]
+end
+
+end

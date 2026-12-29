@@ -34,9 +34,9 @@ end]]
 function Crashed()
 	local x,y,z = Spring.GetUnitPosition(unitID)
 	for i = 1, 5 do
-		Spring.SpawnCEG("dropship_heavy_dust", x,y,z)
+		GG.GroundDust("dropship_heavy_dust", x,y,z, 0,1,0, 0,1, unitID)
 	end
-	Spring.SpawnCEG("mech_jump_dust", x,y,z)
+	GG.GroundDust("mech_jump_dust", x,y,z, 0,1,0, 0,1, unitID)
 	Sleep(3000)
 	-- This is a really awful hack , built on top of another hack. 
 	-- There's some issue with alwaysVisible not working (http://springrts.com/mantis/view.php?id=4483)
