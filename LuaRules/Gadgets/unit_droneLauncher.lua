@@ -102,10 +102,10 @@ GG.Embark = Embark
 	-- Spring.SetUnitLoadingTransport(passengerID, apcID)
 	-- 
 	if apcDeployed[apcID] > 0 and apcGroups[apcID] then -- troops left to embark
-		Spring.Echo(apcID, "embark", apcDeployed[apcID], "troops")
+		--Spring.Echo(apcID, "embark", apcDeployed[apcID], "troops")
 		Spring.GiveOrderToUnitMap(apcGroups[apcID], CMD_EMBARK, {}, {})
 	else
-		Spring.Echo(apcID, "Asked to embark but already full, so Wander")
+		--Spring.Echo(apcID, "Asked to embark but already full, so Wander")
 		GG.Delay.DelayCall(GG.Wander, {apcID, CMD.FIGHT}, 30)
 	end
 end]]
@@ -167,6 +167,7 @@ local function CreateSquad(apcID, squad, teamID)
 			--Spring.Echo("SPAWN ME A ", unitName)
 			local squaddieID = Spring.CreateUnit(unitName, 0,0,0, 0, teamID)
 			baAPCs[squaddieID] = apcID
+			if GG.MilitiaNoSelect then GG.MilitiaNoSelect(squaddieID) end -- like the APC itself
 			Spring.UnitScript.CallAsUnit(apcID, env.Load, squaddieID)
 		end
 	end

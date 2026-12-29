@@ -32,7 +32,6 @@ return {
 			upgradeMetal = {600, 1000}, upgradeTime = {45, 60},
 			storage = {2500, 3500, 5000},
 			perBase = 1,
-			defence = {1.0, 1.15, 1.3}, -- how much of its army a Buddy keeps at home around a better HQ
 		},
 		powerplant = {
 			unit = "botbuddy_powerplant", metal = 250, time = 30, power = {100, 160, 240}, max = 14, perBase = 4,
@@ -63,14 +62,14 @@ return {
 		yard = {
 			unit = "botbuddy_yard", metal = 300, time = 30, power = {20, 28, 36}, max = 2, perBase = 1,
 			upgradeMetal = {200, 320}, upgradeTime = {30, 40},
-			slots = {2, 3, 4}, -- vehicles repaired at once
+			slots = {3, 4, 5}, -- vehicles repaired at once
 			repair = {3, 4.5, 6}, -- percent of full health per second, each
 			mechSlots = {1, 1, 2}, -- the players' Mechs repaired at once, next to the vehicles
 			mechRepair = {0.5, 0.75, 1.0}, -- percent per second. Lost limbs and ammo stay a job for the Mech Bay
 			radius = 170, -- how close a vehicle has to park
 		},
 		turret = { -- a foundation with one of the standard deployable turrets on it, see "turrets"
-			unit = "botbuddy_turret", metal = 260, time = 30, power = {5, 5, 5}, max = 6, perBase = 4,
+			unit = "botbuddy_turret", metal = 260, time = 30, power = {5, 5, 5}, max = 14, perBase = 6,
 			upgradeMetal = {}, upgradeTime = {}, -- the model has no upgrades
 		},
 	},
@@ -84,7 +83,7 @@ return {
 		after = 3, -- minutes before the first new base
 		pause = 60, -- seconds between finishing one HQ and starting on the next
 		claim = 1700, -- a beacon with one of our HQs this close has its base already
-		build = {"turret", "powerplant", "yard", "factory", "turret", "refinery", "silo", "turret"},
+		build = {"turret", "powerplant", "yard", "factory", "turret", "refinery", "turret", "silo", "turret"},
 	},
 
 	-- TURRETS -----------------------------------------------------------------------------------
@@ -96,12 +95,15 @@ return {
 		-- these come first: turret number "first" of every base and every so many after that (everyAir = once
 		-- enemy aircraft have been seen). A lost one is replaced before anything else is built
 		special = {
-			{unit = "botbuddy_turret_ac2", first = 2, every = 3, everyAir = 2}, -- against aircraft
+			{unit = "botbuddy_turret_ac2", first = 2, every = 4, everyAir = 3}, -- against aircraft
 			{unit = "botbuddy_turret_ams", first = 6, every = 6, everyAir = 6}, -- against missiles
 		},
-		perMinute = 0.4, -- how many a Buddy has by now, on top of two
+		-- how many a Buddy wants per minute of play, on top of two: that many before it builds anything but the
+		-- basics, and that many in all (more if there is metal to spare)
+		first = 0.5, perMinute = 1.0,
 		-- what they are put next to: a higher number gets one sooner. Halved for every turret already there
-		protect = {hq = 3, factory = 2.5, refinery = 1.6, powerplant = 1.4, yard = 1.2, silo = 1, extractor = 1.3},
+		protect = {hq = 3, factory = 2.5, refinery = 1.6, powerplant = 1.4, yard = 1.2, silo = 1, extractor = 1.3,
+			beacon = 3.5}, -- one its player holds
 		cover = 480, -- a turret protects what is this close to it
 		distance = 230, -- furthest from the building it protects
 	},
@@ -165,19 +167,20 @@ return {
 
 	-- ARMY --------------------------------------------------------------------------------------
 	army = {
-		homeGuard = 3, -- vehicles that stay behind
-		attackSize = 5, attackGrowth = 0.35, attackMax = 11, -- vehicles in an attack: at first, more per minute, at most
-		attackPause = 40, -- seconds between two attacks setting off
-		twoProng = 0.4, -- chance that a big enough army attacks from two sides at once
-		raidChance = 0.35, raidSize = 3, raidSpeed = 60, -- quick groups (kph and up) that go for extractors
+		-- everything that is not being repaired goes out in small squadrons, each with a target of its own. A
+		-- squadron goes from one target straight to the next until it is beaten or needs repairs
+		squadMin = 2, squadMax = 6, -- vehicles in one, a different number each time
+		squadWait = 25, -- seconds to wait for the full number before setting off with fewer
+		raidChance = 0.5, raidSpeed = 60, -- squadrons of quick vehicles only (kph and up) that go for extractors
+		flankChance = 0.5, -- squadrons that take a way round
+		repelled = 120, -- seconds a place that was too strong for a squadron is less attractive
 		scoutPause = 100, -- seconds between scouts
-		firstAttack = 150, -- seconds before the first attack or raid
 		emptyBeacon = 300, -- seconds an enemy beacon with nobody around is left alone after a visit
-		retreatRatio = 1.9, -- falls back when the enemies nearby are this much stronger...
+		retreatRatio = 2.5, -- falls back when the enemies nearby are this much stronger...
 		retreatLosses = 0.35, -- ...or this share of the group is all that is left
-		repairIdle = 0.85, -- the same for a vehicle that has nothing to do or comes back from a fight
-		repairTime = 300, -- seconds it stays near the yard at most
-		repairAt = 0.45, repairDone = 0.95, -- health at which a vehicle leaves for the yard / comes back
+		repairIdle = 0.5, -- the same for a vehicle that has nothing to do or comes back from a fight
+		repairTime = 75, -- seconds it stays near the yard at most
+		repairAt = 0.35, repairDone = 0.85, -- health at which a vehicle leaves for the yard / comes back
 		alertRadius = 1000, -- enemies this close to a building or a friendly beacon are an attack on it
 		defendRange = 4500, -- groups further away than this don't turn round to help
 		spread = 420, -- a vehicle this far ahead of its group waits for it
@@ -188,16 +191,6 @@ return {
 			minRange = 1000, -- counts weapons that reach this far
 			maxRange = 2400, share = 0.88, -- from this share of their range, but no further away than maxRange
 		},
-	},
-
-	-- VEHICLE PAD -------------------------------------------------------------------------------
-	-- With the modoption bot_buddy off there are no bases: Vehicle Pads (outpost_vehiclePad.lua) deliver the
-	-- vehicles and they fight by the "army" settings above, except for these. A pad delivers far less than a
-	-- base makes, so its groups are smaller
-	padArmy = {
-		homeGuard = 1,
-		attackSize = 4, attackGrowth = 0.2, attackMax = 9,
-		firstAttack = 0,
 	},
 
 	-- BALANCE -----------------------------------------------------------------------------------
