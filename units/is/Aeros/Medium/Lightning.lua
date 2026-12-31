@@ -75,11 +75,11 @@ local LTNG16D = Lightning:New{
 
 	weapons	= {	
 		[1] = {
-			name	= "RAC2",
+			name	= "AirRAC2",
 			maxAngleDif = 35,
 		},
 		[2] = {
-			name	= "RAC2",
+			name	= "AirRAC2",
 			maxAngleDif = 35,
 			SlaveTo = 1,
 		},

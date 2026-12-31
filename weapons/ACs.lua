@@ -72,6 +72,12 @@ local RAC2 = AC2:New{
     },
 }
 
+local AirRAC2 = RAC2:New{
+	customparams = {
+		spinuptime = 0, -- ms, Aero RACs shouldn't have spin delay (the barrels still turn at spinspeed)
+	},
+}
+
 local UAC2 = AC2:New{
 	name                    = "Ultra AC/2",
 	range					= 1500,--2500,
@@ -177,6 +183,12 @@ local RAC5 = AC5:New{
 		flareonshot 		= true,
 		specialammo			= false,
     },	
+}
+
+local AirRAC5 = RAC5:New{
+	customparams = {
+		spinuptime = 0, -- ms, Aero RACs shouldn't have spin delay (the barrels still turn at spinspeed)
+	},
 }
 
 local UAC5 = AC5:New{
@@ -362,7 +374,7 @@ local NAC40 = AC_Class:New{
 	explosionGenerator    	= "custom:HE_XXXLARGE",
 	soundHit             	= "NAC40_Hit",
 	soundStart           	= "NAC40_Fire",
-	areaOfEffect            = 700,
+	areaOfEffect            = 400,
 	edgeEffectiveness		= 0.6,
 	size					= 8,
 	intensity				= 0.2,
@@ -412,6 +424,7 @@ return lowerkeys({
 	-- AC2 & Variants
 	AC2 = AC2,
 	RAC2 = RAC2,
+	AirRAC2 = AirRAC2,
 	UAC2 = UAC2,
 	LBX2 = LBX2,
 	LBX2_Cluster = LBX2_Cluster,
@@ -420,6 +433,7 @@ return lowerkeys({
 	AC5 = AC5,
 	AC5_AA = AC5_AA,
 	RAC5 = RAC5,
+	AirRAC5 = AirRAC5,
 	UAC5 = UAC5,
 	LBX5 = LBX5,
 	LBX5_Cluster = LBX5_Cluster,

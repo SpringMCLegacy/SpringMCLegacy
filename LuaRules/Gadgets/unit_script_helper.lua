@@ -516,6 +516,7 @@ function gadget:GamePreload()
 		local ammoTypeWeapCounts = {}
 		local minRanges = {}
 		local spinSpeeds = {}
+		local spinUpTimes = {}
 		local flareOnShots = {}
 		local minpitchs = {}
 		for i = 1, #weapons do
@@ -530,10 +531,11 @@ function gadget:GamePreload()
 			end
 			minRanges[i] = tonumber(weaponDef.customParams.minrange) -- intentionally nil otherwise
 			spinSpeeds[i] = weaponDef.customParams.spinspeed and math.rad(weaponDef.customParams.spinspeed)
+			spinUpTimes[i] = tonumber(weaponDef.customParams.spinuptime) -- ms, intentionally nil otherwise
 			if weaponDef.type == "MissileLauncher" and weaponDef.name ~= "narc" then --burstLengths[i] > 1 then
 				missileWeaponIDs[i] = true
 			end
-			if weaponDef.interceptor == 1 then
+			if weaponDef.interceptor > 0 then
 				amsIDs[i] = true
 			end
 			jammableIDs[i] = string.tobool(weaponDef.customParams.jammable)
@@ -549,6 +551,7 @@ function gadget:GamePreload()
 		info.ammoTypeWeapCounts = ammoTypeWeapCounts
 		info.minRanges = minRanges
 		info.spinSpeeds = spinSpeeds
+		info.spinUpTimes = spinUpTimes
 		info.jammableIDs = jammableIDs
 		info.amsIDs = amsIDs
 		
