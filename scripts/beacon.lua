@@ -75,6 +75,8 @@ end
 function script.Create()
 	Hide(dirt)
 	Spring.SetUnitNoSelect(unitID, true)
+	-- shots and beams pass through, or Mechs standing in the beacon can't be hit; it can still be clicked
+	Spring.SetUnitBlocking(unitID, nil, nil, false, false) -- blocking, solid objects, projectiles, rays
 	Spring.MoveCtrl.Enable(unitID)
 	local x,y,z = Spring.GetUnitPosition(unitID)
 	Spring.MoveCtrl.SetPosition(unitID, x, GY + DROP_HEIGHT, z)
