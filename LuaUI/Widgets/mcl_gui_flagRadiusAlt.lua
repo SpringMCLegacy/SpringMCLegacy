@@ -23,6 +23,10 @@ end
 -- The large zone decal (decal_beacon_zone, placed by scripts/beacon.lua) is tinted in the owner's colour
 -- and flashes light grey while somebody is capturing the beacon.
 -- The hologram fades out on steep ground, where it would be stretched.
+--
+-- Match startup: the interface is hidden while the Navbeacons come down. Each one that has landed gets the
+-- same graphic flat on the screen, at a fixed size, so it can be read from the overview camera. When the
+-- player's Dropzone is there, these go away and the interface comes back.
 
 -- function localisations
 -- Synced Read
@@ -40,6 +44,7 @@ local GetGroundDecalQuadPos = Spring.GetGroundDecalQuadPos
 local SetGroundDecalTint = Spring.SetGroundDecalTint
 local IsGUIHidden        = Spring.IsGUIHidden
 local IsSphereInView     = Spring.IsSphereInView
+local WorldToScreenCoords = Spring.WorldToScreenCoords
 
 -- OpenGL
 local glBlending     = gl.Blending
@@ -86,14 +91,21 @@ local ZONE_TEAM_BRIGHT    = 0.6  -- times the team colour
 local ZONE_TEAM_ALPHA     = 0.85 -- above 0.5 = more solid than the neutral decal, so the colour can be read
 local ZONE_FLASH_TIME     = 1.0  -- seconds from one flash to the next
 
+-- match startup
+local SPRITE_RADIUS       = 0.045 -- size of the graphic on the screen, part of the screen's height
+local SPRITE_GROW_TIME    = 0.4   -- seconds it takes to appear, shrinking into place from SPRITE_GROW times its size
+local SPRITE_GROW         = 1.8
+local STARTUP_MAX         = 60    -- seconds of game time after which the interface comes back whatever happens
+
 -- variables
 local teams = Spring.GetTeamList()
 local beacons = {}    -- beacons[unitID] = {x, y, z, hasDropZone, landed, team, base, fill, shown, target, speed, nextBase, flash, capturedUntil, decal, tint}
 local dropZoneDefs = {} -- unitDefIDs of the Dropzones
 local ringGrid
-local shader
-local uCentre, uPlane, uRing, uBase, uFill, uState
+local groundRing, screenRing -- {shader = , centre = , plane = , ring = , base = , fill = , state = }, uniform locations
+local spriteQuad
 local lastTime
+local startup         -- true from the start of the match until the player's Dropzone is there
 
 local vertexShader = [[
 #version 130
@@ -123,6 +135,21 @@ void main() {
 	vec4 eye = gl_ModelViewMatrix * vec4(world.x, h + 1.0, world.y, 1.0);
 	eye.xyz *= 0.995; // nearer to the camera at the same place on screen: keeps it clear of the coarser distant ground
 	gl_Position = gl_ProjectionMatrix * eye;
+}
+]]
+
+-- the same graphic flat on the screen
+local screenVertexShader = [[
+#version 130
+uniform vec3 centre; // x, y, radius in pixels
+uniform vec2 plane;  // size of the screen in pixels
+out vec2 pos;
+out float steepness;
+
+void main() {
+	pos = vec2(gl_Vertex.x, -gl_Vertex.y); // north is up
+	steepness = 0.0;
+	gl_Position = vec4((centre.xy + gl_Vertex.xy * centre.z) / plane * 2.0 - 1.0, 0.0, 1.0);
 }
 ]]
 
@@ -204,7 +231,11 @@ local function UpdateBeacon(unitID, teamID, dropZones)
 	end
 	b.seen = true
 	b.x, b.y, b.z = GetUnitPosition(unitID)
+	local wasLanded = b.landed
 	b.landed = b.x and b.y <= GetGroundHeight(b.x, b.z) + 5
+	if startup and b.landed and not wasLanded then
+		b.landedAt = GetGameFrame() / 30
+	end
 	b.hasDropZone = false
 	for i = 1, #dropZones do
 		local x, _, z = GetUnitPosition(dropZones[i])
@@ -242,9 +273,17 @@ local function UpdateBeacon(unitID, teamID, dropZones)
 	end
 end
 
+local function EndStartup()
+	if not startup then return end
+	startup = false
+	WG.MCLStartup = nil
+	Spring.SendCommands("hideinterface 0")
+end
+
 local function UpdateBeacons()
 	-- mcl_gui_platters.lua draws only the player's own Dropzone
 	local dropZones = GetTeamUnitsByDefs(GetMyTeamID(), dropZoneDefs) or {}
+	if #dropZones > 0 then EndStartup() end
 	for i = 1, #teams do
 		local teamBeacons = GetTeamUnitsByDefs(teams[i], FLAG_DEF_ID)
 		if teamBeacons then
@@ -314,6 +353,20 @@ local function Animate(b, dt)
 	b.flash = max(0, b.flash - dt / FLASH_TIME)
 end
 
+local function MakeRing(vertex, fragment)
+	local shader = gl.CreateShader({
+		vertex = vertex,
+		fragment = fragment,
+		uniformInt = {heightTex = 0},
+	})
+	if not shader then return end
+	local ring = {shader = shader}
+	for _, name in ipairs({"centre", "plane", "ring", "base", "fill", "state"}) do
+		ring[name] = gl.GetUniformLocation(shader, name)
+	end
+	return ring
+end
+
 function widget:Initialize()
 	if not gl.CreateShader then
 		Spring.Echo("[Beacon Ranges] shaders are not available, beacon rings will not be drawn")
@@ -334,41 +387,56 @@ function widget:Initialize()
 			return constants[name] and string.format("%.6f", constants[name])
 		end))
 	end
-	shader = gl.CreateShader({
-		vertex = Fill(vertexShader),
-		fragment = Fill(fragmentShader),
-		uniformInt = {heightTex = 0},
-	})
-	if not shader then
+	groundRing = MakeRing(Fill(vertexShader), Fill(fragmentShader))
+	screenRing = groundRing and MakeRing(screenVertexShader, Fill(fragmentShader))
+	if not screenRing then
 		Spring.Echo("[Beacon Ranges] shader failed: " .. tostring(gl.GetShaderLog()))
 		widgetHandler:RemoveWidget(self)
 		return
 	end
-	uCentre = gl.GetUniformLocation(shader, "centre")
-	uPlane = gl.GetUniformLocation(shader, "plane")
-	uRing = gl.GetUniformLocation(shader, "ring")
-	uBase = gl.GetUniformLocation(shader, "base")
-	uFill = gl.GetUniformLocation(shader, "fill")
-	uState = gl.GetUniformLocation(shader, "state")
 	ringGrid = gl.CreateList(gl.BeginEnd, GL.QUADS, DrawGrid)
+	spriteQuad = gl.CreateList(gl.BeginEnd, GL.QUADS, function()
+		glVertex(-1.08, -1.08)
+		glVertex(1.08, -1.08)
+		glVertex(1.08, 1.08)
+		glVertex(-1.08, 1.08)
+	end)
 	UpdateBeacons()
 end
 
 function widget:Shutdown()
-	if shader then gl.DeleteShader(shader) end
+	EndStartup()
+	if groundRing then gl.DeleteShader(groundRing.shader) end
+	if screenRing then gl.DeleteShader(screenRing.shader) end
 	for _, b in pairs(beacons) do
 		if b.decal then SetGroundDecalTint(b.decal, unpack(ZONE_NEUTRAL)) end
 	end
 	if ringGrid then gl.DeleteList(ringGrid) end
+	if spriteQuad then gl.DeleteList(spriteQuad) end
+end
+
+function widget:GameStart()
+	if IsGUIHidden() then return end -- the player already hid it, leave that to them
+	startup = true
+	WG.MCLStartup = true -- LuaUI/rml/mcl_rml.lua keeps the paint scheme picker open, if it is still up
+	Spring.SendCommands("hideinterface 1")
 end
 
 function widget:GameFrame(n)
+	if startup and n > STARTUP_MAX * 30 then EndStartup() end
 	if n % POLL_FRAMES == 0 then
 		UpdateBeacons()
 	end
 	if n % 30 == 0 then
 		FindDecals()
 	end
+end
+
+local function SetRingUniforms(ring, b, now)
+	local base, fill = b.base, b.fill
+	glUniform(ring.base, base[1], base[2], base[3], base[4])
+	glUniform(ring.fill, fill[1], fill[2], fill[3], fill[4])
+	glUniform(ring.state, b.shown, b.flash, now % 1000)
 end
 
 function widget:DrawWorldPreUnit()
@@ -385,25 +453,22 @@ function widget:DrawWorldPreUnit()
 	glDepthMask(false)
 	glBlending(GL.ONE, GL.ONE_MINUS_SRC_ALPHA)
 	glTexture(0, "$heightmap")
-	glUseShader(shader)
+	glUseShader(groundRing.shader)
 	local turned = now * TURN_SPEED % 1
 	for _, b in pairs(beacons) do
 		if b.landed and IsSphereInView(b.x, b.y, b.z, DROPZONE_RADIUS) then
-			local base, fill = b.base, b.fill
 			if b.hasDropZone then
-				glUniform(uCentre, b.x, b.z, DROPZONE_RADIUS)
-				glUniform(uPlane, b.y, 1)
-				glUniform(uRing, DROPZONE_FROM, DROPZONE_TO, 0, 0)
+				glUniform(groundRing.centre, b.x, b.z, DROPZONE_RADIUS)
+				glUniform(groundRing.plane, b.y, 1)
+				glUniform(groundRing.ring, DROPZONE_FROM, DROPZONE_TO, 0, 0)
 				glPolygonOffset(-50, -50) -- as the Dropzone's hologram, which lies flat
 			else
-				glUniform(uCentre, b.x, b.z, RING_RADIUS)
-				glUniform(uPlane, 0, 0)
-				glUniform(uRing, RING_FROM, RING_TO, 1, turned)
+				glUniform(groundRing.centre, b.x, b.z, RING_RADIUS)
+				glUniform(groundRing.plane, 0, 0)
+				glUniform(groundRing.ring, RING_FROM, RING_TO, 1, turned)
 				glPolygonOffset(false)
 			end
-			glUniform(uBase, base[1], base[2], base[3], base[4])
-			glUniform(uFill, fill[1], fill[2], fill[3], fill[4])
-			glUniform(uState, b.shown, b.flash, now % 1000)
+			SetRingUniforms(groundRing, b, now)
 			glCallList(ringGrid)
 		end
 	end
@@ -412,4 +477,28 @@ function widget:DrawWorldPreUnit()
 	glTexture(0, false)
 	glBlending(GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA)
 	glDepthTest(false)
+end
+
+-- unlike DrawScreen this also runs while the interface is hidden
+function widget:DrawScreenEffects(vsx, vsy)
+	if not startup then return end
+	local now = (GetGameFrame() + GetFrameTimeOffset()) / 30
+	glDepthTest(false)
+	glBlending(GL.ONE, GL.ONE_MINUS_SRC_ALPHA)
+	glUseShader(screenRing.shader)
+	glUniform(screenRing.plane, vsx, vsy)
+	glUniform(screenRing.ring, RING_FROM, RING_TO, 1, now * TURN_SPEED % 1)
+	for _, b in pairs(beacons) do
+		if b.landed then
+			local sx, sy, sz = WorldToScreenCoords(b.x, b.y, b.z)
+			if sz < 1 then -- in front of the camera
+				local grow = max(0, 1 - (now - (b.landedAt or 0)) / SPRITE_GROW_TIME)
+				glUniform(screenRing.centre, sx, sy, SPRITE_RADIUS * vsy * (1 + (SPRITE_GROW - 1) * grow * grow))
+				SetRingUniforms(screenRing, b, now)
+				glCallList(spriteQuad)
+			end
+		end
+	end
+	glUseShader(0)
+	glBlending(GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA)
 end

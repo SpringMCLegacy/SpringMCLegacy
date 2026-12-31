@@ -15,6 +15,7 @@
 --    MCLUI.context                     the shared RmlUi context ("mcl")
 --    MCLUI.LoadDocument(path, model)   open a data model + document, Show() it
 --    MCLUI.CloseDocument(doc, model)   clean shutdown counterpart
+--    MCLUI.ShowInStartup(doc)          keep it on screen while the match startup hides the rest
 --    MCLUI.IsAbove(x, y)               is the mouse over an MCL RmlUi panel?
 --    MCLUI.MakeDraggable(el, store, key)  H+drag moves the panel, position
 --                                      saved in `store[key]` (widget config)
@@ -88,6 +89,12 @@ local trackedDocs = {}   -- doc -> true, used for the move-mode class (H)
 local pressListeners = {} -- key -> fn, see MCLUI.OnPanelPress
 local finishDrag         -- saves the panel being moved or resized, see MCLUI.EndDrag
 local guiHidden = false  -- F5 hide-interface state, see MCLUI.Poll
+local startup = false    -- hidden for the match startup (mcl_gui_flagRadiusAlt.lua)
+local startupDocs = {}   -- doc -> true, these stay during it, see MCLUI.ShowInStartup
+
+local function IsDocHidden(doc)
+	return guiHidden and not (startup and startupDocs[doc] or false)
+end
 
 -- Presses on RmlUi panels never reach widget:MousePress or Spring.GetMouseState,
 -- so popups that close on an outside click also need to hear about these.
@@ -120,13 +127,21 @@ function MCLUI.LoadDocument(path, model, scope)
 	end, false)
 	doc:Show()
 	trackedDocs[doc] = true
-	if guiHidden then doc:SetClass("mcl-gui-hidden", true) end
+	if IsDocHidden(doc) then doc:SetClass("mcl-gui-hidden", true) end
 	return doc, handle
+end
+
+-- For a setup screen that can still be open when the match starts and the rest of
+-- the interface is hidden.
+function MCLUI.ShowInStartup(doc)
+	startupDocs[doc] = true
+	doc:SetClass("mcl-gui-hidden", IsDocHidden(doc))
 end
 
 function MCLUI.CloseDocument(doc, modelName)
 	if doc then
 		trackedDocs[doc] = nil
+		startupDocs[doc] = nil
 		MCLUI.EndDrag()
 		finishDrag = nil -- its dragend may never come
 		doc:Close()
@@ -323,10 +338,11 @@ function MCLUI.Poll()
 	-- F5 (hideinterface) stops LuaUI DrawScreen but not RmlUi, so hide our
 	-- documents ourselves. mcl.rcss: body.mcl-gui-hidden { display: none; }
 	local hidden = Spring.IsGUIHidden and Spring.IsGUIHidden() or false
-	if hidden ~= guiHidden then
-		guiHidden = hidden
+	local inStartup = WG.MCLStartup or false
+	if hidden ~= guiHidden or inStartup ~= startup then
+		guiHidden, startup = hidden, inStartup
 		for doc in pairs(trackedDocs) do
-			doc:SetClass("mcl-gui-hidden", guiHidden)
+			doc:SetClass("mcl-gui-hidden", IsDocHidden(doc))
 		end
 	end
 

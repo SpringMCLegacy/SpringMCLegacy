@@ -434,6 +434,7 @@ function widget:Initialize()
 		widgetHandler:RemoveWidget(widget)
 		return
 	end
+	MCLUI.ShowInStartup(document) -- in a quick start this can still be open when the match begins
 
 	if factionHandoff.waiting then
 		--Spring.Echo("[MCL TexMods] Direct launch detected; waiting for MC:L Faction Change to complete before opening paint selection.")
