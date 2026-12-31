@@ -3,8 +3,7 @@ local AMS = Weapon:New{
 	weaponType              = "Cannon",
 	explosionGenerator    	= "custom:MG_Hit",
 --	soundHit              	= [[MG_Hit]],
-	soundStart            	= [[MG_Fire]],
-	soundTrigger			= 1,
+	-- the sound, and what it destroys: LuaRules/Configs/interception.lua
 	burnblow				= false, 	--Bullets explode at range limit.
 	collideFriendly			= false,
 	noSelfDamage            = true,
@@ -25,7 +24,7 @@ local AMS = Weapon:New{
 	intensity				= 0.9,
 	
 	collisionsize = 5,
-	interceptor = 1,
+	interceptor = 2, -- nothing is targetable = 2, so the engine never fires it: game_weapons.lua does
 	coverage = 750,
 	interceptsolo = false,
 	proximitypriority = 2000,

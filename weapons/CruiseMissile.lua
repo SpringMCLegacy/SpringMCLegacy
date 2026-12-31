@@ -33,6 +33,7 @@ local CruiseMissile = Weapon:New{
 	reloadtime              = 10,
 	model					= "Weapons/CruiseMissile.s3o",
 	interceptedByShieldType	= 32,
+	targetable				= 0, -- only the LAB can stop it (LuaRules/Configs/interception.lua)
 	damage = {
 		default = 10000,--200 DPS
 	},

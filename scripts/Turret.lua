@@ -9,7 +9,6 @@ local GetUnitCommands   = Spring.GetUnitCommands
 local GetUnitLastAttackedPiece = Spring.GetUnitLastAttackedPiece
 -- localised GG functions
 local GetUnitDistanceToPoint = GG.GetUnitDistanceToPoint
-local GetUnitUnderJammer = GG.GetUnitUnderJammer
 local IsUnitNARCed = GG.IsUnitNARCed
 local IsUnitTAGed = GG.IsUnitTAGed
 
@@ -238,19 +237,20 @@ function Arm()
 end
 
 function script.Create()
-	if unitDef.customParams.mounted then return end -- part of a Bot Buddy turret: no drop, waits for Arm()
-	if unitDef.name == "hturret_cc" then
+	local name = unitDef.name:gsub("^botbuddy_", "") -- the Militia has the same ones
+	if name == "hturret_cc" then
 		GG.EnableAmmo(unitID, true, "lrm", "thunder")
-	elseif unitDef.name == "hturret_arrow" then
+	elseif name == "hturret_arrow" then
 		GG.EnableAmmo(unitID, true, "arrowiv", "homing")
 		for i = 1, numWeapons do
 			Spring.SetUnitWeaponState(unitID, i, "reloadTime", 3)
 		end
-	elseif unitDef.name == "hturret_ada" then
+	elseif name == "hturret_ada" then
 		for i = 1, numWeapons do
 			Spring.SetUnitWeaponState(unitID, i, "reloadTime", 3)
 		end
 	end
+	if unitDef.customParams.mounted then return end -- part of a Bot Buddy turret: no drop, waits for Arm()
 	-- Pre-setup
 	for weaponID, mantlet in pairs(mantlets) do
 		Turn(mantlet, x_axis, math.rad(-90))
@@ -461,6 +461,27 @@ function script.AimWeapon(weaponID, heading, pitch)
 	return canFire
 end
 
+-- game_weapons.lua aims an AMS with this. Returns the piece the shot comes from, false while it is still turning,
+-- nothing if it can't fire
+function AimAMS(weaponID, x, y, z)
+	if noFiring or not WeaponCanFire(weaponID) then return end
+	return AimAtPoint(turret, mantlets[weaponID] or flares[weaponID], x, y, z, TURRET_SPEED, ELEVATION_SPEED, FACING) and flares[weaponID]
+end
+
+-- game_weapons.lua turns the Laser Anti-Bombardment System with this. Returns the piece the beam comes from,
+-- nothing if the turret can't fire
+function AimBeam(weaponID, x, y, z)
+	if noFiring or playerDisabled[weaponID] then return end
+	local px, py, pz = Spring.GetUnitPiecePosDir(unitID, turret)
+	local fx, _, fz = Spring.GetUnitDirection(unitID)
+	local dx, dy, dz = x - px, y - py, z - pz
+	local heading = math.atan2(dx, dz) - math.atan2(fx, fz)
+	local pitch = math.atan2(dy, math.sqrt(dx * dx + dz * dz))
+	Turn(turret, y_axis, heading - FACING, TURRET_SPEED)
+	Turn(mantlets[weaponID] or flares[weaponID], x_axis, -pitch, ELEVATION_SPEED)
+	return flares[weaponID]
+end
+
 function script.BlockShot(weaponID, targetID, userTarget)
 	if amsIDs[weaponID] then return false end
 	local minRange = minRanges[weaponID]
@@ -483,19 +504,14 @@ function script.BlockShot(weaponID, targetID, userTarget)
 	local jammable = jammableIDs[weaponID]
 	if jammable then
 		if targetID then
-			local jammed = GetUnitUnderJammer(targetID) and (not IsUnitNARCed(targetID)) and (not IsUnitTAGed(targetID))
-			if jammed then
-				--Spring.Echo("Can't fire weapon " .. weaponID .. " as target is jammed")
-				Spring.SetUnitRulesParam(unitID, "MISSILE_TARGET_JAMMED", Spring.GetGameFrame(), {inlos = true})
-				return true 
-			else
-				Spring.SetUnitRulesParam(targetID, "ENEMY_MISSILE_LOCK", Spring.GetGameFrame(), {inlos = true})
-			end
-			if largeTurret and unitDef.name == "hturret_arrow" then
+			-- ECM and stealth don't stop the shot, but the missiles go astray
+			GG.NoteMissileLock(unitID, unitDef.weapons[weaponID].weaponDef, targetID)
+			if largeTurret and unitDef.name:find("hturret_arrow") then
 				return not (IsUnitNARCed(targetID) or IsUnitTAGed(targetID))
 			end
 		end
 	end
+	GG.StealthPenalty(unitID, weaponID, unitDef.weapons[weaponID].weaponDef, targetID)
 	--Spring.Echo(unitID, weaponID, "Weapon is allowed to fire by BlockShot")
 	return false
 end

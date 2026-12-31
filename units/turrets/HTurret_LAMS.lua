@@ -1,12 +1,12 @@
 local HTurret_LAMS = HeavyTurret:New{
-	description         = "Laser Anti-Missile System",
+	description         = "Laser Anti-Bombardment System",
 	buildCostMetal      = 17000,
 	airSightDistance 		= 1750,
 	maxDamage           = 2000,
 
 	weapons = {	
 		[1] = {
-			name	= "LAMS",
+			name	= "LAB",
 		},
 	},
 	customparams = {

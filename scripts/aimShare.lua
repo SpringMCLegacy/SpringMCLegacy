@@ -50,6 +50,33 @@ function AimShareTurn(sharedPiece, heading, speed)
 	Turn(sharedPiece, y_axis, heading, speed)
 end
 
+local parentPieces = {}
+-- Turns an AMS at a point: yawPiece around y, pitchPiece around x. True once it points there.
+-- For game_weapons.lua ("Missile interception"), through AimAMS in the unit scripts.
+function AimAtPoint(yawPiece, pitchPiece, x, y, z, yawSpeed, pitchSpeed, facing)
+	local px, py, pz = Spring.GetUnitPiecePosDir(unitID, pitchPiece)
+	local fx, _, fz = Spring.GetUnitDirection(unitID)
+	local dx, dy, dz = x - px, y - py, z - pz
+	local heading = math.atan2(dx, dz) - math.atan2(fx, fz) - (facing or 0)
+	if not parentPieces[yawPiece] then
+		local parents = {}
+		local map = Spring.GetUnitPieceMap(unitID)
+		local info = Spring.GetUnitPieceInfo(unitID, yawPiece)
+		while info and map[info.parent] do
+			parents[#parents + 1] = map[info.parent]
+			info = Spring.GetUnitPieceInfo(unitID, map[info.parent])
+		end
+		parentPieces[yawPiece] = parents
+	end
+	for _, parent in ipairs(parentPieces[yawPiece]) do -- a torso it sits on may be turned
+		heading = heading - select(2, Spring.UnitScript.GetPieceRotation(parent))
+	end
+	local _, yaw = Spring.UnitScript.GetPieceRotation(yawPiece)
+	AimShareTurn(yawPiece, heading, yawSpeed)
+	Turn(pitchPiece, x_axis, -math.atan2(dy, math.sqrt(dx * dx + dz * dz)), pitchSpeed)
+	return AngleDiff(yaw, heading) < AIM_SHARE_TOLERANCE
+end
+
 -- Runs one frame later (not inside the engine's aim call): point a weapon that was held
 -- back at the owner's target. Started from AimWeapon, so the weapon's next aim kills it.
 local function FollowOwnerTarget(weaponID, ownerID)

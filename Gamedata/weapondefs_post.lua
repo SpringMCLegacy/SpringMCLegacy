@@ -81,7 +81,7 @@ for weapName, wd in pairs(WeaponDefs) do
 		end
 	end
 	if (wd.weapontype ~= nil) and (string.lower(wd.weapontype) == "missilelauncher" or string.lower(wd.weapontype) == "starburstlauncher") then
-		wd.targetable = 1
+		wd.targetable = wd.targetable or 1 -- 0: AMS and LAMS leave it alone
 		--Spring.Echo(weapName .. " is a targetable missile")
 		local jammable = cp.jammable
 		if jammable == nil then -- nil check required due to bools
