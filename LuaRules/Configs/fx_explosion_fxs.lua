@@ -142,6 +142,10 @@ fxs.weld = {
 fxs.skylightning = Beam(0.55, 0.68, 1.0, 40, 0)
 fxs.skylightning.bolt = { width = 5, stray = 130, strikes = 17, light = 2.6, lightRadius = 1500 }
 
+-- the small sparks on a unit under EMI (game_weapons.lua)
+fxs.emi = Beam(0.45, 0.70, 1.0, 5, 0)
+fxs.emi.bolt = { width = 0.35, stray = 3, strikes = 4, light = 0.12, lightRadius = 45 }
+
 fxs.nppc.light, fxs.nppc.lightLife, fxs.nppc.ring = 3, 40, 180 -- the orbital strike also runs dust along the ground
 
 -- dust with no blast (GG.GroundDust in fx_emitSfx.lua)

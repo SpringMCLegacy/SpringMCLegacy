@@ -20,10 +20,6 @@ local GetUnitPosition 			= Spring.GetUnitPosition
 local SpawnCEG 					= Spring.SpawnCEG
 -- localised GG functions
 local GetUnitDistanceToPoint = GG.GetUnitDistanceToPoint
-local GetUnitUnderJammer = GG.GetUnitUnderJammer
-local GetUnitUnderECCM = GG.GetUnitUnderECCM
-local IsUnitNARCed = GG.IsUnitNARCed
-local IsUnitTAGed = GG.IsUnitTAGed
 local ARROW_DEF_ID = WeaponDefNames["arrowiv"] and WeaponDefNames["arrowiv"].id
 
 -- includes
@@ -847,7 +843,13 @@ function script.AimWeapon(weaponID, heading, pitch)
 	return canFire
 end
 
-local weaponsToReset = {}
+-- game_weapons.lua aims an AMS with this. Returns the piece the shot comes from, false while it is still turning,
+-- nothing if it can't fire
+function AimAMS(weaponID, x, y, z)
+	if running or shutdownRunning or not flares[weaponID] or not WeaponCanFire(weaponID) then return end
+	return AimAtPoint(turrets[weaponID] or flares[weaponID], flares[weaponID], x, y, z, TORSO_SPEED * 10, ELEVATION_SPEED * 10) and flares[weaponID]
+end
+
 function script.BlockShot(weaponID, targetID, userTarget)
 	if amsIDs[weaponID] then return false end
 	-- Only Air Defense Arrows (AD ammo module) may shoot aircraft, whoever picked the target
@@ -878,7 +880,7 @@ function script.BlockShot(weaponID, targetID, userTarget)
 				AimShareRelease(torso, weaponID) -- don't hold the torso on a target we can't shoot
 				return true 
 			else
-				GG.ApplyPPC(unitID, unitDefID)
+				GG.InhibitorBacklash(unitID, unitDefID)
 				return false
 			end
 		end
@@ -887,25 +889,11 @@ function script.BlockShot(weaponID, targetID, userTarget)
 	if jammable then
 		if targetID then
 			if not activated then return true end
-			local jammed = (GetUnitUnderECCM(unitID) or GetUnitUnderJammer(targetID) -- under the effects of (E)ECM
-				or GG.stealthActive[targetID]) -- OR stealth armour
-				and (not IsUnitNARCed(targetID)) and (not IsUnitTAGed(targetID)) -- AND not TAGed or NARCed
-			local weaponClass = weapDef.customParams.weaponclass
-			local ARAD = GG.unitSpecialAmmos[unitID][weaponClass] == "arad" 
-			if ARAD and GG.jammerCache[targetID] then return false end
-			if jammed then
-				--Spring.Echo("Can't fire weapon " .. weaponID .. " as target is jammed")
-				Spring.SetUnitRulesParam(unitID, "MISSILE_TARGET_JAMMED", Spring.GetGameFrame(), {inlos = true})
-				return true 
-			else
-				Spring.SetUnitRulesParam(targetID, "ENEMY_MISSILE_LOCK", Spring.GetGameFrame(), {inlos = true})
-			end
+			-- ECM and stealth don't stop the shot, but the missiles go astray
+			GG.NoteMissileLock(unitID, unitDef.weapons[weaponID].weaponDef, targetID)
 		end
 	end
-	if targetID and GG.stealthActive[targetID] then
-		Spring.SetUnitWeaponState(unitID, weaponID, "accuracy", weapDef.accuracy * 1.25)
-		weaponsToReset[weaponID] = true
-	end
+	GG.StealthPenalty(unitID, weaponID, unitDef.weapons[weaponID].weaponDef, targetID)
 	--Spring.Echo(unitID, weaponID, "Weapon is allowed to fire by BlockShot")
 	return false
 end
@@ -969,7 +957,7 @@ function script.Shot(weaponID)
         if currPoints[weaponID] > burstLengths[weaponID] then 
 			currPoints[weaponID] = 1
         end
-	elseif flareOnShots[weaponID] and flares[weaponID] then
+	elseif flareOnShots[weaponID] and flares[weaponID] and not (amsIDs[weaponID] and GG.laserAMS[unitID]) then
 		EmitSfx(flares[weaponID], SFX.CEG + weaponID)
 	end
 	if spinSpeeds[weaponID] then
@@ -982,11 +970,6 @@ function script.EndBurst(weaponID)
 	if spinSpeeds[weaponID] then
 		StartThread(SpinBarrels, weaponID, false)
 	end
-	if weaponsToReset[weaponID] then
-		Spring.SetUnitWeaponState(unitID, weaponID, "accuracy", weapDef.accuracy)
-		Spring.SetUnitWeaponState(unitID, weaponID, "projectileSpeed", weapDef.projectilespeed or 100)
-	end
-	
 end
 
 function script.AimFromWeapon(weaponID) 

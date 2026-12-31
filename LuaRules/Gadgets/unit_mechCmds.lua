@@ -60,8 +60,6 @@ local onOffCmdDesc = {
 	--tooltip = "",
 }
 GG.onOffCmdDesc = onOffCmdDesc
-local stealthParams = {1, GG.Pad(10,"Radar", "Off"), GG.Pad(10,"Radar", "On"), GG.Pad(10,"Stealth")}
-GG.stealthParams = stealthParams
 
 -- CMD.MOVE
 local moveCmdDesc = {
@@ -191,6 +189,7 @@ local menuStringAliases = { -- whitespace is to try and equalise resulting font 
 	["viewmods"] 		= GG.Pad(10,"View", "Mods"),
 }
 local currMenu = {}
+GG.currMenu = currMenu
 
 for i, menuString in ipairs(menuStrings) do
 	local cmdID = GG.CustomCommands.GetCmdID("CMD_MENU_" .. menuString:upper())
@@ -280,6 +279,8 @@ local function ShowMechMenu(unitID, unitDefID, menuType)
 				local super = Spring.GetUnitRulesParam(unitID, "supercharger") 
 				local masc = Spring.GetUnitRulesParam(unitID, "masc")
 				hide = not (masc or super)
+			elseif menuType == "issueorder" and cmdDesc.action == "stealth" then -- only with Stealth Armour, game_radar.lua
+				hide = false
 			end
 			EditUnitCmdDesc(unitID, i, {hidden = hide})
 		end

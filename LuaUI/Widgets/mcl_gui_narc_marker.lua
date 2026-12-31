@@ -127,11 +127,13 @@ end
 --------------------------------------------------------------------------------
 --------------------------------------------------------------------------------
  
-local function CountDown(frame, height)
+local function CountDown(frame, height, unitID)
+	-- ECM or Stealth Armour silences the beacon for as long as it covers the unit
+	local jammed = (GetUnitRulesParam(unitID, "FRIENDLY_ECM") or 0) + 16 >= Spring.GetGameFrame()
 	local timeLeft = string.format('%.1f', (frame - Spring.GetGameFrame()) / 32.0)
 	glPushMatrix()
 	glBillboard()
-	btFont:Print(colors.narc .. "NARC: " .. timeLeft, 0, height + 8, FONT_SIZE, "oc")
+	btFont:Print(colors.narc .. "NARC: " .. timeLeft .. (jammed and " (JAMMED)" or ""), 0, height + 8, FONT_SIZE, "oc")
 	glPopMatrix()
 end
  
@@ -156,7 +158,7 @@ local function PPCText(frame, gameFrame, height) -- hodor, frame calc is reverse
 	local timeLeft = string.format('%.1f', (frame - gameFrame) / 30.0)
 	glPushMatrix()
 	glBillboard()
-	btFont:Print(colors.ppc .. "PPC: " .. timeLeft, 0, height + 40, FONT_SIZE, "oc")
+	btFont:Print(colors.ppc .. "EMI: " .. timeLeft, 0, height + 40, FONT_SIZE, "oc")
 	glPopMatrix()
 end
 
@@ -205,7 +207,7 @@ function widget:DrawWorldPreUnit()
 						local degrot = math.acos(gy) * 180 / math.pi
 						-- draw concentric yellow blinky circles
 						glColor(1, 1, 0, 1)
-						glDrawFuncAtUnit(unitID, true, CountDown, NARCFrame, height) -- should really cache heights
+						glDrawFuncAtUnit(unitID, true, CountDown, NARCFrame, height, unitID) -- should really cache heights
 						glColor(1, 1, 0, alpha)
 						glDrawListAtUnit(unitID, circleLines, false, radius, 1.0, radius, degrot, gz, 0, -gx)
 						glDrawListAtUnit(unitID, circleLines, false, radius * 1.5, 1.0, radius * 1.5, degrot, gz, 0, -gx)

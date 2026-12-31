@@ -17,7 +17,7 @@ end
 --
 -- Settings (fire state, movement, radar...) show all their states, so a click goes
 -- straight to one. Orders with an icon are in ORDERS. Anything else a selected unit can
--- do and no other panel shows (strikes, sorties, salvage...) is listed below them, so a
+-- do and no other panel shows (strikes, salvage...) is listed below them, so a
 -- new command shows up here by itself. To move one to a panel of its own, add it to
 -- ShownElsewhere.
 
@@ -37,7 +37,8 @@ local REFRESH_TIME = 0.25 -- s, for the states of a mixed selection
 local MODES = {
 	{ id = CMD.FIRE_STATE, name = "Fire",   states = { "Hold", "Return", "At Will" } },
 	{ id = CMD.MOVE_STATE, name = "Move",   states = { "Hold", "Maneuver", "Roam" } },
-	{ id = CMD.ONOFF,      name = "Radar",  states = { "Off", "On", "Stealth" } },
+	{ id = CMD.ONOFF,      name = "Radar",  states = { "Off", "On" } },
+	{ action = "stealth",  name = "Stealth", states = { "Off", "On" } }, -- Stealth Armour, keeps the radar off
 	{ id = CMD.REPEAT,     name = "Repeat", states = { "Off", "On" } },
 }
 -- by action, left to right in rows of four
@@ -55,7 +56,7 @@ local ORDERS = {
 	{ action = "runtoggle",    name = "MASC",         icon = "run" }, -- a setting, but only on or off
 }
 local modeByID, orderByAction = {}, {}
-for i, m in ipairs(MODES) do m.place = i; modeByID[m.id] = m end
+for i, m in ipairs(MODES) do m.place = i; modeByID[m.id or m.action] = m end
 for i, o in ipairs(ORDERS) do o.place = i; orderByAction[o.action] = o end
 
 -- the Orbital Uplink's strikes, by action. They share one cooldown: until it is over a bar
@@ -122,7 +123,7 @@ local function ShownElsewhere(cmd, selected)
 		return not ud or ud.customParams.baseclass == "turret" or action == "omniswap"
 	end
 	return action:find("^perk") or action:find("^mod") or action:find("^mechbay_") or action:find("^support_")
-		or action == "outpost" or action == "dropzone"
+		or action == "outpost" or action == "dropzone" or action == "aero_sortie"
 		or action == "menuissueorder" or action == "menupilotperks" or action == "menuviewmods"
 		or (action:find("^menu") and selected[MECHBAY_ID])
 end
@@ -143,7 +144,7 @@ local function ReadStates()
 end
 
 local function ModeRow(cmd, states)
-	local mode = modeByID[cmd.id]
+	local mode = modeByID[cmd.id] or modeByID[cmd.action]
 	local on = states[cmd.id] or {}
 	local n = math.min(3, #cmd.params - 1)
 	local mixed = next(on) ~= nil and next(on, (next(on))) ~= nil
@@ -183,11 +184,6 @@ local function AbilityRow(cmd)
 		row.name = (row.name == "Recover" and "Recover " or "") .. ud.humanName .. (queued and queued > 0 and (" x" .. queued) or "")
 		row.src = "/unitpics/" .. ((ud.buildpicname or "") ~= "" and ud.buildpicname or (ud.name .. ".png"))
 		cost = tonumber(Clean(tip):match("cost: (%d+)")) or ud.metalCost
-	elseif (cmd.action or ""):find("^sortie_") then -- name = "2\nReady", outpost_airCon.lua
-		local count, status = row.name:match("^(%d+) (.*)$")
-		row.name = tip:match("^Call (.-) %- ") or row.name
-		row.note = status and (status .. (tonumber(count) > 0 and (" x" .. count) or "")) or ""
-		row.src = "/" .. texture
 	elseif cmd.id == CMD.STOCKPILE then -- name = "ready/ordered"
 		row.name, row.note = "Build Missile", "Stock " .. row.name
 	elseif (cmd.action or ""):find("^menu") then
@@ -245,7 +241,7 @@ local function Refresh()
 	local totals = false -- the running totals of an order menu are only of use next to something to buy
 	if count > 0 and not Spring.GetSpectatingState() then
 		local states = ReadStates()
-		-- under direct control only the radar takes orders (gui_shooter_control.lua)
+		-- under direct control only the radar and Stealth Armour take orders (gui_shooter_control.lua)
 		local shooter = WG.MCLShooterControl
 		local direct = shooter and shooter.IsActive and shooter.IsActive() or false
 		for _, cmd in ipairs(widgetHandler.commands or {}) do
@@ -267,7 +263,7 @@ local function Refresh()
 				totals = totals or (cmd.id < 0 and cmd.action ~= "resurrectmech")
 				abilities[#abilities + 1] = row
 			end
-			if row and direct and cmd.id ~= CMD.ONOFF then row.off = true end
+			if row and direct and cmd.id ~= CMD.ONOFF and cmd.action ~= "stealth" then row.off = true end
 		end
 	end
 	if not totals then

@@ -58,7 +58,7 @@
 --  r44:
 --      * protocol/revision synchronized with gui_shooter_control_r45.lua
 --      * removes Shooter's bespoke radar state toggle; native CMD.ONOFF now
---        remains authoritative for Radar Off / On / Stealth
+--        remains authoritative for Radar Off / On
 --      * denies Recoil's built-in FPS/direct-unit-control takeover while a
 --        Mech is already owned by Shooter Control
 --      * weapon groups use MCL's existing CMD_WEAPON_TOGGLE path from LuaUI;
@@ -2126,7 +2126,7 @@ local function ApplyPendingPPCInhibitorEffect(controller, weaponDefID)
         not controller
         or not weaponDefID
         or not GG
-        or not GG.ApplyPPC
+        or not GG.InhibitorBacklash
         or not controller.ppcInhibitorPending
     then
         return
@@ -2147,7 +2147,7 @@ local function ApplyPendingPPCInhibitorEffect(controller, weaponDefID)
         then
             controller.ppcInhibitorPending[weaponID] = nil
 
-            GG.ApplyPPC(
+            GG.InhibitorBacklash(
                 controller.unitID,
                 controller.unitDefID
             )

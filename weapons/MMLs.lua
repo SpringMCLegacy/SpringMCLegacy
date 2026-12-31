@@ -37,6 +37,7 @@ local MML_Class = Weapon:New{
 		projectilelups		= {"missileEngine"},
 		weaponclass			= "missile",
 		ammotype			= "mml",
+		ecmminrange			= 540,--900*0.6, up to here it fires short range missiles, which ECM doesn't affect
     },
 }
 

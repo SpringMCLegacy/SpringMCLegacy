@@ -25,7 +25,7 @@
 --      Alt     = hold for Unit Card / weapon-group configuration cursor
 --      H       = hold for the same cursor and to move and resize the panels
 --      F       = third-person view: lock on to the unit under the pointer
---      R       = native MCL Radar / Stealth state cycle
+--      R       = native MCL Radar on / off
 --      Shift   = hold to run
 --      Ctrl    = hold to walk at half speed; with Shift: normal speed
 --
@@ -75,7 +75,7 @@
 --
 --  r44:
 --      * replaces Shooter's bespoke two-state radar toggle with native MCL
---        CMD.ONOFF pass-through, preserving Radar Off / On / Stealth cycling
+--        CMD.ONOFF pass-through, preserving Radar Off / On cycling
 --      * adds an explicit native-command whitelist: MCL Jump, CMD.ONOFF and
 --        native Unit Card weapon toggles pass; other RTS command modes clear
 --      * 1/2/3 select persistent per-loadout Shooter weapon groups; N or 0
@@ -794,6 +794,14 @@ function ShooterUI.UpdateGait()
 		gaitRequested = gait
 		SendRun(gait)
 	end
+end
+
+-- the switch of Stealth Armour (game_radar.lua)
+function ShooterUI.IsStealthCommand(cmdID)
+	for _, desc in ipairs(controlledUnitID and Spring.GetUnitCmdDescs(controlledUnitID) or {}) do
+		if desc.id == cmdID then return desc.action == "stealth" end
+	end
+	return false
 end
 
 -- The radar's next state, as its hotkey does. That one only works without Shift
@@ -4507,12 +4515,13 @@ function widget:CommandNotify(cmdID, cmdParams, cmdOptions)
 	-- Shooter owns ordinary RTS orders. The only native command paths allowed
 	-- through are MCL systems intentionally retained during direct control:
 	--
-	--   CMD.ONOFF          Radar Off / Radar On / Stealth
+	--   CMD.ONOFF          Radar Off / Radar On
+	--   CMD_STEALTH        Stealth Armour Off / On
 	--   CMD_WEAPON_TOGGLE  existing Unit Card weapon buttons
 	--   native Jump        exact captured command, still range-guarded
 	-------------------------------------------------------------------------
 
-	if cmdID == CMD.ONOFF then
+	if cmdID == CMD.ONOFF or ShooterUI.IsStealthCommand(cmdID) then
 		return false
 	end
 
@@ -4538,7 +4547,7 @@ function widget:ActiveCommandChanged(cmdID, cmdType)
 		return
 	end
 
-	if cmdID == CMD.ONOFF then
+	if cmdID == CMD.ONOFF or ShooterUI.IsStealthCommand(cmdID) then
 		return
 	end
 
@@ -5224,7 +5233,7 @@ function widget:DrawScreen()
 	gl.Text(
 		"W/S Forward-Reverse   A/D Yaw   Shift Run   Ctrl Walk   Mouse Aim   LMB Fire   " ..
 		(ThirdPerson.enabled and "V Isometric View" or "RMB Look/Pan   V Third-Person View") ..
-		"   Alt Unit Card   1-7 Groups   0/N All   Space Jump Jets   J Jump Aim   F Lock On   R Radar/Stealth   H Move Panels   E Exit",
+		"   Alt Unit Card   1-7 Groups   0/N All   Space Jump Jets   J Jump Aim   F Lock On   R Radar   H Move Panels   E Exit",
 		24,
 		vsy - 62,
 		13,
