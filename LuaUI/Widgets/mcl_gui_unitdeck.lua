@@ -76,19 +76,31 @@ local function CardInfo(unitDefID)
 end
 
 -- Font size (dp) that fits the chassis name in the space right of the cutout.
--- Matches .tile .name in unit_deck.rml; a tile is 7.2% of the screen wide.
 local NAME_SIZE = 12.5
-local NAME_LEFT, NAME_RIGHT = 65, 6
+local NAME_RIGHT = 6
+
+-- The cutout's box is 3:4 (Aidan, 2026-12-31: in a narrow one the big Mechs came out
+-- smaller than a Locust). Its height follows the screen, so its width is set from here.
+-- A tile is 8.2% x 10.2% of the screen, see #deck and LayoutTiles. All in dp.
+local BOX_INSET, BOX_GAP = 5, 4 -- .tile .box and the space to the text
+local function BoxWidth()
+	local vsx, vsy = Spring.GetViewGeometry()
+	local dp = MCLUI.context.dp_ratio
+	local tileWidth, tileHeight = vsx * 0.082 / dp, vsy * 0.102 / dp
+	return math.floor(math.min((tileHeight - 2 * BOX_INSET) * 0.75, tileWidth * 0.55) + 0.5), tileWidth
+end
+
 local nameFont
 local function NameSize(info)
 	local vsx = Spring.GetViewGeometry()
 	local dp = MCLUI.context.dp_ratio
-	local key = vsx .. ":" .. dp
+	local key = vsx .. ":" .. BoxWidth() .. ":" .. dp
 	if info.sizeKey ~= key then
 		info.sizeKey, info.size = key, NAME_SIZE .. "dp"
 		nameFont = nameFont or gl.LoadFont("fonts/Anta-Regular.ttf", 32, 0, 0)
 		if nameFont then
-			local room = vsx * 0.072 / dp - NAME_LEFT - NAME_RIGHT
+			local box, tileWidth = BoxWidth()
+			local room = tileWidth - BOX_INSET - box - BOX_GAP - NAME_RIGHT
 			local width = nameFont:GetTextWidth(info.name)
 			info.size = string.format("%.1fdp", math.max(7, math.min(NAME_SIZE, room / math.max(width, 0.1))))
 		end
@@ -310,7 +322,7 @@ end
 -- Two rows of two <-> one row of four. The deck keeps its bottom-right corner
 -- where it is (it lives in the bottom-right of the screen by default).
 -- Sizes match #deck / #deck.row in unit_deck.rml (fractions of the screen).
-local DECK_SIZE = { grid = {0.15, 0.25}, row = {0.30, 0.14375} }
+local DECK_SIZE = { grid = {0.171, 0.25}, row = {0.342, 0.14375} }
 local function ToggleRows()
 	if not model then return end
 	local deck = document and document:GetElementById("deck")
@@ -464,6 +476,7 @@ function widget:Initialize()
 			strip_width = "100%",
 			locked = false,
 			tiles = EmptyTiles(),
+			box_width = "75dp", text_left = "84dp",
 			single_row = savedPositions.deck_row == true,
 			toggle_rows = function()
 				ToggleRows()
@@ -516,6 +529,13 @@ function widget:Initialize()
 		widgetHandler:RemoveWidget()
 		return
 	end
+	-- the deck got wider on 2026-12-31 (was 15% / 30%): a spot saved before that moves
+	-- left once, so that the right edge stays where it was
+	if savedPositions.deck and not savedPositions.deck_wide then
+		local row = savedPositions.deck_row == true
+		savedPositions.deck[1] = math.max(0, savedPositions.deck[1] - (row and 0.042 or 0.021))
+	end
+	savedPositions.deck_wide = true
 	MCLUI.MakeDraggable(document:GetElementById("deck"), savedPositions, "deck")
 	SetupTileDrag()
 	-- the mouse wheel scrolls the tiles sideways when there are more than fit
@@ -565,6 +585,7 @@ end
 -- function updates lance preview of units for the currently displayed lance
 -------------------------------------------------------------------------------------
 local lastTilesKey
+local shownBox
 
 local function ShowTiles(tiles, count, key)
 	key = currentLance .. "|" .. tostring(model.single_row) .. "|" .. key
@@ -648,6 +669,11 @@ end
 function widget:Update()
 	if not model then return end
 	MCLUI.Poll()
+	local box = BoxWidth()
+	if box ~= shownBox then
+		shownBox = box
+		model.box_width, model.text_left = box .. "dp", BOX_INSET + box + BOX_GAP .. "dp"
+	end
 	UpdateAeros()
 	if currentLance ~= AERO then updateLance() end
 end

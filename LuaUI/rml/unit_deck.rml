@@ -6,11 +6,11 @@
 		body { font-family: Numans; font-weight: normal; }
 
 		/* Same place and proportions as the Chili deck: bottom-right corner,
-		   15% x 25% of the screen. H+drag moves it; the spot is saved. */
+		   17.1% x 25% of the screen. H+drag moves it; the spot is saved. */
 		#deck {
 			right: 0;
 			top: 75%;
-			width: 15%;
+			width: 17.1%;
 			height: 25%;
 		}
 
@@ -94,7 +94,7 @@
 		/* Single-row mode (H + the triangle in the top-right corner): the four
 		   tiles side by side. Tiles and tabs keep their on-screen size, so the deck
 		   is twice as wide and a bit over half as tall. */
-		#deck.row { width: 30%; height: 14.375%; }
+		#deck.row { width: 34.2%; height: 14.375%; }
 		#deck.row .tab { height: 26.087%; }
 		#deck.row #set { top: 26.087%; height: 73.913%; }
 		#deck.row #tab1 { left: 0%;  width: 14.5%; }
@@ -122,21 +122,21 @@
 		.tile .card.selected .fg { image-color: #00ff00ff; }
 		.tile .box {
 			position: absolute;
-			left: 5dp; top: 5dp; bottom: 5dp;
-			width: 56dp;
+			left: 5dp; top: 5dp; bottom: 5dp; /* the widget sets the width: 3:4, see BoxWidth */
 			decorator: ninepatch(mcl-window-outer, mcl-window-inner, 14dp), image(skin/hex_tile.png repeat);
 			image-color: #808080ff;
 			pointer-events: none;
 		}
 		.tile .doll {
 			position: absolute;
-			left: 4dp; top: 5%;
-			width: 48dp; height: 90%;
+			left: 0; top: 5%;
+			width: 100%; height: 90%;
 			visibility: hidden; /* until the widget has a picture for it */
 		}
+		.tile .info { position: absolute; top: 0; right: 0; bottom: 0; pointer-events: none; } /* left: see BoxWidth */
 		.tile .name, .tile .variant {
 			position: absolute;
-			left: 65dp;
+			left: 0;
 			white-space: nowrap;
 			pointer-events: none;
 		}
@@ -144,7 +144,7 @@
 		.tile .variant { top: 23dp; font-size: 11dp; line-height: 14dp; color: #b0b0b0; }
 		.tile .bar {
 			position: absolute;
-			left: 65dp; right: 7dp;
+			left: 0; right: 7dp;
 			height: 14dp;
 			image-color: #000000ff;
 			font-size: 9dp;
@@ -197,7 +197,8 @@
 					data-event-mouseover="aero_hover(it_index)" data-event-mouseout="aero_unhover(it_index)">
 					<div class="mcl-btn card" data-class-selected="t.selected" data-event-click="select_unit(it_index)" data-event-dblclick="track_unit(it_index)">
 						<div class="fg"></div>
-						<div class="box"><texture class="doll" data-attr-id="'doll' + (it_index + 1)"></texture></div>
+						<div class="box" data-style-width="box_width"><texture class="doll" data-attr-id="'doll' + (it_index + 1)"></texture></div>
+						<div class="info" data-style-left="text_left">
 						<div class="name" data-style-font-size="t.name_size">{{t.name}}</div>
 						<div class="variant">{{t.variant}}</div>
 						<div class="fuel" data-if="t.fuel_show">{{t.fuel}}</div>
@@ -213,6 +214,7 @@
 						<div class="mcl-bar mcl-thin bar ammo" data-if="t.ammo_show">
 							<div class="track"><div class="fill" data-style-width="t.ammo_pct + '%'"></div></div>
 							<div class="mcl-bar-text">AMMO</div>
+						</div>
 						</div>
 					</div>
 				</div>

@@ -397,13 +397,14 @@
 			position: absolute;
 			left: 0;
 			width: 100%;
-			height: 47%;
+			height: 31%;
 			image-color: #000000ff;
 			font-size: 1.2em; /* names in the bars, as in the ammo panel */
 			font-effect: outline(2dp #000000);
 		}
-		#heat-bar  { top: 0; }
-		#jump-bar  { top: 53%; }
+		#hp-bar    { top: 0; }
+		#heat-bar  { top: 34.5%; }
+		#jump-bar  { top: 69%; }
 		#jump-bar .mcl-bar-fill { image-color: #4d80ffff; }
 		#excess {
 			position: absolute;
@@ -513,6 +514,10 @@
 
 			<div id="stats" class="sub mcl-window mcl-inset">
 				<div class="mcl-client">
+					<div id="hp-bar" class="mcl-bar mcl-thin stat">
+						<div class="mcl-bar-fill" data-style-width="hp + '%'" data-style-image-color="hp_color"></div>
+						<div class="mcl-bar-text">HP</div>
+					</div>
 					<div id="heat-bar" class="mcl-bar mcl-thin stat">
 						<div class="mcl-bar-fill" data-style-width="heat + '%'" data-style-image-color="heat_color"></div>
 						<div id="excess" data-style-width="excess_heat + '%'"></div>

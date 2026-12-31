@@ -555,6 +555,10 @@ local lastAmmoKey
 local function UpdateStats(health, maxHealth)
 	Doll.UpdateHealth(doll, health / maxHealth)
 
+	local hp = Clamp01(health / maxHealth)
+	Set("hp", math.floor(hp * 1000) / 10)
+	Set("hp_color", ColorHex({ 0.8 * Clamp01(2 - 2 * hp), 0.8 * Clamp01(2 * hp), 0, 1 })) -- green to red, like the floating bars
+
 	Set("jump", math.floor(Clamp01((spGetUnitRulesParam(currentUnitId, "jump_reload_bar") or 0) / 100) * 1000) / 10)
 	Set("xp", math.floor(Clamp01((spGetUnitRulesParam(currentUnitId, "perk_xp") or 0) / 100) * 1000) / 10)
 
@@ -842,6 +846,7 @@ function widget:Initialize()
 			danger_color = CLEAR_HEX,
 			danger_text = "",
 			weapons = {},
+			hp = 0, hp_color = CLEAR_HEX,
 			heat = 0, heat_color = CLEAR_HEX, excess_heat = 0,
 			jump = 0, xp = 0,
 			ammo = {},
