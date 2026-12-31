@@ -18,7 +18,7 @@ if not gadgetHandler:IsSyncedCode() then return false end
 -- They are bought and sold on the Aero tab of the Dropship panel (mcl_gui_dropzone.lua) and launched
 -- with the SORTIES button of the Control Tower (mcl_gui_outpost_menu.lua). Both widgets read the team
 -- rules params AERO_1, AERO_2... and send their orders as Lua messages, see RecvLuaMsg.
--- SmartBot uses GG.BuyAeros, GG.LaunchAeros and GG.SellStoredAero.
+-- SmartBot uses GG.BuyAeros, GG.LaunchAeros, GG.TeamAeros and GG.SellStoredAero.
 -- Aerofighters fly out of the hangar of the team's dropship and back into it. Without a dropship they
 -- drop from orbit over the Dropzone and climb back up there. The flying is done by unit_aeroFlight.lua,
 -- the hangar is in scripts/Anims/DropshipSpheroid.lua and Dropships/Leopard.lua.
@@ -230,12 +230,13 @@ GG.HasAirTower = function(teamID)
 	return next(radios[teamID]) ~= nil
 end
 
--- for SmartBot: sells the heaviest stored aero that takes up tonnage, returns its unitDefID
-GG.SellStoredAero = function(teamID)
+-- for SmartBot: sells the heaviest stored aero that takes up tonnage (of one chassis only, if given), returns its unitDefID
+GG.SellStoredAero = function(teamID, chassis)
 	local heaviest, most = nil, 0
 	for _, asset in ipairs(teamAssets[teamID]) do
 		local tons = UnitDefs[asset.defID].energyCost
-		if (asset.state == READY or asset.state == REARMING) and tons > most then heaviest, most = asset, tons end
+		if (asset.state == READY or asset.state == REARMING) and tons > most
+		and (not chassis or UnitDefs[asset.defID].name:find(chassis, 1, true)) then heaviest, most = asset, tons end
 	end
 	if heaviest then
 		SellAsset(heaviest)
@@ -295,14 +296,8 @@ local function LaunchAeros(teamID, assets, target)
 	return true
 end
 
--- every ready one of a type, or of any type
-GG.LaunchAeros = function(teamID, unitDefID, target)
-	local ready = {}
-	for _, asset in ipairs(teamAssets[teamID]) do
-		if not unitDefID or asset.defID == unitDefID then ready[#ready + 1] = asset end
-	end
-	return LaunchAeros(teamID, ready, target)
-end
+GG.LaunchAeros = LaunchAeros
+GG.TeamAeros = function(teamID) return teamAssets[teamID] end -- for SmartBot, to read only
 
 local function DropzonePos(teamID)
 	local dropZoneID = GG.teamDropZones[teamID]
@@ -684,7 +679,6 @@ function gadget:GameFrame(n)
 						lastReadySound[teamID] = n
 						GG.PlaySoundForTeam(teamID, "bb_outpost_aircon_ready", 1)
 					end
-					Script.LuaRules.SortieReady(teamID, asset.defID) -- let the AI know
 				end
 				if asset.health and not asset.unitID and AssetHealth(asset) >= UnitDefs[asset.defID].health then
 					asset.health = nil

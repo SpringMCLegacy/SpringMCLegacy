@@ -134,17 +134,9 @@ local function OutpostVisible(unitID, unitDefID, unitTeam, allyTeam)
 	end
 end
 
-local teamSortiesStack = {}
-local function SortieReady(teamID, unitDefID)
-	if AI_TEAMS[teamID] then
-		table.insert(teamSortiesStack[teamID], unitDefID)
-	end
-end
-
 function gadget:Initialize()
 	gadgetHandler:RegisterGlobal('MechNeedsBay', MechNeedsBay)
 	gadgetHandler:RegisterGlobal('OutpostVisible', OutpostVisible)
-	gadgetHandler:RegisterGlobal('SortieReady', SortieReady)
 end
 
 function gadget:GamePreload()
@@ -162,7 +154,6 @@ function gadget:GamePreload()
 		--Spring.Echo("PARP", t, name, Spring.GetTeamLuaAI(t), select(4, Spring.GetTeamInfo(t)))
 		if Spring.GetTeamLuaAI(t) ==  name then
 			AI_TEAMS[t] = true
-			teamSortiesStack[t] = {}
 		end
 		teamBeacons[t] = {}
 		teamMechCounts[t] = 0
@@ -3421,16 +3412,19 @@ local function Spam(teamID)
 		if not ShouldBuyNow(teamID, side) then return end -- saving up for a full wave
 		orderSizes[teamID] = 0
 		local pendingRoles = {} -- roles already in this order, for PickMechByRole
+		local aeroTons, aeroCBills = TAC.AeroReserve(teamID)
+		local tonnage = GG.GetTeamResource(teamID, "tonnage") - aeroTons
 		while orderSizes[teamID] < GG.TeamSlotsRemaining(teamID) do
 			--Spring.Echo("COMPARING:", orderSizes[teamID], GG.TeamSlotsRemaining(teamID))
 			local buildID
 			if difficulty > 1 then -- Banker and Veteran
 				GG.ChangeTeamResource(teamID, "cbills", 1500)
 			end
-			buildID = PickMechByRole(teamID, side, GG.GetTeamResource(teamID, "cbills"), GG.GetTeamResource(teamID, "tonnage"), pendingRoles)
+			buildID = PickMechByRole(teamID, side, GG.GetTeamResource(teamID, "cbills") - aeroCBills, tonnage, pendingRoles)
 			if buildID then
 				GG.Delay.DelayCall(Spring.GiveOrderToUnit, {unitID, -buildID, EMPTY_TABLE, EMPTY_TABLE}, 1)
 				orderSizes[teamID] = orderSizes[teamID] + 1
+				tonnage = tonnage - UnitDefs[buildID].energyCost
 				--Spring.Echo("Adding to order;", orderSizes[teamID], UnitDefs[-buildID] and UnitDefs[-buildID].name or "wtf", GG.TeamSlotsRemaining(teamID))
 			elseif orderSizes[teamID] == 0 then 
 				-- couldn't find any affordable mechs, try upgrading 
@@ -3452,6 +3446,8 @@ local function Spam(teamID)
 					end
 				end
 				return
+			else -- nothing more fits
+				break
 			end
 		end
 		GG.Delay.DelayCall(SendOrder, {teamID}, 2) -- frame after orders
@@ -3746,69 +3742,386 @@ function TAC.SellIdleAeros(teamID, n)
 	end
 	TAC.towerLostFrame[teamID] = TAC.towerLostFrame[teamID] or n
 	if n - TAC.towerLostFrame[teamID] < TAC.NO_TOWER_TIME then return end
-	local soldID = GG.SellStoredAero(teamID)
-	if not soldID then return end
-	local ready = teamSortiesStack[teamID]
-	for i = #ready, 1, -1 do
-		if ready[i] == soldID then
-			table.remove(ready, i)
-			break
-		end
-	end
+	if not GG.SellStoredAero(teamID) then return end
 	Spam(teamID) -- spend the tonnage on mechs
 end
 
-local function AirconCalls(teamID)
-	--[[if select(3, Spring.GetTeamInfo(teamID)) then -- Team is dead
-		return
-	end]]
+-- AEROFIGHTERS
+-- What each type is for (Aidan, 2026-12-31):
+--   Sparrowhawk  intercept:   only launched at enemy aerofighters, ground attackers first. Turns on ground
+--                             targets only while no enemy aircraft is known anywhere on the map
+--   Corsair      superiority: patrols a contested beacon or a heavy fight. Aircraft first, ground targets nearby
+--                             when there are none
+--   Lightning    attack:      ground targets only: Mechs, then vehicles, defenses, anything else
+--   Stuka        multi:       all of the above, and dropships
+--   Avenger      assault:     flies itself, see outpost_airCon.lua. Never more of them than Stukas
+-- Everything is chosen from what the team can see or has on radar.
+TAC.AERO_ROLES = {sparrowhawk = "intercept", corsair = "superiority", lightning = "attack", stuka = "multi", avenger = "assault"}
+TAC.AERO_WANT = {intercept = 1, superiority = 2, attack = 2, multi = 5, assault = 1} -- chance to be bought next, shared by those owned
+TAC.AERO_WANT_AIR = {intercept = 1.5, superiority = 0.5} -- on top, for each enemy aero seen lately (up to 3)
+TAC.AERO_THREAT = {attack = 3, multi = 3, assault = 2, superiority = 2, intercept = 1} -- who to shoot down first
+TAC.AIR_MEMORY = 180 * 30 -- enemy aeros count for buying this long after they were last seen
+TAC.ZONE_RADIUS = 1300 -- enemies this close to a beacon or lance make it a contested area
+TAC.AREA_RADIUS = 3000 -- ground attackers stay this close to their area while it has targets
+TAC.AIR_RADIUS = 4000 -- Corsairs and Stukas go for aircraft this close to them or their area
+TAC.STRAFE_RADIUS = 2000 -- Corsairs strafe ground targets this close to them or their area
+TAC.SHIP_HEIGHT = 900 -- dropships are only attacked this close to the ground
+TAC.AERO_READY, TAC.AERO_DEPLOYING, TAC.AERO_DEPLOYED = 2, 3, 4 -- states in outpost_airCon.lua
+TAC.aeroPlan = {} -- [teamID] = {unitDefID, seen = enemy aeros known when it was picked}, what to buy next
+TAC.airSeen = {} -- [teamID][unitID] = frame an enemy aero was last seen
+TAC.aeroMissions = setmetatable({}, {__mode = "k"}) -- [asset] = {x, z, air = true if sent after aircraft}
+TAC.aeroSorties = {} -- [teamID][role] = number of sorties flown
+TAC.aeroClasses = {} -- [unitDefID] = {kind, tier or threat}, false for what can't be a target
+
+function TAC.AeroRole(unitDefID)
+	local chassis = UnitDefs[unitDefID].name:match("^%w%w_(%a+)")
+	return TAC.AERO_ROLES[chassis] or "multi"
+end
+
+function TAC.AeroClass(unitDefID)
+	local class = TAC.aeroClasses[unitDefID]
+	if class == nil then
+		local ud = UnitDefs[unitDefID]
+		local cp = ud.customParams
+		class = false
+		if not ud.modCategories.notbeacon or cp.baseclass == "crate" then -- can't be targeted, or not worth it
+			class = false
+		elseif cp.dropship then
+			class = {"ship", cp.dropship == "mech" and 1 or 0}
+		elseif cp.baseclass == "aero" then
+			class = {"air", TAC.AERO_THREAT[TAC.AeroRole(unitDefID)], aero = true}
+		elseif ud.canFly then
+			class = {"air", 0.5}
+		elseif cp.baseclass == "mech" then
+			class = {"ground", 4}
+		elseif ud.canMove and not ud.isImmobile then
+			class = {"ground", 3}
+		elseif ud.modCategories.ground then
+			class = {"ground", (cp.baseclass == "turret" or #ud.weapons > 0) and 2 or 1}
+		end
+		TAC.aeroClasses[unitDefID] = class
+	end
+	return class
+end
+
+-- the known targets: {air = {}, ground = {}, ship = {}} of {id, x, z, tier}
+function TAC.LookForAeros(teamID, n)
+	local known = {air = {}, ground = {}, ship = {}}
+	local myAlly = select(6, Spring.GetTeamInfo(teamID))
+	local gaiaTeam = Spring.GetGaiaTeamID()
+	TAC.airSeen[teamID] = TAC.airSeen[teamID] or {}
+	for _, enemyTeam in ipairs(Spring.GetTeamList()) do
+		if enemyTeam ~= gaiaTeam and not Spring.AreTeamsAllied(enemyTeam, teamID) then
+			for _, unitID in ipairs(Spring.GetTeamUnits(enemyTeam)) do
+				local class = TAC.AeroClass(Spring.GetUnitDefID(unitID))
+				if class and (Spring.IsUnitInLos(unitID, myAlly) or Spring.IsUnitInRadar(unitID, myAlly))
+				and not Spring.GetUnitIsDead(unitID) and not Spring.GetUnitTransporter(unitID) then
+					local x, y, z = Spring.GetUnitPosition(unitID)
+					if class[1] ~= "ship" or y - Spring.GetGroundHeight(x, z) < TAC.SHIP_HEIGHT then
+						table.insert(known[class[1]], {id = unitID, x = x, z = z, tier = class[2], aero = class.aero})
+					end
+					if class.aero then TAC.airSeen[teamID][unitID] = n end
+				end
+			end
+		end
+	end
+	return known
+end
+
+function TAC.AerosSeen(teamID)
+	local count, n = 0, Spring.GetGameFrame()
+	for unitID, frame in pairs(TAC.airSeen[teamID] or EMPTY_TABLE) do
+		if n - frame > TAC.AIR_MEMORY then TAC.airSeen[teamID][unitID] = nil else count = count + 1 end
+	end
+	return math.min(3, count)
+end
+
+function TAC.WantsAvenger(teamID, owned)
+	if not owned then
+		owned = {}
+		for _, asset in ipairs(GG.TeamAeros(teamID)) do
+			local role = TAC.AeroRole(asset.defID)
+			owned[role] = (owned[role] or 0) + 1
+		end
+	end
+	return (owned.multi or 0) > (owned.assault or 0)
+end
+
+-- the aero to buy next, true if stored Sparrowhawks have to be sold to make room for it, and
+-- true if it is worth saving up for: the first aero of all, or the first Stuka
+function TAC.WantedAero(teamID)
+	if (GG.teamAvailableSortieSlots[teamID] or 0) <= 0 then return end
+	local owned, stored = {}, 0
+	for _, asset in ipairs(GG.TeamAeros(teamID)) do
+		local role = TAC.AeroRole(asset.defID)
+		owned[role] = (owned[role] or 0) + 1
+		if role == "intercept" and asset.state == TAC.AERO_READY then stored = stored + UnitDefs[asset.defID].energyCost end
+	end
+	local seen = TAC.AerosSeen(teamID)
+	local left = (Spring.GetTeamRulesParam(teamID, "max_tonnage") or 0) * TAC.AERO_SHARE - GG.AeroTonnage(teamID)
+	local plan = TAC.aeroPlan[teamID] -- stay with one until it is bought, or enemy aeros show up
+	if plan and plan.seen < seen then plan = nil end
+	local options, total = {}, 0
+	for _, unitDefID in ipairs(UnitDefs[AI_OUTPOST_DEFS["OUTPOST_AIRCON"]].buildOptions) do
+		local role, tons = TAC.AeroRole(unitDefID), UnitDefs[unitDefID].energyCost
+		-- the first Stuka is worth selling the small ones for, once the dropship is big enough
+		local trade = role == "multi" and not owned.multi and seen == 0 and tons > left and tons <= left + stored
+		if (tons <= left or trade) and GG.SellsAero(teamID, unitDefID) and (role ~= "assault" or TAC.WantsAvenger(teamID, owned)) then
+			total = total + (TAC.AERO_WANT[role] + (TAC.AERO_WANT_AIR[role] or 0) * seen) / ((owned[role] or 0) + 1)
+			local option = {unitDefID, trade, not next(owned) or (role == "multi" and not owned.multi), total}
+			if plan and plan[1] == unitDefID then return unpack(option, 1, 3) end
+			options[#options + 1] = option
+		end
+	end
+	local roll = math.random() * total
+	for _, option in ipairs(options) do
+		if roll <= option[4] then
+			TAC.aeroPlan[teamID] = {option[1], seen = seen}
+			return unpack(option, 1, 3)
+		end
+	end
+end
+
+-- Tonnage and C-Bills that mechs have to leave, or they would take it all before a heavy aero is ever bought
+function TAC.AeroReserve(teamID)
+	local mechs = teamMechCounts[teamID] or 0
+	if not GG.HasAirTower(teamID) or mechs < 2 then return 0, 0 end
+	local wanted, trade, save = TAC.WantedAero(teamID)
+	if not wanted then return 0, 0 end
+	local ud = UnitDefs[wanted]
+	return trade and 0 or ud.energyCost, save and mechs >= LANCE_SIZE and ud.metalCost or 0
+end
+
+local function AirconCalls(teamID) -- buys one aero at a time, called every 15s
+	if not GG.HasAirTower(teamID) then return end
+	local unitDefID, trade, save = TAC.WantedAero(teamID)
+	if not unitDefID then return end
+	local ud = UnitDefs[unitDefID]
+	local tonnage = GG.GetTeamResource(teamID, "tonnage")
 	local cBills = GG.GetTeamResource(teamID, "cbills")
-	for unitID in pairs(teamOutpostIDs[teamID]["OUTPOST_AIRCON"]) do
-		if not Spring.ValidUnitID(unitID) or Spring.GetUnitIsDead(unitID) then -- Aircon is dead
-			-- no-op
-		else
-			-- buy more aero if we have slots
-			local slots = GG.teamAvailableSortieSlots[teamID]
-			if slots and slots > 0 then
-				local desiredOrderSize = math.random(0, slots)
-				local orderToSend = {}
-				local budget, tonnage = cBills, GG.GetTeamResource(teamID, "tonnage")
-				local maxTonnage = Spring.GetTeamRulesParam(teamID, "max_tonnage") or 0
-				tonnage = math.min(tonnage, maxTonnage * TAC.AERO_SHARE - GG.AeroTonnage(teamID))
-				while desiredOrderSize > 0 do
-					local buildID
-					if difficulty > 1 then
-						GG.ChangeTeamResource(teamID, "cbills", 2500)
-						budget = budget + 2500
-					end
-					for _, unitDefID in ipairs(UnitDefs[AI_OUTPOST_DEFS["OUTPOST_AIRCON"]].buildOptions) do
-						local unitDef = UnitDefs[unitDefID]
-						if unitDef.metalCost < (cBills * math.random(5, 95)/100) and GG.SellsAero(teamID, unitDefID)
-						and unitDef.metalCost <= budget and (unitDef.energyCost == 0 or unitDef.energyCost <= tonnage) then
-							buildID = unitDefID
-							break
-						end
-					end
-					if buildID then
-						budget = budget - UnitDefs[buildID].metalCost
-						tonnage = tonnage - UnitDefs[buildID].energyCost
-						orderToSend[#orderToSend + 1] = buildID
-						--Spring.Echo("AI ordered an aero")
-						desiredOrderSize = desiredOrderSize - 1
-					else -- none found, don't keep trying to order
-						desiredOrderSize = 0
-					end
-				end
-				if orderToSend[1] then GG.BuyAeros(teamID, orderToSend) end -- outpost_airCon.lua
+	local bonus = difficulty > 1 and 2500 or 0 -- Banker and Veteran
+	-- mechs first, except for one worth saving for, an air threat, or when there is no tonnage left for mechs anyway
+	if not save and tonnage - ud.energyCost >= 25
+	and not (TAC.AeroRole(unitDefID) == "intercept" and TAC.AerosSeen(teamID) > 0) then
+		cBills = TAC.SpareCBills(teamID)
+	end
+	if cBills + bonus < ud.metalCost then return end
+	if trade then
+		local maxTonnage = (Spring.GetTeamRulesParam(teamID, "max_tonnage") or 0) * TAC.AERO_SHARE
+		while GG.AeroTonnage(teamID) + ud.energyCost > maxTonnage and GG.SellStoredAero(teamID, "sparrowhawk") do end
+		tonnage = GG.GetTeamResource(teamID, "tonnage")
+	end
+	if ud.energyCost > tonnage then return end
+	GG.ChangeTeamResource(teamID, "cbills", bonus)
+	if GG.BuyAeros(teamID, {unitDefID}) then TAC.aeroPlan[teamID] = nil end -- outpost_airCon.lua
+end
+
+-- the best of a list for a plane at x, z. taken[unitID] = planes already on it, current = its target now
+function TAC.BestAeroTarget(list, x, z, taken, current, tierWeight, accept)
+	local best, bestScore
+	for _, target in ipairs(list) do
+		if not accept or accept(target) then
+			local score = target.tier * tierWeight - Dist2D(x, z, target.x, target.z) - 1000 * (taken[target.id] or 0)
+			if target.id == current then score = score + 1500 end -- don't dither
+			if not best or score > bestScore then best, bestScore = target, score end
+		end
+	end
+	return best
+end
+
+-- the target of a plane in the air at x, z, or nil to patrol its area
+function TAC.PickAeroTarget(role, x, z, mission, known, taken, current)
+	local function Near(radius)
+		return function(target)
+			return Dist2D(x, z, target.x, target.z) < radius or Dist2D(mission.x, mission.z, target.x, target.z) < radius
+		end
+	end
+	local function InArea(target)
+		return Dist2D(mission.x, mission.z, target.x, target.z) < TAC.AREA_RADIUS
+	end
+	local function Best(kind, tierWeight, accept)
+		return TAC.BestAeroTarget(known[kind], x, z, taken, current, tierWeight, accept)
+	end
+	if role == "intercept" then
+		return Best("air", 1500) or Best("ground", 500)
+	elseif role == "superiority" then
+		return Best("air", 1500, Near(TAC.AIR_RADIUS)) or Best("ground", 500, Near(TAC.STRAFE_RADIUS))
+	elseif role == "attack" then
+		return Best("ground", 100000, InArea) or Best("ground", 100000)
+	end
+	-- Stuka: the job it was sent on first
+	return mission.air and Best("air", 1500)
+		or Best("ship", 3000, Near(TAC.AIR_RADIUS))
+		or Best("air", 1500, function(target) return target.aero and Near(TAC.AIR_RADIUS)(target) end)
+		or Best("ground", 100000, InArea) or Best("ground", 100000) or Best("air", 1500)
+end
+
+function TAC.FlyAeros(teamID, known) -- those in the air
+	local flying, taken = {}, {}
+	for _, asset in ipairs(GG.TeamAeros(teamID)) do
+		local unitID = asset.unitID
+		if asset.state == TAC.AERO_DEPLOYED and asset.flying and unitID and TAC.AeroRole(asset.defID) ~= "assault"
+		and Spring.ValidUnitID(unitID) and not Spring.GetUnitIsDead(unitID) then
+			local cmdID, _, _, p1, p2, p3 = Spring.GetUnitCurrentCommand(unitID)
+			local plane = {id = unitID, asset = asset, cmdID = cmdID, p1 = p1, p3 = p3}
+			plane.current = cmdID == CMD.ATTACK and not p2 and p1 or nil
+			if plane.current then taken[plane.current] = (taken[plane.current] or 0) + 1 end
+			flying[#flying + 1] = plane
+		end
+	end
+	for _, plane in ipairs(flying) do
+		local unitID, current = plane.id, plane.current
+		local role = TAC.AeroRole(plane.asset.defID)
+		local x, _, z = Spring.GetUnitPosition(unitID)
+		local mission = TAC.aeroMissions[plane.asset]
+		if not mission then -- after /luarules reload, or a gift
+			mission = {x = x, z = z}
+			TAC.aeroMissions[plane.asset] = mission
+		end
+		if current then taken[current] = taken[current] - 1 end
+		local target = TAC.PickAeroTarget(role, x, z, mission, known, taken, current)
+		if target then
+			taken[target.id] = (taken[target.id] or 0) + 1
+			if role ~= "superiority" then mission.x, mission.z = target.x, target.z end -- where to look for more
+			if target.id ~= current then
+				Spring.GiveOrderToUnit(unitID, CMD.ATTACK, {target.id}, EMPTY_TABLE)
 			end
-			-- order sorties if we have them ready
-			if #(teamSortiesStack[teamID]) >  0 then
-				--Spring.Echo("AI has a sortie ready and could totally use it!")
-				local targetID = GetUnitTarget(unitID, teamID)
-				if targetID then
-					GG.LaunchAeros(teamID, table.remove(teamSortiesStack[teamID]), {targetID}) -- every ready one of that type
-				end
+		elseif Dist2D(x, z, mission.x, mission.z) > 2000
+		and not (plane.cmdID == CMD.MOVE and Dist2D(plane.p1, plane.p3, mission.x, mission.z) < 200) then
+			-- back over its area, where it circles once there
+			Spring.GiveOrderToUnit(unitID, CMD.MOVE, {mission.x, Spring.GetGroundHeight(mission.x, mission.z), mission.z}, EMPTY_TABLE)
+		end
+	end
+end
+
+-- the most contested beacon or lance: x, z, enemies known there
+function TAC.ContestedArea(teamID, known)
+	local bestX, bestZ, bestScore, bestCount
+	local function Consider(x, z, bonus, weight)
+		local count = 0
+		for _, target in ipairs(known.ground) do
+			if target.tier > 1 and Dist2D(x, z, target.x, target.z) < TAC.ZONE_RADIUS then count = count + 1 end
+		end
+		local score = (count + bonus) * weight
+		if score >= 1 and score > (bestScore or 0) then bestX, bestZ, bestScore, bestCount = x, z, score, count end
+	end
+	local ours, others = GetBeaconsFor(teamID)
+	for _, beacon in ipairs(ours) do Consider(beacon.x, beacon.z, 0, 1.5) end -- defend
+	local pushed = {}
+	for _, lance in ipairs(teamLances[teamID] or EMPTY_TABLE) do
+		local x, z, count = LanceCentre((LanceActiveMembers(lance)))
+		if x and count > 0 then
+			Consider(x, z, 0, 1)
+			for _, beacon in ipairs(others) do
+				if lance.target == beacon.id and Dist2D(x, z, beacon.x, beacon.z) < 2500 then pushed[beacon.id] = count end
 			end
+		end
+	end
+	for _, beacon in ipairs(others) do -- support an attack
+		Consider(beacon.x, beacon.z, pushed[beacon.id] and not beacon.neutral and pushed[beacon.id] / 2 or 0, 1)
+	end
+	return bestX, bestZ, bestCount
+end
+
+-- what a ground attack sortie is sent at: by kind first, then crowds, our lances' targets and threats to our beacons
+function TAC.StrikeTarget(teamID, known)
+	local focus = {}
+	for _, lance in ipairs(teamLances[teamID] or EMPTY_TABLE) do
+		if lance.focus then focus[lance.focus] = true end
+	end
+	local ours = GetBeaconsFor(teamID)
+	local best, bestScore
+	for _, target in ipairs(known.ground) do
+		local score = target.tier * 100 + (focus[target.id] and 5 or 0)
+		for _, other in ipairs(known.ground) do
+			if Dist2D(target.x, target.z, other.x, other.z) < 600 then score = score + other.tier end
+		end
+		for _, beacon in ipairs(ours) do
+			if Dist2D(target.x, target.z, beacon.x, beacon.z) < TAC.ZONE_RADIUS then score = score + 5 break end
+		end
+		if not best or score > bestScore then best, bestScore = target, score end
+	end
+	if best then return best end
+	for unitID in pairs(teamTargets[teamID]) do -- nothing in sight: an outpost spotted earlier
+		if Spring.ValidUnitID(unitID) and not Spring.GetUnitIsDead(unitID) and not Spring.AreTeamsAllied(Spring.GetUnitTeam(unitID), teamID) then
+			local x, _, z = Spring.GetUnitPosition(unitID)
+			return {x = x, z = z, tier = 1}
+		end
+	end
+end
+
+function TAC.SendAeros(teamID, assets, target, air)
+	local order = target.id and {target.id} or {target.x, Spring.GetGroundHeight(target.x, target.z), target.z}
+	if #assets == 0 or not GG.LaunchAeros(teamID, assets, order) then return end
+	local sorties = TAC.aeroSorties[teamID] or {}
+	TAC.aeroSorties[teamID] = sorties
+	for _, asset in ipairs(assets) do
+		local role = TAC.AeroRole(asset.defID)
+		sorties[role] = (sorties[role] or 0) + 1
+		TAC.aeroMissions[asset] = {x = target.x, z = target.z, air = air}
+	end
+end
+
+function TAC.UpdateAeros(teamID, n) -- every second
+	local assets = GG.TeamAeros(teamID)
+	if #assets == 0 and n % 150 ~= 25 then return end -- still look out for enemy aeros now and then
+	local known = TAC.LookForAeros(teamID, n)
+	if #assets == 0 then return end
+	TAC.FlyAeros(teamID, known)
+
+	local ready = {intercept = {}, superiority = {}, attack = {}, multi = {}, assault = {}}
+	local fighters, over = 0, 0 -- on their way to enemy aircraft, over a contested area
+	for _, asset in ipairs(assets) do
+		local role = TAC.AeroRole(asset.defID)
+		if asset.state == TAC.AERO_READY then
+			table.insert(ready[role], asset)
+			TAC.aeroMissions[asset] = nil
+		elseif asset.state == TAC.AERO_DEPLOYING or asset.state == TAC.AERO_DEPLOYED then
+			local mission = TAC.aeroMissions[asset]
+			if role == "intercept" or (mission and mission.air) then fighters = fighters + 1 end
+			if role == "superiority" then over = over + 1 end
+		end
+	end
+
+	-- enemy aeros: two planes for each ground attacker, one for others
+	local needed, worst = -fighters, nil
+	for _, target in ipairs(known.air) do
+		if target.aero then
+			needed = needed + (target.tier >= 3 and 2 or 1)
+			if not worst or target.tier > worst.tier then worst = target end
+		end
+	end
+	if worst then
+		local flight = {}
+		for _, role in ipairs({"intercept", "superiority", "multi"}) do
+			while needed > 0 and ready[role][1] do
+				table.insert(flight, table.remove(ready[role]))
+				needed = needed - 1
+			end
+		end
+		TAC.SendAeros(teamID, flight, worst, true)
+	end
+	if n % 90 ~= 25 then return end
+
+	for _, target in ipairs(known.ship) do
+		if target.tier > 0 and ready.multi[1] then -- one that carries Mechs, the others are gone in seconds
+			TAC.SendAeros(teamID, ready.multi, target)
+			ready.multi = {}
+		end
+	end
+	if ready.superiority[1] and over < 2 then
+		local x, z, count = TAC.ContestedArea(teamID, known)
+		if x then
+			TAC.SendAeros(teamID, count >= 4 and ready.superiority or {ready.superiority[1]}, {x = x, z = z})
+		end
+	end
+	if ready.attack[1] or ready.multi[1] or ready.assault[1] then
+		local target = TAC.StrikeTarget(teamID, known)
+		if target then
+			TAC.SendAeros(teamID, ready.attack, target)
+			TAC.SendAeros(teamID, ready.multi, target)
+			local sorties = TAC.aeroSorties[teamID] or EMPTY_TABLE
+			if ready.assault[1] and (sorties.assault or 0) + 1 < (sorties.multi or 0) then TAC.SendAeros(teamID, {ready.assault[1]}, target) end
 		end
 	end
 end
@@ -4082,13 +4395,19 @@ function gadget:GameFrame(n)
 			end
 		end
 	end
+	if n % 30 == 25 then
+		for teamID in pairs(AI_TEAMS) do
+			if not select(3, Spring.GetTeamInfo(teamID)) then
+				TAC.UpdateAeros(teamID, n)
+				if n % 450 == 25 then AirconCalls(teamID) end -- buy
+			end
+		end
+	end
 	if n % (30 * 60) == 0 then -- once a minute
 		for teamID in pairs(AI_TEAMS) do
 			if not select(3, Spring.GetTeamInfo(teamID)) then -- not dead
 				-- try and buy new mechs
 				Spam(teamID)
-				-- try and order aeros & sorties
-				AirconCalls(teamID)
 				-- try and order cruise missile strikes
 				LauncherCalls(teamID)
 				-- try and order turrets
@@ -4102,7 +4421,7 @@ function gadget:GameFrame(n)
 					for unitID in pairs(teamOutpostIDs[teamID][name]) do
 						if name == "OUTPOST_UPLINK" then
 							TAC.UpgradeUplink(unitID, teamID)
-						else
+						elseif name ~= "OUTPOST_AIRCON" or TAC.WantsAvenger(teamID) then
 							Perk(unitID, AI_OUTPOST_DEFS[name])
 						end
 					end
