@@ -11,9 +11,6 @@ local GetUnitCommands   = Spring.GetUnitCommands
 local GetUnitLastAttackedPiece = Spring.GetUnitLastAttackedPiece
 -- localised GG functions
 local GetUnitDistanceToPoint = GG.GetUnitDistanceToPoint
-local GetUnitUnderJammer = GG.GetUnitUnderJammer
-local IsUnitNARCed = GG.IsUnitNARCed
-local IsUnitTAGed = GG.IsUnitTAGed
 
 function PlaySound(sound, volume, channel)
 	GG.PlaySoundAtUnit(unitID, sound, volume, channel)
@@ -42,6 +39,7 @@ local firingHeats = info.firingHeats
 local ammoTypes = info.ammoTypes
 local minRanges = info.minRanges
 local spinSpeeds = info.spinSpeeds
+local spinUpTimes = info.spinUpTimes
 local maxAmmo = info.maxAmmo
 local currAmmo = {} -- copy maxAmmo table into currAmmo
 for k,v in pairs(maxAmmo) do 
@@ -149,6 +147,7 @@ for weaponID = 1, info.numWeapons do
 			pieceNum = piece("barrels_" .. weaponID),
 			state = 0,
 			wait = math.deg(spinSpeeds[weaponID]) * SPIN_WAIT_MULT,
+			upWait = spinUpTimes[weaponID] or math.deg(spinSpeeds[weaponID]) * SPIN_WAIT_MULT, -- 0 = fires at once
 		}
 	elseif info.barrelIDs[weaponID] then
 		barrels[weaponID] = piece("barrel_" .. weaponID)
@@ -194,9 +193,13 @@ local function SpinBarrels(weaponID, start)
 	Signal(spinfo)
 	SetSignalMask(spinfo)
 	if start and spinfo.state == 0 then
-		spinfo.state = 1
-		Spin(spinfo.pieceNum, z_axis, spinSpeeds[weaponID], spinSpeeds[weaponID] / SPIN_WAIT_MULT)
-		Sleep(spinfo.wait) -- spin up wait
+		if spinfo.upWait > 0 then
+			spinfo.state = 1
+			Spin(spinfo.pieceNum, z_axis, spinSpeeds[weaponID], spinSpeeds[weaponID] / SPIN_WAIT_MULT)
+			Sleep(spinfo.upWait) -- spin up wait
+		else
+			Spin(spinfo.pieceNum, z_axis, spinSpeeds[weaponID])
+		end
 		spinfo.state = 2
 	elseif not start and spinfo.state > 0 then
 		Sleep(spinfo.wait) -- spin down wait
@@ -577,6 +580,7 @@ end
 
 if unitDef.name == "brv" then
 	local STRETCH_SPEED = TURRET_SPEED * 2
+	local ARM_FOLD = math.rad(45) -- without a wreck: the upper arm points up, the forearm down to the bed, both this steep
 	
 	local turret, pitchRef = piece("turret", "pitchref")
 	local lArm = {}
@@ -595,6 +599,196 @@ if unitDef.name == "brv" then
 	local link = piece("link")
 	local bed, lBedWall, rBedWall = piece("bed", "lbedwall", "rbedwall")
 	
+	-- The trailer: the hitch drags it along and it stands on the ground with its own two bogies, so it cuts
+	-- corners, swings in behind the tractor and follows the terrain by itself. See TrailerFollow
+	local TRAILER_MAX_YAW = math.rad(65)	-- to the tractor, more than that and it is swung round with it
+	local TRAILER_SMOOTH = 0.25				-- of its tilt, per frame. 1 = every bump at once
+	local BOGIE_STEER, BOGIE_PITCH, BOGIE_ROLL = math.rad(10), math.rad(14), math.rad(6) -- limits
+	local BOGIE_TRAVEL = 4					-- how far the suspension moves up and down
+	local FRONT_STEER = math.rad(25)		-- the front tracks of the tractor
+	local TRACK_X, TRACK_Z = 16.5, 9		-- where a bogie touches the ground: half its width and length
+	local TRACTOR_Z = 15					-- half the length the tractor stands on
+	local hitch = piece("hitch")
+	local axles = {piece("axle1", "axle2")}
+	local steerL, steerR = piece("steerl", "steerr")
+	local atan2, sqrt, abs, sin, cos, asin, atan = math.atan2, math.sqrt, math.abs, math.sin, math.cos, math.asin, math.atan
+	local min, max = math.min, math.max
+	local GetGroundHeight = Spring.GetGroundHeight
+	-- which way the trailer points in the world: its left, up and front
+	local trailerX, trailerY, trailerZ = {1, 0, 0}, {0, 1, 0}, {0, 0, 1}
+	
+	local function Clamp(value, limit)
+		return max(-limit, min(limit, value))
+	end
+	
+	-- seen from the trailer
+	local function TrailerSpace(dx, dy, dz)
+		return dx * trailerX[1] + dy * trailerX[2] + dz * trailerX[3],
+			dx * trailerY[1] + dy * trailerY[2] + dz * trailerY[3],
+			dx * trailerZ[1] + dy * trailerZ[2] + dz * trailerZ[3]
+	end
+	
+	function TrailerFollow()
+		local maxStep = 3 * unitDef.speed / 30 -- further than that in a frame: it was put somewhere else
+		-- the pieces in the model, the bogies counted from the hitch backwards
+		local _, hitchY, hitchZ = Spring.GetUnitPiecePosition(unitID, hitch)
+		local axleDist = {}
+		for i = 1, 2 do
+			local _, _, z = Spring.GetUnitPiecePosition(unitID, axles[i])
+			axleDist[i] = hitchZ - z
+		end
+		local _, bodyY = Spring.GetUnitPiecePosition(unitID, body)
+		local _, _, steerZ = Spring.GetUnitPiecePosition(unitID, steerL)
+		local wheelBase = 2 * steerZ
+		local length = (axleDist[1] + axleDist[2]) / 2 -- the point between the bogies follows the hitch
+		
+		local lastX, lastY, lastZ, lastYaw = 0, -10000, 0, 0
+		local axleX, axleZ, trailerYaw = 0, 0, 0
+		local slope, roll, steer, ramp = 0, 0, 0, 0
+		local bogies = {{steer = 0, pitch = 0, roll = 0, y = 0}, {steer = 0, pitch = 0, roll = 0, y = 0}}
+		local still = 0
+		
+		-- On the ramp of a Dropship there is only the ground below it to be found, so there the trailer
+		-- takes the heights the tractor had at the same place
+		local travelled, trail, lastLifted = 0, {}, -10000
+		local function Height(x, z, behind)
+			local ground = GetGroundHeight(x, z)
+			local s = travelled - behind
+			if s > lastLifted then return ground end
+			for i = #trail, 1, -1 do
+				if trail[i].s <= s or i == 1 then
+					return trail[i].y and max(ground, trail[i].y) or ground
+				end
+			end
+			return ground
+		end
+		
+		-- in one frame, but as a movement, so that it stays smooth at high frame rates
+		local current = {}
+		local function Set(func, pieceNum, axis, goal, jump)
+			local key = pieceNum * 10 + axis + (func == Move and 5 or 0)
+			local change = goal - (current[key] or 0)
+			if func == Turn then change = (change + math.pi) % (2 * math.pi) - math.pi end
+			if jump then
+				func(pieceNum, axis, goal)
+			elseif abs(change) > 0.0001 then
+				func(pieceNum, axis, goal, abs(change) * 30)
+			end
+			current[key] = goal
+		end
+		
+		while true do
+			local x, y, z = Spring.GetUnitPosition(unitID)
+			local front, up = Spring.GetUnitVectors(unitID)
+			local yaw = atan2(front[1], front[3])
+			local dx, dz = x - lastX, z - lastZ
+			local step = sqrt(dx * dx + dz * dz)
+			local turned = (yaw - lastYaw + math.pi) % (2 * math.pi) - math.pi
+			still = (step > 0.01 or abs(turned) > 0.0005 or abs(y - lastY) > 0.01) and 0 or still + 1
+			if still < 30 then -- a while longer, for the smoothing
+				local climb = abs(y - lastY)
+				local jump = step > maxStep or climb > 20 or climb > 1 + 1.5 * step and Spring.GetUnitTransporter(unitID)
+				local lifted = y > GetGroundHeight(x, z) + 1.5
+				travelled = travelled + step
+				if jump then trail = {} end
+				if lifted then lastLifted = travelled end
+				if travelled - lastLifted < 150 and (not trail[1] or travelled - trail[#trail].s > 3) then
+					trail[#trail + 1] = {s = travelled, y = lifted and y}
+					if #trail > 60 then table.remove(trail, 1) end
+				end
+				
+				-- the Dropship carries it down the ramp without tilting it, so the tractor does that itself
+				local goal = 0
+				if travelled - lastLifted < TRACTOR_Z then
+					local back = Height(x - front[1] * TRACTOR_Z, z - front[3] * TRACTOR_Z, TRACTOR_Z)
+					local ahead = max(GetGroundHeight(x + front[1] * TRACTOR_Z, z + front[3] * TRACTOR_Z), 2 * y - back)
+					goal = Clamp(atan((ahead - back) / (2 * TRACTOR_Z)), math.rad(40))
+				end
+				ramp = jump and 0 or abs(goal - ramp) < 0.001 and goal or ramp + (goal - ramp) * TRAILER_SMOOTH
+				Set(Turn, body, x_axis, -ramp, jump)
+				local c, s = cos(ramp), sin(ramp)
+				local bx, by, bz = x + up[1] * bodyY, y + up[2] * bodyY, z + up[3] * bodyY
+				for i = 1, 3 do
+					front[i], up[i] = front[i] * c + up[i] * s, up[i] * c - front[i] * s
+				end
+				local toHitch = hitchY - bodyY
+				local hx, hy, hz = bx + up[1] * toHitch + front[1] * hitchZ, by + up[2] * toHitch + front[2] * hitchZ, bz + up[3] * toHitch + front[3] * hitchZ
+				if jump then -- straight behind the tractor
+					axleX, axleZ = hx - sin(yaw) * length, hz - cos(yaw) * length
+				end
+				
+				-- sideways: the hitch pulls the bogies along
+				local angle = (atan2(hx - axleX, hz - axleZ) - yaw + math.pi) % (2 * math.pi) - math.pi
+				local forward = (dx * front[1] + dz * front[3])
+				if forward < 0 and not jump then -- backing up: a good driver keeps it straight
+					angle = angle * (1 - min(0.5, -forward / length * 2.5))
+				end
+				angle = Clamp(angle, TRAILER_MAX_YAW)
+				local dirX, dirZ = sin(yaw + angle), cos(yaw + angle)
+				local swing = jump and 0 or (yaw + angle - trailerYaw + math.pi) % (2 * math.pi) - math.pi
+				trailerYaw = yaw + angle
+				axleX, axleZ = hx - dirX * length, hz - dirZ * length
+				
+				-- the ground below the bogies
+				for i = 1, 2 do
+					local b, dist = bogies[i], axleDist[i]
+					local bx, bz, behind = hx - dirX * dist, hz - dirZ * dist, dist - hitchZ
+					local sideX, sideZ, alongX, alongZ = dirZ * TRACK_X, -dirX * TRACK_X, dirX * TRACK_Z, dirZ * TRACK_Z
+					local lf = Height(bx + sideX + alongX, bz + sideZ + alongZ, behind - TRACK_Z)
+					local rf = Height(bx - sideX + alongX, bz - sideZ + alongZ, behind - TRACK_Z)
+					local lb = Height(bx + sideX - alongX, bz + sideZ - alongZ, behind + TRACK_Z)
+					local rb = Height(bx - sideX - alongX, bz - sideZ - alongZ, behind + TRACK_Z)
+					b.height = (lf + rf + lb + rb) / 4
+					b.slopeZ = (lf + rf - lb - rb) / (4 * TRACK_Z)
+					b.slopeX = (lf + lb - rf - rb) / (4 * TRACK_X)
+				end
+				local smooth = jump and 1 or TRAILER_SMOOTH
+				local rise = hitchY * sqrt(1 + slope * slope) -- of the hitch above the ground on a slope
+				slope = slope + ((hy - rise - (bogies[1].height + bogies[2].height) / 2) / length - slope) * smooth
+				roll = roll + ((bogies[1].slopeX + bogies[2].slopeX) / 2 - roll) * smooth
+				
+				-- which way it points
+				local n = 1 / sqrt(1 + slope * slope)
+				local fx, fy, fz = dirX * n, slope * n, dirZ * n
+				local lx, ly, lz = dirZ, roll, -dirX
+				local dot = lx * fx + ly * fy + lz * fz
+				lx, ly, lz = lx - fx * dot, ly - fy * dot, lz - fz * dot
+				n = 1 / sqrt(lx * lx + ly * ly + lz * lz)
+				lx, ly, lz = lx * n, ly * n, lz * n
+				trailerX, trailerZ = {lx, ly, lz}, {fx, fy, fz}
+				trailerY = {fy * lz - fz * ly, fz * lx - fx * lz, fx * ly - fy * lx}
+				
+				-- the same seen from the tractor
+				local leftX, leftY, leftZ = up[2] * front[3] - up[3] * front[2], up[3] * front[1] - up[1] * front[3], up[1] * front[2] - up[2] * front[1]
+				local fromX, fromY, fromZ = fx * leftX + fy * leftY + fz * leftZ, fx * up[1] + fy * up[2] + fz * up[3], fx * front[1] + fy * front[2] + fz * front[3]
+				Set(Turn, hitch, y_axis, atan2(fromX, fromZ), jump)
+				Set(Turn, hitch, x_axis, -asin(Clamp(fromY, 1)), jump)
+				Set(Turn, hitch, z_axis, atan2(lx * up[1] + ly * up[2] + lz * up[3], trailerY[1] * up[1] + trailerY[2] * up[2] + trailerY[3] * up[3]), jump)
+				
+				-- the bogies steer into the turn and take up what the trailer itself can't follow
+				for i = 1, 2 do
+					local b, dist = bogies[i], axleDist[i]
+					if step > 0.1 then
+						b.steer = b.steer + (Clamp(atan((length - dist) * swing / step), BOGIE_STEER) - b.steer) * 0.15
+					end
+					b.pitch = b.pitch + (Clamp(atan(b.slopeZ) - atan(slope), BOGIE_PITCH) - b.pitch) * smooth
+					b.roll = b.roll + (Clamp(atan(b.slopeX) - atan(roll), BOGIE_ROLL) - b.roll) * smooth
+					b.y = b.y + (Clamp(b.height - (hy - rise - slope * dist), BOGIE_TRAVEL) - b.y) * smooth
+					Set(Turn, axles[i], y_axis, b.steer, jump)
+					Set(Turn, axles[i], x_axis, -b.pitch, jump)
+					Set(Turn, axles[i], z_axis, b.roll, jump)
+					Set(Move, axles[i], y_axis, b.y, jump)
+				end
+				if jump then turned = 0 end
+				steer = steer + (Clamp(atan2(wheelBase * turned * (forward < 0 and -1 or 1), max(step, 0.1)), FRONT_STEER) - steer) * 0.2
+				Set(Turn, steerL, y_axis, steer, jump)
+				Set(Turn, steerR, y_axis, steer, jump)
+				lastX, lastY, lastZ, lastYaw = x, y, z, yaw
+			end
+			Sleep(30) -- every game frame
+		end
+	end
+	
 	function SetupArms(reset, sleepDelay)
 		Sleep(sleepDelay or 1)
 		--TURRET_SPEED = info.turretTurnSpeed
@@ -606,10 +800,10 @@ if unitDef.name == "brv" then
 		
 		Turn(turret, y_axis, math.pi, reset and TURRET_SPEED)
 		Turn(bed, y_axis, math.pi) -- for correct rotation when attached
-		Turn(lArm[1], x_axis, -math.rad(65), reset and ELEVATION_SPEED)
-		Turn(rArm[1], x_axis, -math.rad(65), reset and ELEVATION_SPEED)
-		Turn(lArm[2], x_axis, math.rad(25+65), reset and ELEVATION_SPEED)
-		Turn(rArm[2], x_axis, math.rad(25+65), reset and ELEVATION_SPEED)
+		Turn(lArm[1], x_axis, -ARM_FOLD, reset and ELEVATION_SPEED)
+		Turn(rArm[1], x_axis, -ARM_FOLD, reset and ELEVATION_SPEED)
+		Turn(lArm[2], x_axis, 2 * ARM_FOLD, reset and ELEVATION_SPEED)
+		Turn(rArm[2], x_axis, 2 * ARM_FOLD, reset and ELEVATION_SPEED)
 		for i = 1, 4 do
 			Turn(lFinger[i], x_axis, 0, ELEVATION_SPEED)
 			Turn(rFinger[i], x_axis, 0, ELEVATION_SPEED)
@@ -626,8 +820,8 @@ if unitDef.name == "brv" then
 		fy = fy + 10
 		
 		local x,y,z = Spring.GetUnitPiecePosDir(unitID, turret)
-		local brvHeading = GG.Vector.HeadingToRadians(Spring.GetUnitHeading(unitID))
-		local heading = math.atan2(fx-x, fz-z) - brvHeading
+		local tx, _, tz = TrailerSpace(fx-x, fy-y, fz-z) -- the arms stand on the trailer, not on the tractor
+		local heading = atan2(tx, tz)
 		
 		-- get arm into position
 		Turn(turret, y_axis, heading, TURRET_SPEED)
@@ -644,7 +838,8 @@ if unitDef.name == "brv" then
 		
 		x,y,z = Spring.GetUnitPiecePosDir(unitID, pitchRef)
 		local dist = GG.Vector.DistanceBetween(x,y,z,fx,fy,fz)
-		local pitch = math.asin((y-fy)/dist)
+		local _, ty = TrailerSpace(fx-x, fy-y, fz-z)
+		local pitch = asin(-ty/dist)
 		--Spring.Echo("heading", math.deg(heading), "pitch", math.deg(pitch), "distance", dist)
 
 		Turn(lArm[2], x_axis, pitch, ELEVATION_SPEED*2)
@@ -768,7 +963,8 @@ function script.Create()
 		StartThread(Wobble)
 	end
 	if unitDef.name == "brv" then
-		Turn(turret, y_axis, math.pi)
+		StartThread(SetupArms) -- folded from the start, in the Dropship already
+		StartThread(TrailerFollow)
 	end
 	
 	-- set engagement range to weapon 1 range
@@ -798,7 +994,6 @@ local HITCH_MAX_Y = info.hitchMaxY
 local GetUnitHeading = Spring.GetUnitHeading
 function SteerCheck()
 	local currHeading = GetUnitHeading(unitID, true)
-	local hitch = piece("hitch")
 	local steerL = piece("steerl") -- TODO: generalise this
 	local steerR = piece("steerr")
 	while moving do
@@ -815,9 +1010,6 @@ function SteerCheck()
 					Turn(wheels[wheelNum], y_axis, delta * HITCH_MAX_Y/4, WHEEL_SPEED/5)
 				end
 			end
-			if hitch then
-				Turn(hitch, y_axis, -delta * HITCH_MAX_Y, WHEEL_SPEED/10)
-			end
 		else
 			if steerL and steerR then
 				Turn(steerL, y_axis, 0, WHEEL_SPEED/2.5)
@@ -826,11 +1018,6 @@ function SteerCheck()
 				for wheelNum in pairs (steerWheels) do
 					Turn(wheels[wheelNum], y_axis, 0, WHEEL_SPEED/2.5)
 				end			
-			end
-			if hitch then
-				local _, goal, _ = Spring.UnitScript.GetPieceRotation(hitch)
-				if goal > math.pi then goal = goal - math.pi end
-				Turn(hitch, y_axis, goal * 0.9, WHEEL_SPEED/5)
 			end
 		end
 		currHeading = newHeading
@@ -845,7 +1032,7 @@ function script.StartMoving()
 	moving = true
 	if not vtol and not aero then
 		StartThread(VehicleSFX)
-		if wheeled or piece("steerl") then -- TODO: this is gross
+		if (wheeled or piece("steerl")) and not TrailerFollow then -- TODO: this is gross
 			StartThread(SteerCheck)
 		end
 	end
@@ -900,10 +1087,9 @@ local function WeaponCanFire(weaponID)
 			local spinState = spinners[weaponID].state
 			if spinState < 1 then
 				StartThread(SpinBarrels, weaponID, true)
-				return false -- can't fire until spun up
-			else
-				return spinState == 2
+				spinState = spinners[weaponID].state -- already 2 without a spin up time
 			end
+			return spinState == 2 -- can't fire until spun up
 		end
 		return true
 	end
@@ -983,6 +1169,13 @@ function script.AimWeapon(weaponID, heading, pitch)
 	return canFire
 end
 
+-- game_weapons.lua aims an AMS with this. Returns the piece the shot comes from, false while it is still turning,
+-- nothing if it can't fire
+function AimAMS(weaponID, x, y, z)
+	if not flares[weaponID] or not WeaponCanFire(weaponID) then return end
+	return AimAtPoint(turrets[weaponID] or flares[weaponID], flares[weaponID], x, y, z, TURRET_SPEED * 10, ELEVATION_SPEED * 50) and flares[weaponID]
+end
+
 local ROCK_SPEED = math.rad(5000/info.tonnage) -- heavier units should rock less
 local RESTORE_SPEED = math.rad(20)
 
@@ -1023,16 +1216,11 @@ function script.BlockShot(weaponID, targetID, userTarget)
 	local jammable = jammableIDs[weaponID]
 	if jammable then
 		if targetID then
-			local jammed = GetUnitUnderJammer(targetID) and (not IsUnitNARCed(targetID)) and (not IsUnitTAGed(targetID))
-			if jammed then
-				--Spring.Echo("Can't fire weapon " .. weaponID .. " as target is jammed")
-				Spring.SetUnitRulesParam(unitID, "MISSILE_TARGET_JAMMED", Spring.GetGameFrame(), {inlos = true})
-				return true 
-			else
-				Spring.SetUnitRulesParam(targetID, "ENEMY_MISSILE_LOCK", Spring.GetGameFrame(), {inlos = true})
-			end
+			-- ECM and stealth don't stop the shot, but the missiles go astray
+			GG.NoteMissileLock(unitID, unitDef.weapons[weaponID].weaponDef, targetID)
 		end
 	end
+	GG.StealthPenalty(unitID, weaponID, unitDef.weapons[weaponID].weaponDef, targetID)
 	--if #cargo > 0 then StartThread(Unload, targetID) end
 	return false
 end
@@ -1155,8 +1343,8 @@ if unitDef.customParams.support then -- TODO: mech/outpost style includes?
 	local function SetupDeploying()
 	-- Tuning
 	local REPAIR_RATE = 0.0375		-- of max HP a second, 75% of a Mech Bay (Outpost_MechBay.lua); body and limbs
-	local SUPPLY_RATE = 0.6			-- of a Mech Bay, for each Mech in the circle of a deployed J-27
-	local SUPPLY_RADIUS = 170		-- same as the Militia's Repair Yard
+	local SUPPLY_RATE = 0.6			-- of a Mech Bay, for the Mechs that happen to be near a J-27; the one it was sent to gets all of it
+	local SUPPLY_RADIUS = 105		-- of the circle on the ground: GG.SUPPORT_REACH and about half a truck and half a Mech
 	local MAX_CRATES = 6
 	local RESTORE_TIME = 5000		-- a hit shuts the Savior's platform until there were none for this long, like the bay
 	local BOARD_TIME = 40			-- seconds a Mech gets to reach the platform
@@ -1169,30 +1357,24 @@ if unitDef.customParams.support then -- TODO: mech/outpost style includes?
 	local CMD_DEPOSIT = GG.CustomCommands.GetCmdID("CMD_DEPOSIT")
 	local MOBILE, DEPLOYING, DEPLOYED, UNDEPLOYING = 0, 1, 2, 3 -- unit rules param support_state, also for the UI
 	local SIG_FOLD, SIG_WORK, SIG_BOARD, SIG_SHUT = {}, {}, {}, {}
-	local NOT_WHILE_DEPLOYED = {move = true, turn = true, guard = true, rtb = true, support_repair = true, support_resupply = true} -- by action
 	local isSavior = unitDef.name == "savior"
 	local isJ27 = unitDef.name == "j27"
 	local RING_CODE = "support" .. unitID
 	-- Variables
 	local supportState = MOBILE
-	local jobMech -- the Mech a Savior was sent to; it folds up again once that one is done
-	local jobStopped -- by a Stop order while it was still unfolding
+	local jobMech -- the Mech it deployed for; it folds up again once that one is done
+	local jobOrdered -- by the player, not because the Mech stood near it
+	local jobStopped -- by an order while it was still unfolding
 	local passengerID, passengerInfo, passengerEnv
 	local boarder -- on its way onto the platform
 	local bedReady, shut, hitAgain = false, false, false
 	local ammoLeft = MAX_CRATES
 	local crateUsed = 0 -- how much of the open crate the circle has given away, in full loads of a Mech
-	local supplied -- the Mech a J-27 was sent to and opened a crate for
 	local credits = {} -- [mechID] = seconds' worth of Mech Bay supplies it is due
 	
 	local function SetState(state)
 		supportState = state
 		SetUnitRulesParam(unitID, "support_state", state)
-		for i, cmdDesc in ipairs(Spring.GetUnitCmdDescs(unitID) or {}) do
-			if NOT_WHILE_DEPLOYED[cmdDesc.action] then
-				Spring.EditUnitCmdDesc(unitID, i, {disabled = state ~= MOBILE})
-			end
-		end
 	end
 	
 	local function IsHere(mechID) -- alive and on the ground
@@ -1328,16 +1510,19 @@ if unitDef.customParams.support then -- TODO: mech/outpost style includes?
 		return share
 	end
 	
-	-- the circle of a deployed J-27: every friendly Mech in it, a crate for each full load given
+	-- A deployed J-27: supplies every friendly Mech near it, a crate for each full load given, until all of them are full
 	local function SupplyCircle()
 		SetSignalMask(SIG_WORK)
 		local x, _, z = Spring.GetUnitPosition(unitID)
 		local allyTeam = Spring.GetUnitAllyTeam(unitID)
-		while true do
-			for _, mechID in ipairs(Spring.GetUnitsInCylinder(x, z, SUPPLY_RADIUS)) do
+		local idle = 0
+		while ammoLeft > 0 and idle < 2 do
+			idle = idle + 1
+			for _, mechID in ipairs(Spring.GetUnitsInCylinder(x, z, SUPPLY_RADIUS * 2)) do
 				if ammoLeft > 0 and GG.mechCache[Spring.GetUnitDefID(mechID)] and Spring.GetUnitAllyTeam(mechID) == allyTeam
-				and IsHere(mechID) and NeedsAmmo(mechID) then
-					crateUsed = crateUsed + Supply(mechID, SUPPLY_RATE)
+				and IsHere(mechID) and Spring.GetUnitSeparation(unitID, mechID, true, true) <= GG.SUPPORT_REACH and NeedsAmmo(mechID) then
+					idle = 0
+					crateUsed = crateUsed + Supply(mechID, jobOrdered and mechID == jobMech and 1 or SUPPLY_RATE)
 					SetUnitRulesParam(mechID, "yard_repair", Spring.GetGameFrame()) -- "supported" status icon (gui_mcl_healthbar.lua)
 					if crateUsed >= 1 then
 						crateUsed = crateUsed - 1
@@ -1345,38 +1530,14 @@ if unitDef.customParams.support then -- TODO: mech/outpost style includes?
 					end
 				end
 			end
-			if ammoLeft == 0 then UnDeploy() return end -- and off to the bay
 			Sleep(1000)
 		end
-	end
-	
-	-- A J-27 next to the Mech it was sent to. Called by outpost_mechBay.lua, returns true when there is nothing left to do
-	function SupplyMech(mechID, seconds)
-		if supplied and supplied ~= mechID then -- it left the last one before that was full, the crate is gone all the same
-			supplied = nil
-			UseCrate()
-		end
-		if ammoLeft == 0 then
-			StartThread(Restock)
-			return true
-		end
-		if NeedsAmmo(mechID) then
-			supplied = mechID
-			Supply(mechID, seconds)
-			SetUnitRulesParam(mechID, "yard_repair", Spring.GetGameFrame())
-			return false
-		end
-		if supplied then
-			supplied = nil
-			UseCrate()
-			if ammoLeft == 0 then StartThread(Restock) end
-		end
-		return true
+		UnDeploy() -- and off to the bay if it is empty
 	end
 	
 	local function RefillAmmoAnim()
 		local baseID = GG.GetSupportBase(unitID)
-		supplied, crateUsed = nil, 0
+		crateUsed = 0
 		while ammoLeft < MAX_CRATES do
 			Sleep(1000)
 			local dist = Spring.ValidUnitID(baseID) and Spring.GetUnitSeparation(unitID, baseID, true)
@@ -1456,7 +1617,7 @@ if unitDef.customParams.support then -- TODO: mech/outpost style includes?
 			end
 			Sleep(1000)
 		end
-		Sleep(5000) -- always wait 5 seconds before shoving the mech out
+		Sleep(1000)
 		script.TransportDrop(mechID)
 	end
 	
@@ -1552,16 +1713,14 @@ if unitDef.customParams.support then -- TODO: mech/outpost style includes?
 		if jobStopped then
 			UnDeploy()
 		elseif jobMech then
-			StartThread(Board, jobMech)
-		elseif isJ27 then
-			StartThread(SupplyCircle)
+			StartThread(isJ27 and SupplyCircle or Board, jobMech)
 		end
 	end
 	
-	-- mechID: fold out for this Mech only
-	function Deploy(mechID)
+	-- mechID: the Mech to fold out for
+	function Deploy(mechID, ordered)
 		if supportState ~= MOBILE then return end
-		jobMech, jobStopped = mechID, false
+		jobMech, jobOrdered, jobStopped = mechID, ordered, false
 		script.StopMoving()
 		Spring.ClearUnitGoal(unitID)
 		GG.SpeedChange(unitID, unitDefID, 0)
@@ -1570,9 +1729,8 @@ if unitDef.customParams.support then -- TODO: mech/outpost style includes?
 		StartThread(Unfold)
 	end
 	
-	-- A Stop order: calls off the job of a Savior, unless the Mech is already on it
-	function StopJob()
-		if not jobMech or passengerID then return end
+	-- Another order: packs up, whatever it was doing
+	function CallOff()
 		if supportState == DEPLOYING then
 			jobStopped = true
 		else
@@ -1606,6 +1764,7 @@ if unitDef.customParams.support then -- TODO: mech/outpost style includes?
 		speedHeld = false
 		ApplySpeed()
 		SetState(MOBILE)
+		GG.SupportFolded(unitID)
 		if isJ27 and ammoLeft == 0 then StartThread(Restock) end
 	end
 	
@@ -1613,12 +1772,7 @@ if unitDef.customParams.support then -- TODO: mech/outpost style includes?
 		if supportState == DEPLOYED then StartThread(Fold, dropped) end
 	end
 	
-	-- by the engine, when a Mech that was ordered onto the Savior has come near
-	function script.TransportPickup(mechID)
-		if isSavior and supportState == DEPLOYED and mechID ~= jobMech then
-			StartThread(Board, mechID)
-		end
-	end
+	function script.TransportPickup() end -- they only come aboard through Board()
 	
 	function script.TransportDrop()
 		if not passengerID then return end
@@ -1634,7 +1788,13 @@ if unitDef.customParams.support then -- TODO: mech/outpost style includes?
 		end
 		if supportState == DEPLOYED then
 			StartThread(TurnFlaps, 230, ELEVATION_SPEED/2) -- as they were
-			if jobMech then UnDeploy(true) end
+			local nextMech = not shut and GG.NextPatient(unitID)
+			if nextMech then -- no need to fold up in between
+				jobMech = nextMech
+				StartThread(Board, nextMech)
+			else
+				UnDeploy(true)
+			end
 		end
 	end
 	

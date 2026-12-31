@@ -5,6 +5,7 @@ local Crate = Outpost:New{
 	mass                = 10000,
 	buildCostMetal      = 10520,
 	script				= "Crate.lua",
+	iconType			= "default", -- blank, or it would cover the icon of what is inside
 	objectName			= "Outpost/Crate.s3o",
 	
 	footprintX			= 1,

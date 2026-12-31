@@ -15,7 +15,7 @@ local TORCH_HEAT = "weld"	-- LuaRules/Configs/fx_explosion_fxs.lua: spark shower
 
 -- Constants
 local BAY_RESTORE = 5000 -- 5 seconds
-local UNLOAD_X, UNLOAD_Z = 0, 0
+local LINGER = 3 * 30 -- frames a Mech stays when there is nothing left to do for it (checked once a second, so 4 s at most, and never over 5)
 local SIG_EXIT = 1
 local SIG_ANIM = 2
 local RAMP_OUT = 10 -- how far each half of the bay slides out as it opens
@@ -570,12 +570,6 @@ end
 -- Opening and closing
 ---------------------------------------------------------------------
 function Deploy()
-	Spring.SetUnitBlocking(unitID, false, false) -- make it easy to get out
-	local x, _ ,z = Spring.GetUnitPosition(unitID)
-	local heading = Spring.GetUnitHeading(unitID)
-	local dx, dz = Spring.GetVectorFromHeading(heading)
-	UNLOAD_X = (x + 150 * dx) or 0
-	UNLOAD_Z = (z + 150 * dz) or 0
 	deployed = true
 	SetSignalMask(BAY_RESTORE) -- a hit from now on closes the bay again
 	MechBayOpen()
@@ -626,98 +620,244 @@ local SetUnitHealth	= Spring.SetUnitHealth
 -- Constants
 local REPAIR_RATE = 0.05
 local LIMB_REPAIR_RATE = REPAIR_RATE
--- Variables
-local restoredLimbs = {}
-local suppliedAmmos = {}
 
-autoGetOut = true
+autoGetOut = true -- off while the player has the Modify Mech window open (outpost_mechBay.lua)
 
-function Repair(passengerID)
+-- One round a second, until there is nothing left to do and the Mech has to leave. The rounds go on while the player
+-- modifies the Mech, so whatever a module adds is filled up too
+local function Service(passengerID)
 	SetSignalMask(SIG_EXIT)
-	local curHP, maxHP = GetUnitHealth(passengerID)
-	while curHP ~= maxHP do
-		local newHP = math.min(curHP + maxHP * REPAIR_RATE, maxHP)
-		SetUnitHealth(passengerID, newHP)
-		--curHP, maxHP = GetUnitHealth(passengerID)
-		curHP, maxHP = GetUnitHealth(passengerID)
+	local idleSince
+	while true do
+		local curHP, maxHP = GetUnitHealth(passengerID)
+		if not curHP then return script.TransportDrop() end -- it died in here
+		repaired = curHP >= maxHP
+		if not repaired then SetUnitHealth(passengerID, min(curHP + maxHP * REPAIR_RATE, maxHP)) end
+		restored = true
+		if passengerEnv and passengerEnv.limbHPControl then -- N.B. currently this runs for all mechs
+			for limb, limbMax in pairs(passengerInfo.limbHPs) do
+				if passengerEnv.limbHPControl(limb, 0) < limbMax * 0.999 then
+					restored = false
+					Spring.UnitScript.CallAsUnit(passengerID, passengerEnv.limbHPControl, limb, -limbMax * LIMB_REPAIR_RATE)
+				end
+			end
+		end
+		resupplied = true
+		if passengerEnv and passengerEnv.ChangeAmmo then
+			for weaponNum, ammoType in pairs(passengerInfo.ammoTypes) do
+				local amount = passengerInfo.burstLengths[weaponNum] or 1
+				if Spring.UnitScript.CallAsUnit(passengerID, passengerEnv.ChangeAmmo, ammoType, amount) then resupplied = false end
+			end
+		end
+		local n = Spring.GetGameFrame()
+		if not autoGetOut or modWork or fitting or not (repaired and restored and resupplied) then
+			idleSince = nil
+		elseif not idleSince then
+			idleSince = n
+		elseif n - idleSince >= LINGER then
+			return script.TransportDrop(passengerID)
+		end
 		Sleep(1000)
-	end
-	repaired = true
-	if autoGetOut and resupplied and restored then -- I'm the last task to finish, move out!
-		Sleep(5000) -- always wait 5 seconds before shoving the mech out
-		if autoGetOut then script.TransportDrop(passengerID) end -- check again
 	end
 end
 
+---------------------------------------------------------------------
+-- Coming and going. The bay blocks the ground, so a Mech is led through it: it lines up in front of either end,
+-- walks in, and out at the front. Those who have to wait keep clear of both ends.
+---------------------------------------------------------------------
+local LANE = 95			-- both ends of the way through, from the middle
+local QUEUE_DIST = 180	-- where the others wait for their turn
+local EXIT_DIST = 200	-- where a Mech without orders goes afterwards, more or less
+local WALK_TURN = rad(150) / 30 -- a frame
+local WALK_TIME = 12 * 30 -- frames, far more than the slowest one needs to walk in or out
+local CMD_BOARD = GG.CustomCommands.GetCmdID("CMD_BOARD_DROPSHIP")
+local boarders = {}		-- [mechID] = {time = first, seen = last frame its order was alive, side = , best = nearest it came to that end, bestTime = }
+local guest				-- whose turn it is
+local walking			-- the Mech on its way in or out
 
-function RestoreLimb(passengerID, limb, maxHP)
-	restoredLimbs[limb] = false -- so the loop has something to go over
-	local curHP = passengerEnv.limbHPControl(limb, 0)
-	while curHP ~= maxHP do
-		curHP = passengerEnv.limbHPControl(limb, -maxHP * LIMB_REPAIR_RATE)
-		Sleep(1000)
-	end
-	restoredLimbs[limb] = true
+local function Alive(id)
+	return id and Spring.ValidUnitID(id) and not Spring.GetUnitIsDead(id)
 end
 
-function Restore(passengerID)
-	SetSignalMask(SIG_EXIT)
-	local limbHPs = passengerInfo.limbHPs
-	if passengerEnv.limbHPControl then -- N.B. currently this runs for all mechs
-		for limb, maxHP in pairs(limbHPs) do
-			restoredLimbs[limb] = false
-			StartThread(RestoreLimb, passengerID, limb, maxHP)
-		end
-	end
-	while not restored do
-		local allDone = true
-		for limb, done in pairs(restoredLimbs) do
-			allDone = allDone and done
-		end
-		restored = allDone
-		Sleep(1000)
-	end
-	if autoGetOut and repaired and resupplied then -- I'm the last task to finish, move out!
-		Sleep(5000) -- always wait 5 seconds before shoving the mech out
-		if autoGetOut then script.TransportDrop(passengerID) end -- check again
-	end	
+local function IsBoarding(id)
+	return Alive(id) and boarders[id] and Spring.GetGameFrame() - boarders[id].seen < 45
 end
 
-function ResupplyAmmoType(passengerID, weaponNum, ammoType)
-	if ammoType then
-		suppliedAmmos[ammoType] = false -- so the loop has something to go over
-		local moreToDo = true
-		while moreToDo do
-			local amount = passengerInfo.burstLengths[weaponNum] or 1
-			local tookSome = passengerEnv.ChangeAmmo(ammoType, amount)
-			--if tookSome then Spring.Echo("Deduct " .. amount .. " " .. ammoType) end
-			moreToDo = moreToDo and tookSome
-			Sleep(1000)
+local function LanePoint(side, dist)
+	local x, _, z = Spring.GetUnitPosition(unitID)
+	local dx, dz = Spring.GetVectorFromHeading(Spring.GetUnitHeading(unitID))
+	return x + dx * side * dist, z + dz * side * dist
+end
+
+local function CanStand(id, side, objects) -- in front of (1) or behind (-1) the bay
+	local x, z = LanePoint(side, LANE)
+	if x < 24 or z < 24 or x > Game.mapSizeX - 24 or z > Game.mapSizeZ - 24 then return false end
+	return Spring.TestMoveOrder(GetUnitDefID(id), x, Spring.GetGroundHeight(x, z), z, 0, 0, 0, true, objects or false)
+end
+
+local function HeadingDiff(from, to) -- the short way round
+	return (to - from + pi) % (2 * pi) - pi
+end
+
+local function TurnStep(id, goal)
+	local heading = Spring.GetUnitHeading(id) / 32768 * pi
+	local diff = HeadingDiff(heading, goal)
+	if abs(diff) > 0.01 then
+		heading = HeadingDiff(0, heading + min(max(diff, -WALK_TURN), WALK_TURN))
+		Spring.SetUnitCOBValue(id, COB.HEADING, math.floor(heading / pi * 32768 + 0.5))
+	end
+	return abs(diff)
+end
+
+-- Other code can end the MoveCtrl of a Mech under way: a new speed (perk, lost leg, see GG.SpeedChange), the end of a turn or
+-- of an overheat shutdown. It would stand there for ever, and nobody else could use the bay
+local function KeepHold(id)
+	if Spring.MoveCtrl.IsEnabled(id) then return end
+	Spring.MoveCtrl.Enable(id)
+	Spring.MoveCtrl.SetTrackGround(id, true)
+end
+
+-- both return whether it got there; goOn: checked at every step
+local function WalkTo(id, toX, toZ, goOn)
+	local pace = min(max(UnitDefs[GetUnitDefID(id)].speed * 0.6, 25), 55) / 30
+	local giveUp = Spring.GetGameFrame() + WALK_TIME
+	while walking == id and GG.bayWalkers[unitID] == id and Alive(id) and (not goOn or goOn()) do -- it's no longer ours if the bay dies
+		KeepHold(id)
+		local x, _, z = Spring.GetUnitPosition(id)
+		if Spring.GetGameFrame() > giveUp then -- whatever it is that keeps it from walking
+			Spring.MoveCtrl.SetPosition(id, toX, Spring.GetGroundHeight(toX, toZ), toZ)
+			return true
 		end
-		suppliedAmmos[ammoType] = true
+		local dx, dz = toX - x, toZ - z
+		local dist = sqrt(dx * dx + dz * dz)
+		if dist < pace then return true end
+		local speed = TurnStep(id, atan2(dx, dz)) < rad(35) and pace or 0
+		Spring.MoveCtrl.SetVelocity(id, dx / dist * speed, 0, dz / dist * speed)
+		Sleep(33)
+	end
+	return false
+end
+
+local function TurnTo(id, heading, goOn)
+	KeepHold(id)
+	Spring.MoveCtrl.SetVelocity(id, 0, 0, 0)
+	while walking == id and GG.bayWalkers[unitID] == id and Alive(id) and (not goOn or goOn()) do -- it's no longer ours if the bay dies
+		KeepHold(id)
+		if TurnStep(id, heading) < WALK_TURN then return true end
+		Sleep(33)
+	end
+	return false
+end
+
+local function TakeOver(id)
+	SetSignalMask(0) -- nothing may stop this halfway, a hit on the bay neither
+	walking = id
+	GG.bayWalkers[unitID] = id -- outpost_mechBay.lua lets go of it if the bay dies
+	Spring.MoveCtrl.Enable(id)
+	Spring.MoveCtrl.SetTrackGround(id, true)
+	local env = Spring.UnitScript.GetScriptEnv(id)
+	if env and env.script.StartMoving then Spring.UnitScript.CallAsUnit(id, env.script.StartMoving, false) end
+end
+
+local function LetGo(id)
+	if walking == id then walking = nil end
+	GG.LetGoOfWalker(unitID)
+end
+
+local function WalkIn(id, side)
+	local function GoOn() -- unless it is called away or the bay has to close
+		local order = Spring.GetUnitCommands(id, 1)[1]
+		return bayReady and order and order.id == CMD_BOARD and order.params[1] == unitID
+	end
+	TakeOver(id)
+	local x, _, z = Spring.GetUnitPosition(unitID)
+	local inside = WalkTo(id, x, z, GoOn) and TurnTo(id, Spring.GetUnitHeading(unitID) / 32768 * pi, GoOn)
+	boarders[id], guest = nil, nil
+	if inside then
+		LetGo(id)
+		script.TransportPickup(id)
+		Spring.GiveOrderToUnit(id, CMD.REMOVE, {CMD_BOARD}, {"alt"})
+	else
+		if Alive(id) then GG.HoldOrders(id) end
+		WalkTo(id, LanePoint(side, LANE))
+		LetGo(id)
+		if Alive(id) then GG.ReleaseOrders(id) end
 	end
 end
 
-function Resupply(passengerID)
-	SetSignalMask(SIG_EXIT)
-	local ammoTypes = passengerInfo.ammoTypes
-	if passengerEnv.ChangeAmmo then
-		for weaponNum, ammoType in pairs(ammoTypes) do
-			StartThread(ResupplyAmmoType, passengerID, weaponNum, ammoType)
+local function WalkOut(id)
+	local side = (CanStand(id, 1, true) or not CanStand(id, -1, true)) and 1 or -1
+	GG.HoldOrders(id)
+	TakeOver(id)
+	WalkTo(id, LanePoint(side, LANE))
+	LetGo(id)
+	if not Alive(id) then return end
+	if not GG.ReleaseOrders(id) then
+		local x, z = LanePoint(side, EXIT_DIST) -- out of the way of the next one
+		x, z = x + random(-70, 70), z + random(-70, 70)
+		Spring.SetUnitMoveGoal(id, x, Spring.GetGroundHeight(x, z), z, 20)
+	end
+end
+
+-- is there nobody in it or on the way in?
+function BayFree()
+	return bayReady and not walking and not (guest and IsBoarding(guest))
+end
+
+-- outpost_mechBay.lua calls this all the time while a Mech has the order to come in. Returns where it should go, and true
+-- if it should stay where it is; nothing if it can't get in
+function Boarding(id)
+	local n = Spring.GetGameFrame()
+	local bayX, _, bayZ = Spring.GetUnitPosition(unitID)
+	local x, _, z = Spring.GetUnitPosition(id)
+	if id == walking then return x, z, true end
+	if not IsBoarding(id) then boarders[id] = {time = n, failed = {}} end
+	local me = boarders[id]
+	me.seen = n
+	if BayFree() then -- first come, first served
+		guest = nil
+		for otherID, other in pairs(boarders) do
+			if not IsBoarding(otherID) then
+				boarders[otherID] = nil
+			elseif Spring.GetUnitSeparation(unitID, otherID, true) < QUEUE_DIST * 2.5 and
+			(not guest or other.time < boarders[guest].time or (other.time == boarders[guest].time and otherID < guest)) then
+				guest = otherID
+			end
 		end
 	end
-	while not resupplied do
-		local allDone = true
-		for ammoType, done in pairs(suppliedAmmos) do
-			allDone = allDone and done
+	if id == guest and bayReady and not walking then
+		if not me.side then -- the nearer end
+			local nearest
+			for side = -1, 1, 2 do
+				local endX, endZ = LanePoint(side, LANE)
+				local dist = sqrt((x - endX) ^ 2 + (z - endZ) ^ 2)
+				if not me.failed[side] and (not nearest or dist < nearest) and CanStand(id, side) then nearest, me.side = dist, side end
+			end
+			if not me.side then
+				boarders[id], guest = nil, nil
+				return
+			end
+			me.best, me.bestTime = nearest, n
 		end
-		resupplied = allDone
-		Sleep(1000)
+		local endX, endZ = LanePoint(me.side, LANE)
+		local dist = sqrt((x - endX) ^ 2 + (z - endZ) ^ 2)
+		if dist < me.best - 5 then me.best, me.bestTime = dist, n end
+		if (dist < 16 or (dist < 45 and n - me.bestTime > 60)) and not Spring.MoveCtrl.IsEnabled(id) then
+			StartThread(WalkIn, id, me.side)
+			return x, z, true
+		elseif n - me.bestTime > 300 then -- something is in the way there, try the other end
+			me.failed[me.side], me.side = true, nil
+		end
+		return endX, endZ
 	end
-	if autoGetOut and repaired and restored then -- I'm the last task to finish, move out!
-		Sleep(5000) -- always wait 5 seconds before shoving the mech out
-		if autoGetOut then script.TransportDrop(passengerID) end -- check again
-	end	
+	-- wait for its turn, beside the bay
+	local dx, dz = x - bayX, z - bayZ
+	local dist = sqrt(dx * dx + dz * dz)
+	local ahead = HeadingDiff(Spring.GetUnitHeading(unitID) / 32768 * pi, atan2(dx, dz)) -- 0 is in front, pi behind
+	local clear = min(max(abs(ahead), rad(50)), rad(130))
+	if clear == abs(ahead) and dist > QUEUE_DIST - 60 and dist < QUEUE_DIST + 60 then return x, z, true end
+	ahead = Spring.GetUnitHeading(unitID) / 32768 * pi + (ahead < 0 and -clear or clear)
+	return bayX + sin(ahead) * QUEUE_DIST, bayZ + cos(ahead) * QUEUE_DIST
 end
 
 function script.TransportPickup (passengerID)
@@ -737,9 +877,8 @@ function script.TransportPickup (passengerID)
 		bayReady = false
 		occupied = true
 		modWork, fitting = false, false
-		StartThread(Repair, passengerID)
-		StartThread(Resupply, passengerID)
-		StartThread(Restore, passengerID)
+		autoGetOut = true
+		StartThread(Service, passengerID)
 		Signal(SIG_ANIM)
 		StartThread(MechBayRepair, passengerID)
 	end
@@ -754,7 +893,7 @@ function script.TransportDrop (passengerID, x, y, z)
 		passengerID = passengerID or (carrying and isTransporting[1])
 		if carrying and passengerID and Spring.ValidUnitID(passengerID) and not Spring.GetUnitIsDead(passengerID) then
 			Spring.UnitScript.DropUnit(passengerID)
-			Spring.SetUnitMoveGoal(passengerID, UNLOAD_X, 0, UNLOAD_Z, 50) -- bug out over here
+			StartThread(WalkOut, passengerID)
 		end
 		-- reset states
 		occupied = false

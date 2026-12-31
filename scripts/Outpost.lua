@@ -54,11 +54,20 @@ function script.Create()
 	end
 end
 
+-- The engine can give the ID of a crate that is gone to a new unit, so don't hold on to it
+function ForgetCrate()
+	while Spring.ValidUnitID(crateID) and not Spring.GetUnitIsDead(crateID) do
+		Sleep(100)
+	end
+	crateID = nil
+end
+
 function Unloaded(ry)
 	if crateID then
 		env = Spring.UnitScript.GetScriptEnv(crateID)
 		Spring.UnitScript.CallAsUnit(crateID, env.Unloaded, unitDef.isFactory and ry or nil)
 		GG.Delay.DelayCall(Spring.UnitDetach, {crateID}, 1)
+		StartThread(ForgetCrate)
 	end
 	StartThread(Unpack, ry)
 end

@@ -4,6 +4,8 @@ local Outpost_Mechbay = Outpost:New{
 	iconType			= "outpost_mechbay",
 	maxDamage           = 5500,
 	mass                = 9000,
+	footprintX			= 6, -- the ramps are longer than the usual 4
+	footprintZ			= 6,
 	buildCostMetal      = 7400,
 		
 	transportSize		= 3,

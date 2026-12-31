@@ -3,6 +3,9 @@ local crate_base, crate_top, crate_right, crate_left, crate_front, crate_back = 
 
 local rad = math.rad
 local CRATE_SPEED = math.rad(50)
+-- The open crate sinks into the ground and is gone about 4.3 seconds after it starts to open
+local SINK_DEPTH = 8 -- elmos
+local SINK_TIME = 1.4 -- seconds
 
 function Unloaded(ry)
 	Spring.SetUnitNoSelect(unitID, true)
@@ -38,14 +41,10 @@ function Unpack(ry)
 	Turn(crate_top, z_axis, rad(-90), CRATE_SPEED * 2)
 	
 	-- Let the sands of time cover the crate
-	Sleep(1500)
-	local i = 1
-	while Spring.GetUnitHealth(unitID) > 100 do
-		Spring.AddUnitDamage(unitID, 50)
-		Move(crate_base, y_axis, -i * 10 / 900, CRATE_SPEED * 2)
-		i = i + 1
-		Sleep(200)
-	end
+	WaitForTurn(crate_top, z_axis)
+	Sleep(300)
+	Move(crate_base, y_axis, -SINK_DEPTH, SINK_DEPTH / SINK_TIME)
+	WaitForMove(crate_base, y_axis)
 	Spring.DestroyUnit(unitID, false, true)
 end
 
