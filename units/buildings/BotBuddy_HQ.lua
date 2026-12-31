@@ -7,7 +7,7 @@ local BotBuddy_HQ = Building:New{
 	name              	= "Militia HQ",
 	description         = "Base Headquarters",
 	objectName			= "BotBuddy/BotBuddy_HQ.s3o",
-	maxDamage           = 15000,
+	maxDamage           = 12000,
 	mass                = 10000,
 
 	footprintX			= 5,

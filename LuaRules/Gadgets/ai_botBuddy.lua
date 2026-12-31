@@ -20,13 +20,14 @@ end
 -- takes the place of the HQ and the Factory. BASES tells the two apart.
 
 if not gadgetHandler:IsSyncedCode() then
-	-- The Militia's units can't be selected. Not so for its enemies: the engine skips such a unit under the
+	local SELECTABLE = true -- false: the Militia's units can't be selected by their own side (Aidan, 2026-12-30: allow it)
+	-- With false, not so for its enemies: the engine skips such a unit under the
 	-- mouse altogether, and they have to be able to click on it to attack it
 	local militia = {}
 
 	local function Apply(unitID)
 		if not Spring.ValidUnitID(unitID) then return end
-		local own = Spring.GetSpectatingState() or Spring.GetUnitAllyTeam(unitID) == Spring.GetMyAllyTeamID()
+		local own = not SELECTABLE and (Spring.GetSpectatingState() or Spring.GetUnitAllyTeam(unitID) == Spring.GetMyAllyTeamID())
 		Spring.SetUnitNoSelect(unitID, own)
 	end
 
@@ -73,6 +74,7 @@ local INCOME_MULT = tonumber(modOptions.bot_buddy_income) or 1
 local BEACON_ID = UnitDefNames["beacon"].id
 local BEACON_POINT_ID = UnitDefNames["beacon_point"].id
 local EXCAVATOR_ID = UnitDefNames[cfg.excavator.unit].id
+local SALVAGER_ID = UnitDefNames[cfg.salvager.unit].id
 local CMD_SUPPORT = GG.CustomCommands.GetCmdID("CMD_SUPPORT") -- APC scripts order their own squad loads
 
 local BB = {} -- all functions, so the file stays clear of Lua's limit on locals
@@ -83,9 +85,11 @@ local slots = {}      -- [beacon_pointID] = {x, z}
 local typeOf = {}     -- [unitDefID] = "hq", "factory", ...
 local halfSize = {}   -- [type] = half the width of the footprint in elmos
 local combatDefs = {} -- [unitDefID] = {power, speed, class, move}
+local structures = {} -- [unitID] = {id, half, hitFrame, worker}: the players' Outposts and turrets
 local spots = {}      -- metal spots {x, z, rich, ownerID}
 local seenBuildings = {} -- [allyTeam][unitID] = {x, z, type}: enemy buildings our side has seen
 local YARD_NEAR, YARD_FAR = 80, 145 -- parking ring around a repair yard, inside its radius
+local IS_TURRET = {turret = true, heavyturret = true} -- types with a gun unit on top
 local guns = {}       -- [unitID of the gun on a turret] = its foundation in buddy.buildings
 local exiting = {}    -- [unitID] = drive out of the factory
 local ordering = false -- true while this gadget gives an order
@@ -617,7 +621,8 @@ end
 
 -- where the next turret does most good: next to something valuable that few turrets cover, on the enemy's side of it
 -- next to the building, or around the beacon, that needs one most
-function BB.FindTurretSite(buddy, base)
+-- An Excavator at ex, ez does not cross the map for it if there is a place nearby
+function BB.FindTurretSite(buddy, base, kind, ex, ez)
 	local T = cfg.turrets
 	local bases = BB.Bases(buddy)
 	local places = {}
@@ -640,11 +645,11 @@ function BB.FindTurretSite(buddy, base)
 		if (buddy.noTurret[b.id] or 0) <= frame then
 			for _, list in ipairs({buddy.buildings, buddy.planned}) do
 				for _, t in pairs(list) do
-					if t.type == "turret" and Dist(t.x, t.z, b.x, b.z) < b.cover then value = value / 2 end
+					if t.type == kind and Dist(t.x, t.z, b.x, b.z) < b.cover then value = value / 2 end
 				end
 			end
 			if b.hitFrame and frame - b.hitFrame < 180 * 30 then value = value * 2 end
-			value = value * (0.8 + 0.4 * random())
+			value = value * (0.8 + 0.4 * random()) / (1 + Dist(ex, ez, b.x, b.z) / 1500)
 			if (not best or value > bestScore) and not BB.Blacklisted(buddy, b.x, b.z)
 				and BB.EnemiesNear(buddy.ally, b.x, b.z, 900) == 0 then
 				best, bestScore = b, value
@@ -654,7 +659,7 @@ function BB.FindTurretSite(buddy, base)
 	if not best then return end
 	local frontX, frontZ = BB.Front(buddy, best.x, best.z)
 	local front = math.atan2(frontX, frontZ)
-	local near = best.half + halfSize.turret + cfg.layout.gap + 12
+	local near = best.half + halfSize[kind] + cfg.layout.gap + 12
 	for side = 0, 1 do -- towards the enemy first, then all the way round
 		for r = near, max(near + 64, T.distance), 32 do
 			for i = side * 5, side == 0 and 4 or 12 do
@@ -662,13 +667,13 @@ function BB.FindTurretSite(buddy, base)
 				local x = floor((best.x + math.sin(angle) * r) / SQUARE + 0.5) * SQUARE
 				local z = floor((best.z + math.cos(angle) * r) / SQUARE + 0.5) * SQUARE
 				if not BB.Blacklisted(buddy, x, z) and BB.Reaches("tank", x, z, buddy.x, buddy.z)
-					and BB.SpaceFree("turret", x, z, 0) and BB.GroundFree("turret", x, z, 0) then
-					return {x = x, z = z, facing = BB.Facings(buddy, "turret", x, z)[1].facing}
+					and BB.SpaceFree(kind, x, z, 0) and BB.GroundFree(kind, x, z, 0) then
+					return {x = x, z = z, facing = BB.Facings(buddy, kind, x, z)[1].facing}
 				end
 			end
 		end
 	end
-	buddy.noTurret[best.id] = frame + 240 * 30 -- no room around this one
+	buddy.noTurret[best.id] = frame + (kind == "turret" and 240 or 60) * 30 -- no room around this one
 end
 
 -- the nearest beacon our player holds that has no base yet
@@ -908,6 +913,53 @@ function BB.BaseWishes(buddy, Want)
 	end
 end
 
+-- the heavy turrets a base should have, most important first. See cfg.turrets.heavy
+function BB.HeavyGoal(buddy, base)
+	local H = cfg.turrets.heavy
+	local minutes = (frame - buddy.startFrame) / 1800
+	local goal = {}
+	local function Add(list)
+		for _, unit in ipairs(list) do goal[#goal + 1] = unit end
+	end
+	Add(H.every)
+	if base.groundFrame and frame - base.groundFrame < H.frontTime * 30 then Add(H.front) end
+	local faction = H.faction and H.faction .. (GG.teamSide[buddy.team] or "")
+	if faction and UnitDefNames[faction] then Add({faction}) end -- the Clans have none
+	if buddy.enemyAir then Add(H.air) end
+	if minutes > H.lateAfter then Add(H.late) end
+	return goal
+end
+
+-- the first heavy turret of its goal that a base has not got; also how many are missing, less those on the way
+function BB.HeavyMissing(buddy, base, except)
+	local bases, have, planned = BB.Bases(buddy), {}, 0
+	for _, list in ipairs({buddy.buildings, buddy.planned}) do
+		for _, b in pairs(list) do
+			if b.type == "heavyturret" and b ~= except and BB.BaseOf(bases, b.x, b.z) == base then
+				local gun = b.gun and UnitDefs[GetUnitDefID(b.gun)].name
+				if gun then have[gun] = (have[gun] or 0) + 1 else planned = planned + 1 end
+			end
+		end
+	end
+	local first, missing = nil, 0
+	for _, unit in ipairs(BB.HeavyGoal(buddy, base)) do
+		if (have[unit] or 0) == 0 then
+			first, missing = first or unit, missing + 1
+		else
+			have[unit] = have[unit] - 1
+		end
+	end
+	return first, missing - planned
+end
+
+function BB.HeavyWishes(buddy, Want, minutes)
+	if minutes < cfg.turrets.heavy.after or buddy.ready.factory == 0 then return end
+	for _, base in ipairs(BB.Bases(buddy)) do
+		local _, missing = BB.HeavyMissing(buddy, base)
+		if missing > 0 and (buddy.noSite["heavyturret" .. base.id] or 0) <= frame then Want("heavyturret", base) end
+	end
+end
+
 -- Returns a list of wishes, most important first: {type =, base =, beaconID = } or {upgrade = building}
 function BB.Wishes(buddy)
 	local count, ready = buddy.count, buddy.ready
@@ -927,20 +979,28 @@ function BB.Wishes(buddy)
 		Want("powerplant")
 	end
 	if count.extractor < 2 then Want("extractor") end
+	local turrets = cfg.turrets.early
+	if count.turret < turrets[1] then Want("turret") end
 	if count.factory == 0 then Want("factory") end
 	if count.refinery == 0 then Want("refinery") end
 	if count.extractor < 4 then Want("extractor") end
+	if count.turret < turrets[2] then Want("turret") end
 	if count.yard == 0 then Want("yard") end
 	if count.extractor < 6 then Want("extractor") end
-	if ready.factory > 0 and count.turret < 2 then Want("turret") end
 	-- a new base at a beacon our player has taken, one at a time
 	if minutes > cfg.bases.after and ready.factory > 0 and ready.extractor >= 5 and count.hq == ready.hq
 		and frame > (buddy.nextBase or 0) and count.hq < BB.Limit(buddy, "hq") then
 		local beaconID = BB.FreeBeacon(buddy)
 		if beaconID then Want("hq", nil, beaconID) end
 	end
-	if count.extractor >= 6 and count.turret < 2 + floor(minutes * cfg.turrets.first) then Want("turret") end
-	if count.extractor < 5 + minutes * 0.7 then Want("extractor") end -- these pay for everything else
+	-- turrets and the Extractors that pay for everything take turns
+	local turretGoal = turrets[2] + floor(minutes * cfg.turrets.perMinute)
+	if count.turret < min(turretGoal, count.extractor) then Want("turret") end
+	if count.extractor < 5 + minutes * 0.7 then Want("extractor") end
+	if minutes > 6 then Upgrade("extractor", 2) end
+	if buddy.cbills < cfg.rich * 0.2 and count.refinery < 1 + count.extractor / 6 then Want("refinery") end -- vehicles need them
+	BB.HeavyWishes(buddy, Want, minutes)
+	if count.turret < turretGoal then Want("turret") end
 	if buddy.storage < 3500 and ready.extractor >= 4 then Want("silo") end
 	-- C-Bills running low: refine more. Plenty of them: more factories
 	if buddy.cbills < cfg.rich * 0.6 and buddy.metalIncome > buddy.refineRate * 0.8 then
@@ -950,8 +1010,6 @@ function BB.Wishes(buddy)
 	if buddy.cbills > cfg.rich * 0.75 and count.factory < 1 + floor(minutes / 5) then Want("factory") end
 	BB.BaseWishes(buddy, Want)
 	if minutes > 4 then Upgrade("factory", 2) end
-	if count.turret < 2 + floor(minutes * cfg.turrets.perMinute) or buddy.metal > buddy.storage * 0.6 then Want("turret") end
-	if minutes > 6 then Upgrade("extractor", 2) end
 	if buddy.metal > buddy.storage * 0.85 then Want("silo") end
 	if minutes > 9 then Upgrade("factory", 3) end
 	if minutes > 8 then Upgrade("yard", 2) end
@@ -990,10 +1048,35 @@ function BB.ChooseJob(buddy, e)
 			end
 		end
 	end
+	best = best or BB.FriendlyRepair(buddy, ex, ez)
 	if best then return best end
 
 	buddy.saving = nil
-	return BB.NewWork(buddy) or BB.Assist(buddy, ex, ez)
+	return BB.NewWork(buddy, ex, ez) or BB.Assist(buddy, ex, ez)
+end
+
+-- the nearest Outpost or turret of a player on our side that got shot up, by the same rules as our own buildings
+function BB.FriendlyRepair(buddy, x, z)
+	local share, helping = cfg.excavator.helpShare, 0
+	if share <= 0 then return end
+	for _, e in pairs(buddy.excavators) do
+		if e.job and e.job.b and e.job.b.friendly then helping = helping + 1 end
+	end
+	if helping >= max(1, floor(buddy.excavatorCount * share)) then return end
+	local best, bestDist = nil, 4000
+	for id, s in pairs(structures) do
+		if not s.worker and BB.IsFriendly(buddy, id) and BB.Health(s) < 0.7 and frame - (s.hitFrame or -9999) > 240 then
+			s.x, _, s.z = GetUnitPosition(id)
+			local d = Dist(x, z, s.x, s.z)
+			if d < bestDist and not BB.Blacklisted(buddy, s.x, s.z) and BB.Reaches("tank", x, z, s.x, s.z) then best, bestDist = s, d end
+		end
+	end
+	return best and {kind = "repair", b = best}
+end
+
+function BB.IsFriendly(buddy, unitID)
+	return structures[unitID] ~= nil and Alive(unitID) and not Spring.GetUnitTransporter(unitID)
+		and select(6, Spring.GetTeamInfo(GetUnitTeam(unitID))) == buddy.ally
 end
 
 -- lends a hand at the nearest site that somebody else is working on
@@ -1008,7 +1091,7 @@ function BB.Assist(buddy, x, z)
 	return best and {kind = "assist", b = best}
 end
 
-function BB.NewWork(buddy)
+function BB.NewWork(buddy, ex, ez)
 	for _, wish in ipairs(BB.Wishes(buddy)) do
 		local kind = wish.type or wish.upgrade.type
 		local info = cfg.buildings[kind]
@@ -1036,8 +1119,8 @@ function BB.NewWork(buddy)
 			local site, spot
 			if kind == "extractor" then
 				spot, site = BB.FindSpot(buddy)
-			elseif kind == "turret" then
-				site = BB.FindTurretSite(buddy, wish.base)
+			elseif IS_TURRET[kind] then
+				site = BB.FindTurretSite(buddy, wish.base, kind, ex, ez)
 			elseif wish.beaconID then
 				local x, z = BB.FirstSite(buddy, wish.beaconID)
 				if x and BB.Reaches("tank", x, z, buddy.x, buddy.z) and not BB.Blacklisted(buddy, x, z) then
@@ -1057,7 +1140,7 @@ function BB.NewWork(buddy)
 				return {kind = "build", plan = plan, cost = cost}
 			end
 			if not wish.beaconID then
-				buddy.noSite[siteKey] = frame + ((kind == "extractor" or kind == "turret") and 20 or 60) * 30
+				buddy.noSite[siteKey] = frame + ((kind == "extractor" or IS_TURRET[kind]) and 20 or 60) * 30
 			end
 		end
 	end
@@ -1094,6 +1177,7 @@ function BB.ChooseGun(buddy, turret)
 	local T = cfg.turrets
 	local bases = BB.Bases(buddy)
 	local base, number = BB.BaseOf(bases, turret.x, turret.z), 1
+	if turret.type == "heavyturret" then return base and BB.HeavyMissing(buddy, base, turret) or T.heavy.front[1] end
 	local have = {}
 	for _, b in pairs(buddy.buildings) do
 		if b.type == "turret" and b ~= turret and BB.BaseOf(bases, b.x, b.z) == base then
@@ -1164,7 +1248,7 @@ function BB.AddBuilding(buddy, unitID, kind, x, z, facing, level)
 			end
 		end
 		b.rich = b.rich or 0 -- off a metal spot there is nothing to dig
-	elseif kind == "turret" then
+	elseif IS_TURRET[kind] then
 		BB.MountGun(buddy, b)
 	end
 	BB.Recount(buddy)
@@ -1259,7 +1343,7 @@ end
 
 function BB.JobPlace(job)
 	local place = job.plan or job.b
-	return place.x, place.z, halfSize[place.type]
+	return place.x, place.z, place.half or halfSize[place.type]
 end
 
 -- closer = it stopped short, bring it right up to the wall
@@ -1317,7 +1401,8 @@ function BB.ExcavatorTick(buddy, e, dt)
 		e.fleeUntil = nil
 		Order(e.id, CMD.STOP, EMPTY)
 	end
-	if e.job and e.job.b and not buddy.buildings[e.job.b.id] then BB.EndJob(buddy, e) end
+	local b = e.job and e.job.b
+	if b and not buddy.buildings[b.id] and not (b.friendly and BB.IsFriendly(buddy, b.id)) then BB.EndJob(buddy, e) end
 	if not e.job then
 		if (e.nextLook or 0) > frame then return end
 		e.job = BB.ChooseJob(buddy, e)
@@ -1471,6 +1556,173 @@ function BB.ExcavatorsWanted(buddy)
 	return max(c.min, min(c.max, c.min + floor(buddy.count.extractor / c.perExtractors)) + more)
 end
 
+--------------------------------------------------------------------------------
+-- Salvagers: wrecks and Salvage piles go to the player's Salvage Yard, which pays out Salvage for them,
+-- or to a Repair Yard for some C-Bills. outpost_salvageYard.lua keeps the lists and loads the piles
+--------------------------------------------------------------------------------
+
+function BB.AddSalvager(buddy, unitID)
+	buddy.salvagers[unitID] = {id = unitID, move = "tank", orderFrame = frame}
+	buddy.salvagerCount = buddy.salvagerCount + 1
+	owned[unitID] = buddy
+	NoSelect(unitID)
+	GG.ClearCmdDescs(unitID)
+end
+
+-- where a Salvager at this place takes its load: x, z, the player's Salvage Yard or else a Repair Yard
+function BB.DropOff(buddy, x, z)
+	local best, bestDist
+	for _, unitID in ipairs(Spring.GetTeamUnitsByDefs(buddy.team, UnitDefNames["outpost_salvageyard"].id) or EMPTY) do
+		if Alive(unitID) and not Spring.GetUnitTransporter(unitID) then -- landed
+			local yx, _, yz = GetUnitPosition(unitID)
+			local d = Dist(x, z, yx, yz)
+			if (not best or d < bestDist) and BB.Reaches("tank", x, z, yx, yz) then
+				best, bestDist = {x = yx, z = yz, outpost = unitID, half = UnitDefs[GetUnitDefID(unitID)].xsize * 4}, d
+			end
+		end
+	end
+	if best then return best end
+	for _, b in pairs(buddy.buildings) do
+		if b.type == "yard" and b.level > 0 then
+			local d = Dist(x, z, b.x, b.z)
+			if (not best or d < bestDist) and BB.Reaches("tank", x, z, b.x, b.z) then best, bestDist = {x = b.x, z = b.z}, d end
+		end
+	end
+	return best
+end
+
+-- calls check(featureID, x, z, pile) for all salvage near a place that is not in an enemy's hands
+function BB.EachSalvage(buddy, home, check)
+	local c = cfg.salvager
+	local function Look(featureID, pile)
+		local x, _, z = Spring.GetFeaturePosition(featureID)
+		if not x or Dist(x, z, home.x, home.z) > c.range or (buddy.noSalvage[featureID] or 0) > frame
+			or GG.IsBeingRecovered(featureID) or not BB.Reaches("tank", x, z, home.x, home.z) then return end
+		for beaconID, info in pairs(beacons) do
+			if Dist(x, z, info.x, info.z) < c.danger and Alive(beaconID) and IsEnemyTeam(buddy.ally, GetUnitTeam(beaconID)) then return end
+		end
+		check(featureID, x, z, pile)
+	end
+	for featureID in pairs(GG.SalvagePiles) do Look(featureID, true) end
+	for featureID in pairs(GG.SalvageWrecks) do Look(featureID, false) end
+end
+
+-- the closest salvage that no other Salvager is after; within = no further away than that
+function BB.FindSalvage(buddy, s, x, z, home, within)
+	local taken = {}
+	for _, other in pairs(buddy.salvagers) do
+		if other ~= s and other.target then taken[other.target.id] = true end
+	end
+	local list = {}
+	BB.EachSalvage(buddy, home, function(featureID, fx, fz, pile)
+		local d = Dist(x, z, fx, fz)
+		if not taken[featureID] and d < (within or math.huge) then
+			list[#list + 1] = {id = featureID, x = fx, z = fz, pile = pile, dist = d + Dist(fx, fz, home.x, home.z) * 0.5}
+		end
+	end)
+	table.sort(list, function(a, b) return a.dist == b.dist and a.id < b.id or a.dist < b.dist end)
+	for i = 1, min(#list, 8) do
+		if BB.EnemiesNear(buddy.ally, list[i].x, list[i].z, cfg.salvager.danger) == 0 then return list[i] end
+	end
+end
+
+function BB.SalvagersWanted(buddy)
+	if frame < (buddy.salvagerLook or 0) then return buddy.salvagersWanted end
+	buddy.salvagerLook, buddy.salvagersWanted = frame + 300, 0
+	local home = buddy.armyCount >= cfg.salvager.minArmy and BB.DropOff(buddy, buddy.x, buddy.z)
+	if home then
+		local sources = 0
+		BB.EachSalvage(buddy, home, function() sources = sources + 1 end)
+		buddy.salvagersWanted = min(cfg.salvager.max, ceil(sources / cfg.salvager.perSource))
+	end
+	return buddy.salvagersWanted
+end
+
+function BB.SendSalvager(s, cmdID, params)
+	Order(s.id, cmdID, params)
+	s.orderFrame, s.checkFrame, s.checkX = frame, frame, nil
+end
+
+function BB.SalvagerTick(buddy, s)
+	local x, _, z = GetUnitPosition(s.id)
+	if BB.ExcavatorRepairs(buddy, s, x, z) then
+		s.target, s.home = nil, nil
+		return
+	end
+	if s.fleeUntil then
+		if s.fleeUntil > frame then return end
+		s.fleeUntil = nil
+	end
+	local c = cfg.salvager
+	local load, room = Spring.GetUnitHarvestStorage(s.id)
+	local share = load / room
+	local idle = Spring.GetUnitCommandCount(s.id) == 0 and frame - s.orderFrame > 45
+	-- stands still for 20 seconds though it has somewhere to be
+	local stuck = false
+	if not s.checkX or Dist(x, z, s.checkX, s.checkZ) > 40 or load ~= s.checkLoad then
+		s.checkFrame, s.checkX, s.checkZ, s.checkLoad = frame, x, z, load
+	else
+		stuck = frame - s.checkFrame > 600
+	end
+
+	if s.home then -- on the way back
+		local home = s.home
+		if home.outpost and not Alive(home.outpost) then s.home = nil return end
+		local d = Dist(x, z, home.x, home.z)
+		-- if other vehicles are in the way at the yard, next to it has to do
+		if d < (home.outpost and home.half + c.unload or cfg.buildings.yard.radius) or (stuck and d < 300) then
+			if home.outpost then
+				GG.DepositSalvage(s.id, home.outpost)
+			else
+				buddy.cbills = buddy.cbills + share * (c.cbills[1] + random() * (c.cbills[2] - c.cbills[1])) * INCOME_MULT
+				Spring.SetUnitHarvestStorage(s.id, 0)
+			end
+			s.home, s.nextLook = nil, frame + 60
+		elseif idle or stuck then
+			s.home = nil -- think again
+		end
+		return
+	end
+
+	local target = s.target
+	if target then
+		local gone = not Spring.ValidFeatureID(target.id) or GG.IsBeingRecovered(target.id)
+		if not gone and share < 1 and not stuck and not idle then return end
+		if not gone and share < 1 then buddy.noSalvage[target.id] = frame + c.retry * 30 end -- could not get there
+		s.target = nil
+	elseif (s.nextLook or 0) > frame then
+		return
+	end
+
+	s.nextLook = frame + 90
+	local home = BB.DropOff(buddy, x, z)
+	if home and share < c.full then
+		target = BB.FindSalvage(buddy, s, x, z, home, load > 0 and c.nearby)
+		if target then
+			s.target = target
+			if target.pile then
+				BB.SendSalvager(s, CMD.MOVE, {target.x, GetGroundHeight(target.x, target.z), target.z})
+			else
+				BB.SendSalvager(s, CMD.RECLAIM, {Game.maxUnits + target.id})
+			end
+			return
+		end
+	end
+	if home and load > 0 then
+		s.home = home
+		if home.outpost then
+			local d = max(1, Dist(x, z, home.x, home.z)) -- up to the side it comes from
+			local gx, gz = home.x + (x - home.x) / d * (home.half + 35), home.z + (z - home.z) / d * (home.half + 35)
+			BB.SendSalvager(s, CMD.MOVE, {gx, GetGroundHeight(gx, gz), gz})
+		else
+			BB.Park(s, home.x, home.z, YARD_NEAR, YARD_FAR)
+			s.checkX = nil
+		end
+	elseif Dist(x, z, buddy.x, buddy.z) > 900 and Spring.GetUnitCommandCount(s.id) == 0 then -- nothing to do: wait at home
+		BB.SendSalvager(s, CMD.MOVE, {buddy.x + random(-250, 250), 0, buddy.z + random(-250, 250)})
+	end
+end
+
 function BB.FactoryTick(buddy, b, dt)
 	local info, level = cfg.buildings.factory, b.level
 	if not b.product then
@@ -1481,6 +1733,12 @@ function BB.FactoryTick(buddy, b, dt)
 				b.product = {def = UnitDefs[EXCAVATOR_ID], time = cfg.excavator.time, done = 0}
 			end
 			if buddy.excavatorCount < 2 then return end -- nothing else until there are builders again
+		end
+		local ud = UnitDefs[SALVAGER_ID]
+		if not b.product and buddy.cbills >= ud.metalCost and buddy.salvagerCount + buddy.salvagersQueued < BB.SalvagersWanted(buddy) then
+			buddy.cbills = buddy.cbills - ud.metalCost
+			buddy.salvagersQueued = buddy.salvagersQueued + 1
+			b.product = {def = ud, time = cfg.production.time + cfg.production.timePerPrice * ud.metalCost / 1000, done = 0, salvager = true}
 		end
 		if not b.product and buddy.armyCount + buddy.armyQueued < ARMY_CAP then
 			if not b.wish or frame > b.wishFrame + 900 then -- saved half a minute for it: think again
@@ -1507,6 +1765,8 @@ end
 function BB.DropProduct(buddy, product)
 	if product.army then
 		buddy.armyQueued = buddy.armyQueued - 1
+	elseif product.salvager then
+		buddy.salvagersQueued = buddy.salvagersQueued - 1
 	else
 		buddy.excavatorsQueued = buddy.excavatorsQueued - 1
 	end
@@ -1555,6 +1815,8 @@ function BB.DriveStep(unitID, exit)
 	BB.DropProduct(exit.buddy, exit.product)
 	if exit.product.army then
 		BB.AddToArmy(exit.buddy, unitID)
+	elseif exit.product.salvager then
+		BB.AddSalvager(exit.buddy, unitID)
 	else
 		BB.AddExcavator(exit.buddy, unitID)
 	end
@@ -1643,9 +1905,9 @@ function BB.YardTick(buddy, b, dt)
 		local other = owned[unitID]
 		local working = false
 		if other then
-			if busy < info.slots[b.level] and other.ally == buddy.ally and (other.army[unitID] or other.excavators[unitID]) then
+			if busy < info.slots[b.level] and other.ally == buddy.ally and (other.army[unitID] or other.excavators[unitID] or other.salvagers[unitID]) then
 				local health, maxHealth = GetUnitHealth(unitID)
-				local u = other.army[unitID] or other.excavators[unitID]
+				local u = other.army[unitID] or other.excavators[unitID] or other.salvagers[unitID]
 				if health < maxHealth or u.repairing then
 					busy, working = busy + 1, true
 					BB.RepairVehicle(unitID, info.repair[b.level] * buddy.power * dt)
@@ -1837,7 +2099,7 @@ function BB.GroupReaches(units, x, z)
 	return true
 end
 
-local TARGET_VALUE = {hq = 1.3, factory = 1.6, extractor = 1.2, refinery = 1.3, powerplant = 1.3, silo = 0.9, yard = 1.1, turret = 0.7}
+local TARGET_VALUE = {hq = 1.3, factory = 1.6, extractor = 1.2, refinery = 1.3, powerplant = 1.3, silo = 0.9, yard = 1.1, turret = 0.7, heavyturret = 0.8}
 
 -- enemy buildings we have seen, enemy beacons (everybody can see who owns those) and, when
 -- nothing else is known, the enemy Buddies' homes
@@ -2154,6 +2416,10 @@ function BB.Defend(buddy, x, z)
 	local A = cfg.army
 	local enemyPower, count = BB.EnemiesNear(buddy.ally, x, z, A.alertRadius)
 	if count == 0 then return end
+	if select(2, BB.EnemiesNear(buddy.ally, x, z, A.alertRadius, true)) > 0 then -- this base is at the front: artillery for it
+		local base, d = BB.BaseOf(BB.Bases(buddy), x, z)
+		if base and d < cfg.turrets.heavy.frontDistance then base.groundFrame = frame end
+	end
 	local sent = 0
 	for _, group in ipairs(buddy.groups) do
 		if group.mission == "defend" and not group.over and Dist(group.target.x, group.target.z, x, z) < A.alertRadius then
@@ -2403,6 +2669,7 @@ function BB.NewBuddy(teamID)
 		team = teamID, ally = select(6, Spring.GetTeamInfo(teamID)), side = side, pools = BASES and BB.LoadPools(side) or nil,
 		metal = 0, cbills = 0, metalIncome = 0, refineRate = 0, storage = 800, power = 1, balance = 1,
 		buildings = {}, planned = {}, excavators = {}, army = {}, groups = {}, blacklist = {}, noSite = {}, noTurret = {}, repelled = {}, scouted = {}, foundEmpty = {}, noBase = {},
+		salvagers = {}, salvagerCount = 0, salvagersQueued = 0, salvagersWanted = 0, noSalvage = {},
 		excavatorCount = 0, excavatorsQueued = 0, armyCount = 0, armyQueued = 0,
 		startFrame = frame, nextScout = frame + 45 * 30, frontX = 0, frontZ = 1,
 	}
@@ -2466,6 +2733,11 @@ function BB.Remove(buddy, unitID)
 		end
 		buddy.excavators[unitID] = nil
 		buddy.excavatorCount = buddy.excavatorCount - 1
+	elseif buddy.salvagers[unitID] then
+		local target = buddy.salvagers[unitID].target
+		if target then buddy.noSalvage[target.id] = frame + cfg.salvager.retry * 30 end
+		buddy.salvagers[unitID] = nil
+		buddy.salvagerCount = buddy.salvagerCount - 1
 	elseif buddy.army[unitID] then
 		BB.LeaveGroup(buddy.army[unitID])
 		buddy.army[unitID] = nil
@@ -2490,6 +2762,8 @@ function BB.Adopt(unitID, unitDefID, teamID)
 		BB.AddBuilding(buddy, unitID, typeOf[unitDefID], x, z, Spring.GetUnitBuildFacing(unitID) or 0, level).progress = progress
 	elseif unitDefID == EXCAVATOR_ID then
 		BB.AddExcavator(buddy, unitID)
+	elseif unitDefID == SALVAGER_ID then
+		BB.AddSalvager(buddy, unitID)
 	else
 		BB.AddToArmy(buddy, unitID)
 	end
@@ -2522,8 +2796,17 @@ function gadget:UnitCreated(unitID, unitDefID, teamID)
 	elseif unitDefID == BEACON_POINT_ID then
 		local x, _, z = GetUnitPosition(unitID)
 		slots[unitID] = {x = x, z = z}
-	elseif not creating and ((BASES and (typeOf[unitDefID] or unitDefID == EXCAVATOR_ID)) or (combatDefs[unitDefID] and combatDefs[unitDefID].move)) then
+	elseif not creating and ((BASES and (typeOf[unitDefID] or unitDefID == EXCAVATOR_ID or unitDefID == SALVAGER_ID)) or (combatDefs[unitDefID] and combatDefs[unitDefID].move)) then
 		DelayCall(BB.Adopt, {unitID, unitDefID, teamID}, 1)
+	end
+	BB.AddStructure(unitID, unitDefID)
+end
+
+function BB.AddStructure(unitID, unitDefID)
+	local ud = UnitDefs[unitDefID]
+	local cp = ud.customParams
+	if BASES and (cp.baseclass == "outpost" or cp.baseclass == "turret") and not cp.mounted then
+		structures[unitID] = {id = unitID, half = ud.xsize * 4, friendly = true}
 	end
 end
 
@@ -2537,6 +2820,7 @@ end
 function gadget:UnitDestroyed(unitID, unitDefID, teamID)
 	beacons[unitID] = nil
 	slots[unitID] = nil
+	structures[unitID] = nil
 	if typeOf[unitDefID] then
 		for _, seen in pairs(seenBuildings) do seen[unitID] = nil end
 	end
@@ -2568,8 +2852,10 @@ function gadget:UnitDamaged(unitID, unitDefID, teamID, damage, paralyzer, weapon
 		local gunHealth, gunMax = GetUnitHealth(base.gun)
 		if health > 0 and gunHealth / gunMax > health / maxHealth then Spring.SetUnitHealth(base.gun, gunMax * health / maxHealth) end
 	end
+	local structure = structures[unitID]
+	if structure and attackerTeam and attackerTeam ~= teamID and not Spring.AreTeamsAllied(attackerTeam, teamID) then structure.hitFrame = frame end
 	if not buddy or not attackerTeam or not IsEnemyTeam(buddy.ally, attackerTeam) then return end
-	local b, e = buddy.buildings[unitID] or guns[unitID], buddy.excavators[unitID]
+	local b, e = buddy.buildings[unitID] or guns[unitID], buddy.excavators[unitID] or buddy.salvagers[unitID]
 	if b then
 		b.hitFrame = frame
 		if frame > (buddy.alarmFrame or 0) then
@@ -2578,6 +2864,8 @@ function gadget:UnitDamaged(unitID, unitDefID, teamID, damage, paralyzer, weapon
 		end
 	elseif e and not e.fleeUntil and not e.repairing and buddy.x then
 		e.fleeUntil = frame + cfg.excavator.fleeTime * 30
+		if e.target then buddy.noSalvage[e.target.id] = frame + cfg.salvager.retry * 30 end
+		e.target, e.home = nil, nil -- a Salvager
 		BB.EndJob(buddy, e, true)
 		DelayCall(function()
 			if Alive(unitID) and e.fleeUntil then Order(unitID, CMD.MOVE, {buddy.x + random(-150, 150), 0, buddy.z + random(-150, 150)}) end
@@ -2656,6 +2944,7 @@ function gadget:GameFrame(n)
 				local dt = SLOW_FRAMES / 30
 				if tick % (SLOW_FRAMES * 10) == 0 then buddy.balance = BB.Balance(buddy) end
 				BB.Income(buddy, dt)
+				for _, s in pairs(buddy.salvagers) do BB.SalvagerTick(buddy, s) end
 				for id, b in pairs(buddy.buildings) do
 					if b.level > 0 then
 						if b.type == "factory" then BB.FactoryTick(buddy, b, dt)
@@ -2687,6 +2976,8 @@ function gadget:Initialize()
 		local unitDefID = GetUnitDefID(unitID)
 		if unitDefID == BEACON_ID or unitDefID == BEACON_POINT_ID then
 			gadget:UnitCreated(unitID, unitDefID, GetUnitTeam(unitID))
+		else
+			BB.AddStructure(unitID, unitDefID)
 		end
 	end
 	if Spring.GetGameFrame() < 1 then return end
@@ -2710,7 +3001,7 @@ function gadget:Initialize()
 		if buddy.x then
 			for _, unitID in ipairs(Spring.GetTeamUnits(teamID)) do
 				local unitDefID = GetUnitDefID(unitID)
-				if (BASES and (typeOf[unitDefID] or unitDefID == EXCAVATOR_ID)) or (combatDefs[unitDefID] and combatDefs[unitDefID].move) then
+				if (BASES and (typeOf[unitDefID] or unitDefID == EXCAVATOR_ID or unitDefID == SALVAGER_ID)) or (combatDefs[unitDefID] and combatDefs[unitDefID].move) then
 					Spring.MoveCtrl.Disable(unitID)
 					BB.Adopt(unitID, unitDefID, teamID)
 				end

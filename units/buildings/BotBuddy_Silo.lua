@@ -7,8 +7,8 @@ local BotBuddy_Silo = Building:New{
 	name              	= "Militia Silo",
 	description         = "Resource Storage",
 	objectName			= "BotBuddy/BotBuddy_Silo.s3o",
-	maxDamage           = 6000,
-	mass                = 5000,
+	maxDamage           = 3000,
+	mass                = 3000,
 
 	footprintX			= 3,
 	footprintZ 			= 3,

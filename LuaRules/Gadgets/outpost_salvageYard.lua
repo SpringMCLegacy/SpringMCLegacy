@@ -75,12 +75,12 @@ local PICKUP_DIST = 100
 -- Yard
 local SALVAGEYARD_ID = UnitDefNames["outpost_salvageyard"] and UnitDefNames["outpost_salvageyard"].id or nil
 local CONVERSION_RATE = 40 -- 1000 metal / this = 25
-local RATE_PER_TICK = modOptions and modOptions.salvagepertick or 1
-local TIME_PER_TICK = 30 * 60 -- 1 minute
 
 local RECOVER_DISCOUNT = 0.2 -- 20% cbill cost
 GG.RECOVER_DISCOUNT = RECOVER_DISCOUNT -- TODO: move to modOptions
 local CMD_SCRAP = GG.CustomCommands.GetCmdID("CMD_SCRAP")
+local MECHS_PICK_UP = not (modOptions.mech_salvage == false or tostring(modOptions.mech_salvage) == "0" or tostring(modOptions.mech_salvage) == "false")
+local MILITIA = not UnitDefNames["outpost_vehiclepad"] -- as in ai_botBuddy.lua, which then runs all Salvagers itself
 
 -- Variables
 -- Mech pickup
@@ -95,6 +95,7 @@ local names = {
 
 local teamSalvages = {} -- teamID = salvageAmount
 local salvageSources = {} -- featureID = {x,z}
+local wrecks = {} -- featureID = true, everything a Salvager can break down
 local pileCache = {} -- featureDefID = true
 local corpseCache = {} -- featureDefID = true
 local salvageArray = {} -- [1] = featureDefID1, ...
@@ -106,7 +107,7 @@ local recoverTargets = {}
 local yardLevels = {} -- yardLevels[yardID] = 1, 2 or 3
 local yardQueues = {} -- yardQueues[yardID] = {{dist = number, id = featureID}, ...}, from furthest to closest
 local yardPos = {} -- yardPos[yardID] = {x = x, y = y, z = z}
-local yardRaws = {} -- yardRaws[yardID] = metalInHarvestStorage
+local yardRaws = {} -- yardRaws[yardID] = metal left over from the last load, less than one Salvage
 local yardTeams = {} -- yardTeams[yardID] = teamID
 local remainingSupportSlots = {} -- remainingSupportSlots[teamID] = numberOfSlots
 GG.remainingSupportSlots = remainingSupportSlots -- for outpost_mechBay TODO: move there?
@@ -163,7 +164,7 @@ local returnCmdDesc = { -- with a wreck on its bed or without
 
 -- Support Vehicles related tables ---------------------------------------------------------------------
 local supportDescs = { -- bought from the Dropship, see outpost_dropZone.lua
-	[SALVAGER_ID] = {GG.setBaseCmdDesc, salvageCmdDesc, depositCmdDesc},
+	[SALVAGER_ID] = not MILITIA and {GG.setBaseCmdDesc, salvageCmdDesc, depositCmdDesc} or nil,
 	[BRV_ID] = {GG.setBaseCmdDesc, recoverCmdDesc, returnCmdDesc},
 }
 
@@ -175,6 +176,32 @@ local function PinataLevel(unitID, delta)
 	return unitPinataLevels[unitID] or 0 -- incase of non-mech killer
 end
 GG.PinataLevel = PinataLevel
+
+-- For the Militia's Salvagers, see ai_botBuddy.lua
+GG.SalvagePiles, GG.SalvageWrecks = salvageSources, wrecks
+
+-- a wreck that a BRV is on its way to, carries or has brought to its yard
+GG.IsBeingRecovered = function(featureID)
+	for _, target in pairs(recoverTargets) do
+		if target.fID == featureID then return true end
+	end
+	return false
+end
+
+-- a Salvager brings its load to the yard, which pays it out as Salvage at once
+local function DepositSalvage(salvagerID, yardID)
+	local raw = GetUnitHarvestStorage(salvagerID)
+	if not yardRaws[yardID] or not raw then
+		Spring.Log("outpost_salvageYard.lua", "FLOZi logic fail something is nil! yardRaws", yardRaws[yardID], "raw", raw)
+		return
+	end
+	local total = yardRaws[yardID] + raw
+	local salvage = math.floor(total / CONVERSION_RATE)
+	yardRaws[yardID] = total - salvage * CONVERSION_RATE
+	GG.ChangeTeamResource(GetUnitTeam(yardID), "salvage", salvage * yardLevels[yardID])
+	SetUnitHarvestStorage(salvagerID, 0)
+end
+GG.DepositSalvage = DepositSalvage
 
 -- BRV related functions --------------------------------------------------------------------------------
 local scrapMechCmdDesc = {
@@ -383,6 +410,7 @@ function gadget:FeatureCreated(featureID, allyTeamID)
 			["amount"] = amount * (modOptions.salvageperpile or 1),
 		}
 	elseif cp and cp.was then
+		wrecks[featureID] = true
 		local toHide = {}
 		local somethingToHide = false
 		if cp.left then
@@ -419,6 +447,7 @@ end
 
 function gadget:FeatureDestroyed(featureID)
 	salvageSources[featureID] = nil
+	wrecks[featureID] = nil
 end
 
 function gadget:ProjectileCreated(proID, proOwnerID, weaponID)
@@ -473,7 +502,6 @@ function gadget:AllowCommand(unitID, unitDefID, teamID, cmdID, cmdParams, cmdOpt
 		end
 	end
 	if cmdID == CMD_DEPOSIT then
-		if (Spring.GetUnitRulesParam(unitID, "support_state") or 0) > 0 then return false end -- a deployed J-27
 		local yardID = salvagerYards[unitID]
 		if unitDefID == J27_ID and not (yardID and ValidUnitID(yardID) and not Spring.GetUnitIsDead(yardID)) then
 			salvagerYards[unitID] = nil
@@ -592,16 +620,7 @@ function gadget:CommandFallback(unitID, unitDefID, teamID, cmdID, cmdParams, cmd
 		if dist < (unitDefID == J27_ID and 120 or 50) then -- a J-27 stops short of the bay, there may be a Mech in it
 			if unitDefID == J27_ID then Spring.ClearUnitGoal(unitID) end
 			if unitDefID == SALVAGER_ID then -- depositing salvage
-				local raw = GetUnitHarvestStorage(unitID) --or 0
-				local salvage = math.floor(raw / CONVERSION_RATE)
-				--Spring.Echo("Made it back, have " .. salvage .. " Salvage!")
-				if not yardRaws[yardID] or not raw then
-					Spring.Log("outpost_salvageYard.lua", "FLOZi logic fail something is nil! yardRaws", yardRaws[yardID], "raw", raw)
-				else
-					yardRaws[yardID] = yardRaws[yardID] + raw
-					SetUnitHarvestStorage(yardID, yardRaws[yardID])
-					SetUnitHarvestStorage(unitID, 0)
-				end
+				DepositSalvage(unitID, yardID)
 				local pos = yardPos[yardID]
 				DelayCall(GiveOrderToUnit, {unitID, CMD.RECLAIM, {pos.x, pos.y, pos.z, SALVAGE_RANGE}, {}}, 1) -- TODO: range change
 			elseif unitDefID == BRV_ID and recoverTargets[yardID] and brvAttachers[unitID] == recoverTargets[yardID].fID then -- not if it was called back before it had the wreck
@@ -677,7 +696,7 @@ function gadget:Initialize()
 	end
 	for _, featureID in ipairs(Spring.GetAllFeatures()) do
 		local allyTeam = Spring.GetFeatureAllyTeam(featureID)
-		gadget:UnitCreated(featureID, allyTeam)
+		gadget:FeatureCreated(featureID, allyTeam)
 	end
 	for _,unitID in ipairs(Spring.GetAllUnits()) do
 		local teamID = Spring.GetUnitTeam(unitID)
@@ -695,30 +714,24 @@ function gadget:GameFrame(n)
 		FeatureAttachUpdate(info.unit, info.piece, info.fake, featureID)
 	end
 	
-	if n % TIME_PER_TICK == 5 then
-		for yardID, teamID in pairs(yardTeams) do
-			-- turn water into wine
-			local totalRaw = yardRaws[yardID]
-			if totalRaw and totalRaw > 0 then
-				local totalSalvage = math.floor(totalRaw / CONVERSION_RATE)
-				local rawAvailable = math.min(CONVERSION_RATE, totalRaw)
-				local salvageAvailable = math.min(rawAvailable/CONVERSION_RATE, RATE_PER_TICK)
-				GG.ChangeTeamResource(teamID, "salvage", salvageAvailable * yardLevels[yardID])
-				-- consume the raw
-				yardRaws[yardID] = yardRaws[yardID] - rawAvailable
-				SetUnitHarvestStorage(yardID, yardRaws[yardID])
-			end
-		end
-	end
 	if n % 10 == 5 then -- 3x a second
 		for featureID, info in pairs(salvageSources) do
-			local units = GetUnitsInCylinder(info.x, info.z, PICKUP_DIST)
-			if units[1] then
-				local unitDefID = GetUnitDefID(units[1])
-				local teamID = GetUnitTeam(units[1])
-				if GG.mechCache[unitDefID] and teamID ~= GAIA_TEAM_ID then -- gaia has no salvage pool (api_resources errors)
+			for _, unitID in ipairs(GetUnitsInCylinder(info.x, info.z, PICKUP_DIST)) do
+				local unitDefID = GetUnitDefID(unitID)
+				local teamID = GetUnitTeam(unitID)
+				if MECHS_PICK_UP and GG.mechCache[unitDefID] and teamID ~= GAIA_TEAM_ID then -- gaia has no salvage pool (api_resources errors)
 					GG.ChangeTeamResource(teamID, "salvage", info.amount)
 					DestroyFeature(featureID)
+					break
+				elseif unitDefID == SALVAGER_ID then -- loads as much of the pile as it has room for
+					local raw, maxRaw = GetUnitHarvestStorage(unitID)
+					local amount = math.min(info.amount, (maxRaw - raw) / CONVERSION_RATE)
+					SetUnitHarvestStorage(unitID, raw + amount * CONVERSION_RATE)
+					info.amount = info.amount - amount
+					if info.amount < 0.5 then
+						DestroyFeature(featureID)
+						break
+					end
 				end
 			end
 		end

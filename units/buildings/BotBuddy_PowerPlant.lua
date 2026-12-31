@@ -2,8 +2,8 @@ local BotBuddy_PowerPlant = Building:New{
 	name              	= "Militia Power Plant",
 	description         = "Base Power Supply",
 	objectName			= "BotBuddy/BotBuddy_PowerPlant.s3o",
-	maxDamage           = 8000,
-	mass                = 10000,
+	maxDamage           = 4000,
+	mass                = 6000,
 
 	collisionVolumeType = "box",
 	collisionVolumeScales = [[54 32 54]],

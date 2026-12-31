@@ -2,8 +2,8 @@ local BotBuddy_Factory = Building:New{
 	name              	= "Militia Factory",
 	description         = "Production Facility",
 	objectName			= "BotBuddy/BotBuddy_Factory.s3o",
-	maxDamage           = 10000,
-	mass                = 10000,
+	maxDamage           = 3000,
+	mass                = 3000,
 
 	collisionVolumeType = "box",
 	collisionVolumeScales = [[54 44 50]],

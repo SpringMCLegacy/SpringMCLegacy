@@ -2,8 +2,8 @@ local BotBuddy_Yard = Building:New{
 	name              	= "Militia Repair Yard",
 	description         = "Vehicle Repair Facility",
 	objectName			= "BotBuddy/BotBuddy_Yard.s3o",
-	maxDamage           = 8000,
-	mass                = 8000,
+	maxDamage           = 5000,
+	mass                = 5000,
 
 	collisionVolumeType = "box",
 	collisionVolumeScales = [[54 24 54]],

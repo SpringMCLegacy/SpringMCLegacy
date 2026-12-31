@@ -439,6 +439,9 @@ for name, ud in pairs(UnitDefs) do
 			if weapNameL == "ams" or weapNameL == "lams" then
 				weapon.maxangledif = 360
 				ud.description = ud.description .. " \255\230\160\016[AMS]"
+			elseif weapNameL == "lab" then -- against orbital strikes and Cruise Missiles
+				weapon.maxangledif = 360
+				ud.description = ud.description .. " \255\255\096\064[LAB]"
 			elseif weapNameL == "narc" then
 				weapon.onlytargetcategory = "narctag"			
 				ud.description = ud.description .. " \255\255\255\001[NARC]"
@@ -540,10 +543,6 @@ for name, ud in pairs(UnitDefs) do
 		ud.levelground = false
 	elseif cp.baseclass == "aero" and not cp.dropship then
 		table.insert(AEROCON_BUILDOPTIONS, name)
-		if VALID_SIDES[side] and not cp.unlocklevel then -- aerofighters, but not the Avenger
-			cp.needsoutpost = "outpost_aircon" -- where they are launched from
-			table.insert(DROPZONE_BUILDOPTIONS[side], name)
-		end
 		if AERO_SIZE_TEST and not cp.spawnattarget and ud.objectname and ud.objectname:lower():find("^aero/") then
 			local small = ud.objectname:gsub("%.[sS]3[oO]$", "_s66.s3o")
 			if VFS.FileExists("objects3d/" .. small, VFS.ZIP) then
@@ -628,13 +627,13 @@ if VALID_SIDES["mc"] then
 	end
 end
 
--- Bot Buddy's turrets are the standard deployable turrets (not the heavy ones, not TAG) without their
--- drop base: the same weapons and stats, with a model that sits on units/buildings/BotBuddy_Turret.lua.
+-- Bot Buddy's turrets are the deployable turrets (not TAG) without their drop base: the same weapons and
+-- stats, with a model that sits on units/buildings/BotBuddy_Turret.lua or, the heavy ones, BotBuddy_HeavyTurret.lua.
 -- customparams.mounted makes Turret.lua skip the drop from orbit.
 local mountedTurrets = {}
 for name, ud in pairs(UnitDefs) do
 	local cp = ud.customparams
-	if cp and cp.baseclass == "turret" and tonumber(cp.slotcost) == 1 and name ~= "turret_tag" then
+	if cp and cp.baseclass == "turret" and name ~= "turret_tag" then
 		mountedTurrets[name] = ud
 	end
 end
@@ -642,12 +641,13 @@ for name, source in pairs(mountedTurrets) do
 	local ud = {}
 	table.copy(source, ud)
 	ud.unitname = "botbuddy_" .. name
-	ud.name = "Militia Turret"
+	local heavy = tonumber(source.customparams.slotcost) == 2
+	ud.name = heavy and "Militia Heavy Turret" or "Militia Turret"
 	ud.icontype = "building_turret"
 	ud.objectname = "BotBuddy/Turret/BotBuddy_" .. name:gsub("^t", "T") .. ".s3o"
 	ud.buildpic = source.buildpic or (name .. ".png")
 	ud.footprintx, ud.footprintz = 2, 2
-	ud.collisionvolumescales = "16 14 18"
+	ud.collisionvolumescales = heavy and "28 20 32" or "16 14 18"
 	ud.collisionvolumeoffsets = "0 0 0"
 	ud.cantbetransported = true
 	ud.customparams.mounted = true

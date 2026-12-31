@@ -1,10 +1,12 @@
 local Salvager = Support:New{
 	name              	= "Salvager",
-	description         = "Support Vehicle - Gradually removes salvage from wrecks and deposits it at the salvage yard.",
+	description         = "Support Vehicle - Collects salvage from the battlefield for the Militia, and brings it to its player's Salvage Yard or to a Repair Yard.",
 	trackWidth			= 25,--width to render the decal
 	
 	builder 			= true,
 	canReclaim 			= true,
+	-- Only the Militia makes these (LuaRules/Gadgets/ai_botBuddy.lua). Without customParams.needsoutpost
+	-- the Dropship doesn't sell them, and they use no tonnage and no support slot
 	--canResurrect 		= true,
 	canRestore			= false,
 	canRepair			= false,
@@ -16,7 +18,6 @@ local Salvager = Support:New{
 	--},
 
 	customparams = {
-		needsoutpost	= "outpost_salvageyard", -- can only be ordered while the team has one, see outpost_dropZone.lua
 		tonnage			= 60,
 		variant         = "",
 		speed			= 50,

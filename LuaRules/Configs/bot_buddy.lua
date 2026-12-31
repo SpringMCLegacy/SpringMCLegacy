@@ -16,7 +16,7 @@ return {
 	start = {
 		metal = 1900,
 		cbills = 20000,
-		excavators = 2,
+		excavators = 3,
 		hqDistance = 110, -- gap between the beacon's capture circle and the middle of the HQ
 	},
 	respawnDelay = 180, -- seconds after losing its last HQ, Factory and Excavator until a Buddy whose
@@ -69,8 +69,12 @@ return {
 			radius = 170, -- how close a vehicle has to park
 		},
 		turret = { -- a foundation with one of the standard deployable turrets on it, see "turrets"
-			unit = "botbuddy_turret", metal = 260, time = 30, power = {5, 5, 5}, max = 14, perBase = 6,
+			unit = "botbuddy_turret", metal = 200, time = 22, power = {4, 4, 4}, max = 6, perBase = 3,
 			upgradeMetal = {}, upgradeTime = {}, -- the model has no upgrades
+		},
+		heavyturret = { -- a bigger one for the heavy turrets, see "turrets.heavy"
+			unit = "botbuddy_heavyturret", metal = 600, time = 50, power = {10, 10, 10}, max = 5, perBase = 5,
+			upgradeMetal = {}, upgradeTime = {},
 		},
 	},
 	powerMargin = 0.2,
@@ -83,7 +87,7 @@ return {
 		after = 3, -- minutes before the first new base
 		pause = 60, -- seconds between finishing one HQ and starting on the next
 		claim = 1700, -- a beacon with one of our HQs this close has its base already
-		build = {"turret", "powerplant", "yard", "factory", "turret", "refinery", "turret", "silo", "turret"},
+		build = {"turret", "powerplant", "yard", "factory", "turret", "refinery", "silo", "turret"},
 	},
 
 	-- TURRETS -----------------------------------------------------------------------------------
@@ -98,9 +102,19 @@ return {
 			{unit = "botbuddy_turret_ac2", first = 2, every = 4, everyAir = 3}, -- against aircraft
 			{unit = "botbuddy_turret_ams", first = 6, every = 6, everyAir = 6}, -- against missiles
 		},
-		-- how many a Buddy wants per minute of play, on top of two: that many before it builds anything but the
-		-- basics, and that many in all (more if there is metal to spare)
-		first = 0.5, perMinute = 1.0,
+		early = {1, 3}, -- wanted right after the first Power Plant and two Extractors / once there is a Factory and a Refinery
+		perMinute = 0.25, -- that many more per minute of play before anything but the basics
+		-- on the big platform, the same guns as the players' heavy turrets. Each list is a goal for every base
+		heavy = {
+			after = 12, -- minutes before the first one
+			every = {"botbuddy_hturret_ada", "botbuddy_hturret_lams"},
+			-- bases that enemies on the ground came close to in the last frontTime seconds
+			front = {"botbuddy_hturret_sniper", "botbuddy_hturret_arrow", "botbuddy_hturret_sniper"},
+			frontTime = 900, frontDistance = 1700,
+			faction = false, -- "botbuddy_hturret_" = one of the faction's own as well (fs, dc, fw, cc, la)
+			air = {}, -- more once enemy aircraft have been seen
+			late = {}, lateAfter = 20, -- more after that many minutes
+		},
 		-- what they are put next to: a higher number gets one sooner. Halved for every turret already there
 		protect = {hq = 3, factory = 2.5, refinery = 1.6, powerplant = 1.4, yard = 1.2, silo = 1, extractor = 1.3,
 			beacon = 3.5}, -- one its player holds
@@ -114,13 +128,31 @@ return {
 	-- EXCAVATORS --------------------------------------------------------------------------------
 	excavator = {
 		unit = "excavator", metal = 220, time = 22,
-		min = 2, max = 7, perExtractors = 3, -- one more for every 3 extractors, and one for every base after the first
+		min = 3, max = 8, perExtractors = 3, -- one more for every 3 extractors, and one for every base after the first
 		park = 18, -- drives up to this far from the edge of the building, so the shovel touches it...
 		reach = 24, -- ...and starts work from here
 		farReach = 60, -- good enough if something is in the way
 		repairRate = 1.2, -- percent per second when patching up a building
+		helpShare = 0.34, -- share of the Excavators (at least one) that may repair the players' Outposts and turrets
+		                  -- at the same time. Only once none of the Militia's own buildings needs it. 0 = never
 		hqTime = 75, -- seconds for the HQ to put one together when there is no Factory left
 		fleeTime = 10, -- seconds it runs home for after being shot at
+	},
+
+	-- SALVAGERS ---------------------------------------------------------------------------------
+	-- Made by a Factory for the C-Bills in their unit file. They break down wrecks, pick up Salvage piles and
+	-- take it all to their player's Salvage Yard, or to one of the Militia's Repair Yards if there is none
+	salvager = {
+		unit = "salvager", max = 4,
+		perSource = 3, -- one for every so many piles and wrecks within reach
+		minArmy = 5, -- combat vehicles a Buddy wants to have first
+		cbills = {3000, 5500}, -- what a full load earns at a Repair Yard, a different amount each time (times Militia Income)
+		full = 0.9, -- goes back with this share of a load, or with less once there is nothing more nearby...
+		nearby = 1500, -- ...this close to it
+		range = 5000, -- furthest from the yard it brings the salvage to
+		danger = 1100, -- leaves salvage alone while enemies are this close to it
+		unload = 70, -- how close it has to get to the edge of a Salvage Yard
+		retry = 60, -- seconds it leaves something alone that it could not get to
 	},
 
 	-- BASE LAYOUT (elmos) -----------------------------------------------------------------------

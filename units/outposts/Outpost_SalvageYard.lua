@@ -1,12 +1,10 @@
 local Outpost_SalvageYard = Outpost:New{
 	name              	= "Salvage Processing Yard",
 	iconType			= "outpost_salvageyard",
-	description         = "A facility for processing battlefield salvage via automated Salvagers",
+	description         = "A facility for processing the battlefield salvage that the Militia's Salvagers bring in",
 	maxDamage           = 10000,
 	mass                = 9000,
 	buildCostMetal      = 7200,
-	
-	harvestStorage		= 20000,
 	
 	--[[builder				= true,
 	canResurrect		= true,

@@ -7,8 +7,8 @@ local BotBuddy_Extractor = Building:New{
 	name              	= "Militia Extractor",
 	description         = "Resource Extractor",
 	objectName			= "BotBuddy/BotBuddy_Extractor.s3o",
-	maxDamage           = 5000,
-	mass                = 5000,
+	maxDamage           = 2000,
+	mass                = 2000,
 
 	footprintX			= 3,
 	footprintZ 			= 3,
