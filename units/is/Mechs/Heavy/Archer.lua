@@ -29,20 +29,20 @@ local ARC2R = Archer:New{
 		[4] = {
 			name	= "MBL",
 		},
-		[5] = {
-			name	= "MBL",
-		},
-		[6] = {
-			name	= "MBL",
-			SlaveTo = 5,
-		},
+		--[5] = {
+		--	name	= "MBL",
+		--},
+		--[6] = {
+		--	name	= "MBL",
+		--	SlaveTo = 5,
+		--},
 	},
 		
 	customparams = {
 		variant			= "ARC-2R",
 		speed			= 60,
 		price			= 14770,
-		heatlimit 		= 10,
+		heatlimit 		= 12,--2 added in return for removing 2 MBL
 		armor			= 13,
 		maxammo 		= {lrm = 4},
     },
