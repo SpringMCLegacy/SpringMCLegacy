@@ -1,9 +1,9 @@
 local resources = {
 	{ --center
-		x = 4230,
-		z = 3750,
+		x = 4262,
+		z = 3792,
 		feature = nil,
-		radiusmult = 2.5,
+		radiusmult = 1,
 		points = 0,	
 	},
 	{ --west plateau
@@ -57,12 +57,49 @@ local starts = {
 		x = 2253,
 		z = 433,
 		alwaysbeacon = 1,
+		radiusmult = 0.75,
 	},
 	[1] = { -- teamID 2
 		x = 6636,
 		z = 7700,
 		alwaysbeacon = 1,
+		radiusmult = 0.75,
 	},
 }
 
-return resources, temps, starts
+local camps = {
+	{
+		x = 2848,
+		z = 6802,
+	},
+	{
+		x = 2114,
+		z = 5418,
+	},
+	{
+		x = 7631,
+		z = 7461,
+	},
+	{
+		x = 359,
+		z = 433,
+	},
+	{
+		x = 2132,
+		z = 1803,
+	},
+	{
+		x = 5406,
+		z = 6223,
+	},
+	{
+		x = 6323,
+		z = 3811,
+	},
+	{
+		x = 5668,
+		z = 1491,
+	},
+}
+
+return resources, temps, starts, camps

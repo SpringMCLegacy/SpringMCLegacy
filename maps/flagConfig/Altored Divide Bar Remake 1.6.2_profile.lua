@@ -49,10 +49,12 @@ local starts = {
 	[0] = {
 		x = 866,
 		z = 1171,
+		alwaysbeacon = true,
 	},
 	[1] = {
 		x = 7371,
 		z = 7104,
+		alwaysbeacon = true,
 	},
 	[2] = {
 		x = 7329,
