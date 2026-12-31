@@ -296,9 +296,7 @@ local THREAT_RADIUS_MULT = 2 -- enemies within this many cap radii of our beacon
 local FOCUS_RADIUS = 700 -- GUESS: lance picks a shared target among visible enemies this close to its centre
 local FLANK_DISTANCE = 500 -- GUESS: a second lance on the same beacon swings this far to the side
 local FLANK_COMMIT = 700 -- GUESS: within this distance of the beacon the flanking lance goes straight in
-local PUSH_STRIKE_RANGE = 1200 -- GUESS: call a strike when an attacking lance is this close to its beacon
-local PUSH_STRIKE_MIN_ENEMIES = 2 -- GUESS: ...and at least this many visible enemies are clustered there
-local STRIKE_CLUSTER_RADIUS = 400 -- GUESS: radius used to find the densest enemy cluster
+local PUSH_STRIKE_RANGE = 2000 -- GUESS: uplink strikes favour a beacon once an attacking lance is this close to it (they take 16 s to land)
 local RETREAT_REJOIN_HP = 0.8 -- GUESS: retreating mechs rejoin at 80% health
 local RETREAT_MAX_TIME = 75 * 30 -- GUESS: or after 75s, healed or not
 local SCOUT_MIN_ARMY = 5 -- GUESS: only spare a roaming scout once the team has this many mechs
@@ -558,7 +556,6 @@ local teamFormingLance = {} -- teamFormingLance[teamID] = lance still gathering 
 local retreating = {} -- retreating[unitID] = frame the retreat started
 local beaconGuards = {} -- beaconGuards[unitID] = true for slow mechs parked on a beacon
 local teamScout = {} -- teamScout[teamID] = unitID of the roaming scout
-local teamLastPushStrike = {} -- teamLastPushStrike[teamID] = frame
 
 local function NewLance(teamID)
 	local lance = {
@@ -1404,7 +1401,6 @@ local function TeamFocusTarget(teamID)
 	end
 end
 
--- Uplink strike at a point, used to support pushes. Banker/Veteran only cheat in the shortfall.
 -- Strikes are picked by weight from what the uplink has unlocked, in upgrade order. The commands are
 -- looked up by name: their place in the uplink's menu moves when other gadgets add or remove buttons.
 TAC.UPLINK_STRIKES = {
@@ -1414,7 +1410,7 @@ TAC.UPLINK_STRIKES = {
 }
 TAC.UPLINK_UPGRADES = {"PERK_UPLINK_2", "PERK_UPLINK_3"} -- [current level] = upgrade to buy next
 
--- returns the command ID and price of a strike, or nil if there is none this team can pay for
+-- returns a strike as {name, cmdID, cost}, or nil if there is none this team can pay for
 TAC.PickStrike = function(uplinkID, teamID)
 	local level = (GG.uplinkLevels and GG.uplinkLevels[uplinkID]) or 1
 	local cBills = GG.GetTeamResource(teamID, "cbills")
@@ -1425,60 +1421,326 @@ TAC.PickStrike = function(uplinkID, teamID)
 		local cost = cmdID and GG.CommandCosts[cmdID]
 		if cost and (difficulty > 1 or cBills >= cost) then -- Banker/Veteran cheat in the shortfall
 			total = total + strike.weight
-			options[#options + 1] = {cmdID, cost, total}
+			options[#options + 1] = {name = strike.cmd, cmdID = cmdID, cost = cost, total = total}
 		end
 	end
 	local roll = math.random() * total
 	for _, option in ipairs(options) do
-		if roll <= option[3] then return option[1], option[2] end
+		if roll <= option.total then return option end
 	end
 end
 
-local function StrikeAt(teamID, x, z)
-	local frame = Spring.GetGameFrame()
-	local canFire = GG.artyCanFire and GG.artyCanFire[teamID]
-	if not canFire or canFire > frame then return false end
-	for uplinkID in pairs(teamOutpostIDs[teamID]["OUTPOST_UPLINK"]) do
-		if Spring.ValidUnitID(uplinkID) and not Spring.GetUnitIsDead(uplinkID) then
-			local cmdID, cost = TAC.PickStrike(uplinkID, teamID)
-			if cmdID then
-				local cBills = GG.GetTeamResource(teamID, "cbills")
-				if cBills < cost then
-					if difficulty > 1 then
-						GG.ChangeTeamResource(teamID, "cbills", cost - cBills)
-					else
-						return false
+-- Uplink strikes: the picker below looks for the best place on the whole map, near a beacon or not. It only
+-- uses what the allyteam knows: what it sees, has on radar, or saw a moment ago (TAC.strikeContacts).
+-- Each candidate spot is worth the C-Bills of enemy units the strike should destroy there, less our own.
+TAC.STRIKE_TICK = 4 * 30 -- how often a ready uplink looks for a target
+TAC.STRIKE_BAR = 8000 -- GUESS: C-Bills of expected damage that make a strike worthwhile as soon as it is ready...
+TAC.STRIKE_BAR_MIN = 0.5 -- GUESS: ...falling to this share of it...
+TAC.STRIKE_PATIENCE = 120 * 30 -- GUESS: ...after this long without a target that good
+TAC.STRIKE_SPOTS = 15 -- how many candidate spots get the full calculation
+TAC.STRIKE_MEMORY = 20 * 30 -- GUESS: mobile units that dropped out of sight are remembered this long
+TAC.STRIKE_LEAD = 16 -- seconds from the order to the middle of the bombardment (10 s delay, fall, 3 salvos)
+TAC.STRIKE_FRIENDLY = 1.5 -- GUESS: C-Bills of our own units count this much more than the enemy's
+TAC.STRIKE_FALLOFF = 0.6 -- average share of a shell's damage across its area of effect
+TAC.STRIKE_LASER_ON_TARGET = 0.6 -- GUESS: share of the laser's burn that lands on its targets, not between them
+TAC.STRIKE_PUSH_BONUS = 1.5 -- GUESS: enemies at a beacon one of our lances is about to attack
+TAC.STRIKE_DEFEND_BONUS = 1.3 -- GUESS: enemies around a beacon of ours
+TAC.STRIKE_REPEAT = 0.2 -- GUESS: enemies already under a strike of our side
+TAC.STRIKE_WORTH = { -- GUESS: value beyond the price, for units that hurt us from afar or run the enemy's economy
+	outpost_uplink = 1.75, outpost_c3array = 1.4, outpost_mechbay = 1.3, outpost_artillery = 1.2,
+	botbuddy_hq = 1.5, botbuddy_factory = 1.3,
+}
+-- shots and salvos are artyWeaponInfo's in outpost_uplink.lua
+TAC.STRIKE_SHELLS = {
+	CMD_UPLINK_NAC   = {weapon = WeaponDefNames["nac10"].id, shots = 15, area = "uplink_nac"},
+	CMD_UPLINK_NPPCC = {weapon = WeaponDefNames["nppc"].id, shots = 15, area = "uplink_nppc", pullIn = 0.6}, -- aimed this many AoE radii inside the rim
+	CMD_UPLINK_NL    = {weapon = WeaponDefNames["nl45"].id, laser = true, area = "uplink_nl"},
+}
+TAC.STRIKE_AREAS = VFS.Include("LuaRules/Configs/uplink_strikes.lua", nil, VFS.ZIP)
+TAC.strikeContacts = {} -- [allyTeam][unitID] = what we know of an enemy unit
+TAC.strikesFalling = {} -- [allyTeam] = {{x, z, radius, untilFrame}, ...}
+TAC.strikePlan = {} -- [teamID] = {name, cmdID, cost}, the strike picked for the next target
+
+-- C-Bill value of a unit as a strike target, or nil for what a strike can't or needn't hit
+TAC.StrikeValue = function(unitDefID)
+	local ud = UnitDefs[unitDefID]
+	local class = ud.customParams.baseclass
+	if ud.canFly or ud.customParams.dropship
+	or not (class == "mech" or class == "vehicle" or class == "infantry" or class == "outpost" or class == "turret" or class == "building") then
+		return nil
+	end
+	return ud.metalCost * (TAC.STRIKE_WORTH[ud.name] or 1)
+end
+
+-- Refresh what an allyteam knows of enemy ground units
+TAC.UpdateStrikeContacts = function(teamID, myAlly, frame)
+	local contacts = TAC.strikeContacts[myAlly]
+	if not contacts then
+		contacts = {}
+		TAC.strikeContacts[myAlly] = contacts
+	end
+	local radarError = Spring.GetRadarErrorParams(myAlly) or 0
+	for _, unitID in ipairs(Spring.GetAllUnits()) do
+		local los = Spring.IsUnitInLos(unitID, myAlly)
+		if los or Spring.IsUnitInRadar(unitID, myAlly) then
+			local unitDefID = Spring.GetUnitDefID(unitID)
+			local value = TAC.StrikeValue(unitDefID)
+			local unitTeam = Spring.GetUnitTeam(unitID)
+			if not value or Spring.GetUnitIsDead(unitID) or Spring.GetUnitTransporter(unitID)
+			or unitTeam == Spring.GetGaiaTeamID() or Spring.AreTeamsAllied(unitTeam, teamID) then
+				contacts[unitID] = nil
+			else
+				local x, _, z = Spring.GetUnitPosition(unitID)
+				if not los then -- the radar blip, not the unit
+					local ex, _, ez = Spring.GetUnitPosErrorParams(unitID, myAlly)
+					x, z = x + (ex or 0) * radarError, z + (ez or 0) * radarError
+				end
+				local c = contacts[unitID]
+				if not c or c.unitDefID ~= unitDefID then
+					c = {unitDefID = unitDefID, value = value, static = not UnitDefs[unitDefID].canMove, vx = 0, vz = 0, pace = 0,
+						health = UnitDefs[unitDefID].health}
+					contacts[unitID] = c
+				elseif frame > c.frame and not c.static then
+					-- smoothed drift in elmos per second: a mech circling in a fight hardly drifts, one on the march does
+					local dt = (frame - c.frame) / 30
+					local new = c.tracked and 0.4 or 1
+					c.vx = (1 - new) * c.vx + new * (x - c.x) / dt
+					c.vz = (1 - new) * c.vz + new * (z - c.z) / dt
+					c.pace = (1 - new) * c.pace + new * Dist2D(x, z, c.x, c.z) / dt -- how much it moves about, wherever to
+					c.tracked = true
+				end
+				c.x, c.z, c.frame, c.los = x, z, frame, los
+				if los then c.health = Spring.GetUnitHealth(unitID) or c.health end
+			end
+		end
+	end
+	for unitID, c in pairs(contacts) do -- outposts and turrets stay visible once found
+		if frame - c.frame > (c.static and 0 or TAC.STRIKE_MEMORY) then contacts[unitID] = nil end
+	end
+	return contacts
+end
+
+-- a contact we could see is gone for certain; others are only forgotten in time
+TAC.StrikeContactDied = function(unitID)
+	for _, contacts in pairs(TAC.strikeContacts) do
+		if contacts[unitID] and contacts[unitID].los then contacts[unitID] = nil end
+	end
+end
+
+-- damage one unit can expect from a shell strike of this radius, at distance d from its centre
+TAC.StrikeDamage = function(strike, radius, d, unitDefID)
+	local wd = WeaponDefs[strike.weapon]
+	local aoe = wd.damageAreaOfEffect -- a radius
+	local spread = math.max(1, radius - (strike.pullIn or 0) * aoe)
+	local inside = math.max(0, math.min(1, (spread + aoe - d) / (2 * aoe)))
+	local hits = strike.shots * math.min(1, (aoe / spread) ^ 2) * inside
+	return hits * TAC.STRIKE_FALLOFF * (wd.damages[UnitDefs[unitDefID].armorType] or wd.damages[0])
+end
+
+-- a destroyed unit is worth its full value, a damaged one less than its share
+TAC.StrikeGain = function(value, damage, health)
+	local share = math.min(1, damage / math.max(1, health))
+	return value * share * (0.6 + 0.4 * share)
+end
+
+-- Expected gain of a strike at a spot. targets, friends: see FindStrike
+TAC.ScoreStrike = function(strike, x, z, radius, targets, friends)
+	local score = 0
+	if strike.laser then -- burns the outposts and turrets in the circle one after the other
+		local wd = WeaponDefs[strike.weapon]
+		local burn = wd.damages[0] * TAC.STRIKE_LASER_ON_TARGET
+		local inside = {}
+		for _, t in ipairs(targets) do
+			if t.static and t.order and Dist2D(x, z, t.x, t.z) < radius then inside[#inside + 1] = t end
+		end
+		table.sort(inside, function(a, b)
+			if a.order ~= b.order then return a.order < b.order end -- the order outpost_uplink.lua takes them in
+			return a.id < b.id
+		end)
+		for _, t in ipairs(inside) do
+			score = score + TAC.StrikeGain(t.value, burn, t.health)
+			burn = math.max(0, burn - t.health)
+		end
+		if score == 0 then return 0 end
+	else
+		for _, t in ipairs(targets) do
+			local d = Dist2D(x, z, t.x, t.z)
+			if d < radius + 300 then
+				-- the further it may have wandered by then, the less likely it is still in the circle
+				local chance = radius * radius / (radius * radius + t.unsure * t.unsure)
+				score = score + chance * TAC.StrikeGain(t.value, TAC.StrikeDamage(strike, radius, d, t.unitDefID), t.health)
+			end
+		end
+		if score == 0 then return 0 end
+	end
+	for _, f in ipairs(friends) do
+		local d = math.min(Dist2D(x, z, f.x, f.z), Dist2D(x, z, f.mx, f.mz), Dist2D(x, z, f.ex, f.ez))
+		if d < radius + 300 then
+			local damage
+			if strike.laser then
+				damage = d < radius + 225 and f.health * 0.5 or 0
+			else
+				damage = TAC.StrikeDamage(strike, radius, d, f.unitDefID)
+			end
+			score = score - TAC.STRIKE_FRIENDLY * TAC.StrikeGain(f.value, damage, f.health)
+		end
+	end
+	return score
+end
+
+-- the best spot for a strike: x, z, radius, score
+TAC.FindStrike = function(teamID, myAlly, strike, contacts, frame)
+	-- beacons our lances are about to attack, and our own
+	local pushes = {}
+	for allyTeamID in pairs(AI_TEAMS) do
+		if Spring.AreTeamsAllied(allyTeamID, teamID) then
+			for _, lance in ipairs(teamLances[allyTeamID] or EMPTY_TABLE) do
+				if lance.state == "attack" and lance.count > 0 and lance.lastCX and lance.target and Spring.ValidUnitID(lance.target) then
+					local bx, _, bz = Spring.GetUnitPosition(lance.target)
+					if Dist2D(lance.lastCX, lance.lastCZ, bx, bz) < PUSH_STRIKE_RANGE then
+						pushes[#pushes + 1] = {x = bx, z = bz}
 					end
 				end
-				x, z = ScatterPoint(x, z)
-				Spring.GiveOrderToUnit(uplinkID, cmdID, {x, Spring.GetGroundHeight(x, z), z}, EMPTY_TABLE)
-				teamLastPushStrike[teamID] = frame
-				return true
 			end
 		end
 	end
-	return false
+	local ours = GetBeaconsFor(teamID)
+
+	-- a strike already on its way
+	local falling = TAC.strikesFalling[myAlly] or EMPTY_TABLE
+	for i = #falling, 1, -1 do
+		if falling[i].untilFrame < frame then table.remove(falling, i) end
+	end
+
+	local lead = TAC.STRIKE_LEAD
+	local targets = {}
+	for unitID, c in pairs(contacts) do
+		local t = {id = unitID, unitDefID = c.unitDefID, health = c.health, static = c.static, value = c.value, x = c.x, z = c.z, unsure = 0}
+		if c.static then
+			local class = UnitDefs[c.unitDefID].customParams.baseclass
+			t.order = class == "outpost" and 1 or class == "turret" and 2 or nil -- the laser takes nothing else for a target
+		else
+			local ahead = lead + (frame - c.frame) / 30
+			local dx, dz = c.vx * ahead, c.vz * ahead
+			t.x = math.max(0, math.min(Game.mapSizeX, c.x + dx))
+			t.z = math.max(0, math.min(Game.mapSizeZ, c.z + dz))
+			t.unsure = (0.3 * math.sqrt(c.vx * c.vx + c.vz * c.vz) + 0.35 * c.pace) * ahead + 10 * (frame - c.frame) / 30 -- GUESS
+		end
+		local bonus = 1
+		for _, b in ipairs(ours) do
+			if Dist2D(t.x, t.z, b.x, b.z) < BeaconCapRadius(b.id) * THREAT_RADIUS_MULT then bonus = TAC.STRIKE_DEFEND_BONUS break end
+		end
+		for _, b in ipairs(pushes) do
+			if Dist2D(t.x, t.z, b.x, b.z) < PUSH_STRIKE_RANGE * 0.4 then bonus = TAC.STRIKE_PUSH_BONUS break end
+		end
+		for _, s in ipairs(falling) do
+			if Dist2D(t.x, t.z, s.x, s.z) < s.radius then bonus = bonus * TAC.STRIKE_REPEAT break end
+		end
+		t.value = t.value * bonus
+		targets[#targets + 1] = t
+	end
+	if #targets == 0 then return end
+	table.sort(targets, function(a, b) return a.id < b.id end) -- pairs() order must not decide anything
+
+	local friends = {}
+	for _, allyTeamID in ipairs(Spring.GetTeamList(myAlly)) do
+		for _, unitID in ipairs(Spring.GetTeamUnits(allyTeamID)) do
+			local unitDefID = Spring.GetUnitDefID(unitID)
+			local value = TAC.StrikeValue(unitDefID)
+			if value and not Spring.GetUnitTransporter(unitID) then
+				local x, _, z = Spring.GetUnitPosition(unitID)
+				local vx, _, vz = Spring.GetUnitVelocity(unitID) -- elmos per frame
+				vx, vz = (vx or 0) * 30 * lead, (vz or 0) * 30 * lead
+				friends[#friends + 1] = {unitDefID = unitDefID, value = value, health = Spring.GetUnitHealth(unitID) or 1,
+					x = x, z = z, mx = x + vx / 2, mz = z + vz / 2, ex = x + vx, ez = z + vz} -- now, half way and as it lands
+			end
+		end
+	end
+
+	-- roughly where the value is: the best few spots get a proper look
+	local seeds, tried = {}, {}
+	for _, seed in ipairs(targets) do
+		local cell = math.floor(seed.x / 200) .. "," .. math.floor(seed.z / 200)
+		if not tried[cell] and (not strike.laser or seed.order) then
+			tried[cell] = true
+			seed.rough = 0
+			for _, t in ipairs(targets) do
+				if (seed.x - t.x) ^ 2 + (seed.z - t.z) ^ 2 < 160000 then
+					seed.rough = seed.rough + t.value * 160000 / (160000 + t.unsure * t.unsure)
+				end
+			end
+			seeds[#seeds + 1] = seed
+		end
+	end
+	table.sort(seeds, function(a, b)
+		if a.rough ~= b.rough then return a.rough > b.rough end
+		return a.id < b.id
+	end)
+
+	-- try each of them, and the centre of value of the group around it, with a few sizes of circle
+	local area = TAC.STRIKE_AREAS[strike.area]
+	local radii = {area.minRadius, (area.minRadius + area.maxRadius) / 2, area.maxRadius}
+	local bestX, bestZ, bestRadius, bestScore
+	for i = 1, math.min(#seeds, TAC.STRIKE_SPOTS) do
+		local seed = seeds[i]
+		for _, radius in ipairs(radii) do
+			local sx, sz, sum = 0, 0, 0
+			for _, t in ipairs(targets) do
+				if Dist2D(seed.x, seed.z, t.x, t.z) < radius then
+					sx, sz, sum = sx + t.x * t.value, sz + t.z * t.value, sum + t.value
+				end
+			end
+			if sum > 0 then
+				local x, z = sx / sum, sz / sum
+				local score = TAC.ScoreStrike(strike, x, z, radius, targets, friends)
+				if not bestScore or score > bestScore then
+					bestX, bestZ, bestRadius, bestScore = x, z, radius, score
+				end
+			end
+			local score = TAC.ScoreStrike(strike, seed.x, seed.z, radius, targets, friends)
+			if not bestScore or score > bestScore then
+				bestX, bestZ, bestRadius, bestScore = seed.x, seed.z, radius, score
+			end
+		end
+	end
+	return bestX, bestZ, bestRadius, bestScore
 end
 
--- centre of the densest visible enemy cluster near a point
-local function EnemyClusterNear(teamID, myAlly, x, z, radius)
-	local enemies = VisibleEnemiesNear(teamID, myAlly, x, z, radius)
-	if #enemies < PUSH_STRIKE_MIN_ENEMIES then return nil end
-	local bestX, bestZ, bestN
-	for _, unitID in ipairs(enemies) do
-		local ux, _, uz = Spring.GetUnitPosition(unitID)
-		local n, sx, sz = 0, 0, 0
-		for _, other in ipairs(enemies) do
-			local ox, _, oz = Spring.GetUnitPosition(other)
-			if Dist2D(ux, uz, ox, oz) < STRIKE_CLUSTER_RADIUS then
-				n, sx, sz = n + 1, sx + ox, sz + oz
-			end
-		end
-		if not bestN or n > bestN then
-			bestX, bestZ, bestN = sx / n, sz / n, n
-		end
+-- Called every TAC.STRIKE_TICK. Banker/Veteran only cheat in the shortfall of a strike they fire.
+TAC.UplinkStrike = function(teamID, frame)
+	local uplinkID
+	for unitID in pairs(teamOutpostIDs[teamID]["OUTPOST_UPLINK"]) do
+		if Spring.ValidUnitID(unitID) and not Spring.GetUnitIsDead(unitID) then uplinkID = unitID break end
 	end
-	if bestN and bestN >= PUSH_STRIKE_MIN_ENEMIES then return bestX, bestZ end
+	if not uplinkID then return end
+	local myAlly = select(6, Spring.GetTeamInfo(teamID))
+	local contacts = TAC.UpdateStrikeContacts(teamID, myAlly, frame) -- also while cooling down, to know who is moving where
+	local readyFrame = GG.artyCanFire and GG.artyCanFire[teamID]
+	if not readyFrame or readyFrame > frame then return end
+
+	-- stay with one kind of strike until it is fired, so waiting for a target doesn't change the mix
+	local cBills = GG.GetTeamResource(teamID, "cbills")
+	local plan = TAC.strikePlan[teamID]
+	if not plan or (difficulty == 1 and cBills < plan.cost) then
+		plan = TAC.PickStrike(uplinkID, teamID)
+		TAC.strikePlan[teamID] = plan
+		if not plan then return end
+	end
+	local x, z, radius, score = TAC.FindStrike(teamID, myAlly, TAC.STRIKE_SHELLS[plan.name], contacts, frame)
+	local waited = math.min(1, (frame - readyFrame) / TAC.STRIKE_PATIENCE)
+	if not score or score < TAC.STRIKE_BAR * (1 - (1 - TAC.STRIKE_BAR_MIN) * waited) then
+		if TAC.STRIKE_SHELLS[plan.name].laser and (score or 0) <= 0 then
+			TAC.strikePlan[teamID] = nil -- no outpost or turret in reach of the laser: something else
+		end
+		return
+	end
+	if cBills < plan.cost then GG.ChangeTeamResource(teamID, "cbills", plan.cost - cBills) end
+	x, z = ScatterPoint(x, z) -- human-like imperfect aim (none on Veteran)
+	--Spring.Echo("SmartBot strike", teamID, plan.name, math.floor(x), math.floor(z), radius, math.floor(score))
+	Spring.GiveOrderToUnit(uplinkID, plan.cmdID, {x, Spring.GetGroundHeight(x, z), z, radius}, EMPTY_TABLE)
+	TAC.strikePlan[teamID] = nil
+	TAC.strikesFalling[myAlly] = TAC.strikesFalling[myAlly] or {}
+	table.insert(TAC.strikesFalling[myAlly], {x = x, z = z, radius = radius, untilFrame = frame + 25 * 30})
 end
 
 -- fold a lance down to one mech into the nearest other active lance with room
@@ -2723,12 +2985,6 @@ local function UpdateTeamLances(teamID)
 							lance.target, lance.waypoint, lance.progressDist = nil, nil, nil
 						end
 					end
-					-- time an uplink strike with the push
-					if lance.state == "attack" and d < PUSH_STRIKE_RANGE
-						and frame - (teamLastPushStrike[teamID] or -99999) > 30 * 30 then
-						local sx, sz = EnemyClusterNear(teamID, myAlly, target.x, target.z, PUSH_STRIKE_RANGE * 0.6)
-						if sx then StrikeAt(teamID, sx, sz) end
-					end
 				elseif not target and lance.state == "attack" and not engaged then
 					-- nothing left to take: hunt the nearest enemy
 					local unitID = next(active)
@@ -3377,27 +3633,9 @@ end
 GG.RunAndJump = RunAndJump
 
 
-local function GetSpotTarget(teamID, filter)
+local function GetSpotTarget()
 	local spot
-	if teamID and filter then
-		--Spring.Echo("GetSpotTarget1", teamID, filter)
-		local enemyBeacons = {}
-		for beaconID, beaconTeamID in pairs(beaconIDs) do
-			--Spring.Echo("GST Loop", beaconID, beaconTeamID, teamID)
-			-- was beaconTeamID ~= teamID, which also hit allied beacons; check live owner's allyteam
-			local liveTeam = Spring.ValidUnitID(beaconID) and Spring.GetUnitTeam(beaconID)
-			if liveTeam and not Spring.AreTeamsAllied(liveTeam, teamID) and liveTeam ~= Spring.GetGaiaTeamID() then
-				table.insert(enemyBeacons, beaconID)
-			end
-		end
-		if #enemyBeacons > 0 then
-			spot = {}
-			local targetID = enemyBeacons[math.random(1, #enemyBeacons)]
-			--Spring.Echo("GetSpotTarget2", teamID, Spring.GetUnitTeam(targetID), filter, #enemyBeacons, targetID)
-			spot.x, _, spot.z = Spring.GetUnitPosition(targetID)
-		end
-		if not spot then return end -- no enemy-held beacon to hit
-	elseif #flagSpots > 0 then
+	if #flagSpots > 0 then
 		-- any flag, ours or theirs
 		spot = flagSpots[math.random(1, #flagSpots)]
 	end
@@ -3422,49 +3660,16 @@ local function Wander(unitID, cmd)
 	if Spring.ValidUnitID(unitID) then
 		--GG.Delay.DelayCall(Spring.GiveOrderToUnit, {unitID, CMD.MOVE_STATE, {2}, {}}, 1)
 		if cmd then
-			local x, y, z = GetSpotTarget(nil, false)
+			local x, y, z = GetSpotTarget()
 			if x then
 				GG.Delay.DelayCall(Spring.GiveOrderToUnit, {unitID, cmd, {x, y, z}, EMPTY_TABLE}, 1)
 			end
 		end
-		local x, y, z = GetSpotTarget(nil, false)
+		local x, y, z = GetSpotTarget()
 		if x then
 			GG.Delay.DelayCall(Spring.GiveOrderToUnit, {unitID, CMD.FIGHT, {x, y, z}, {"shift"}}, 1)
 		end
 	end
-end
-
-local function CallStrike(unitID, cmd, func, param1, param2)
-	if Spring.ValidUnitID(unitID) then
-		if Spring.GetUnitIsDead(unitID) or not cmd then
-			return
-		end
-		-- TODO: track enemy units rather than just spamming at beacons
-		-- in this case cmd should be passed
-		--Spring.Echo("CallStrike", unitID, cmd, func, params)
-		local params = {func(param1, param2)}
-		if params[1] == nil then return end -- no target found
-		GG.Delay.DelayCall(Spring.GiveOrderToUnit, {unitID, cmd, params, EMPTY_TABLE}, 1)
-	end
-end
-
--- Fire an uplink strike at an enemy beacon. Banker/Veteran only cheat in the
--- shortfall for a strike that is actually being fired (was: 8k + up to 360k a minute).
-local function FireUplinkStrike(unitID, cmdID, teamID, cost)
-	if not Spring.ValidUnitID(unitID) or Spring.GetUnitIsDead(unitID) or not cmdID then return end
-	local x, y, z = GetSpotTarget(teamID, true)
-	if not x then return end -- no enemy beacon to hit
-	local cBills = GG.GetTeamResource(teamID, "cbills")
-	if cBills < cost then
-		if difficulty > 1 then
-			GG.ChangeTeamResource(teamID, "cbills", cost - cBills)
-		else
-			return
-		end
-	end
-	x, z = ScatterPoint(x, z) -- human-like imperfect aim (none on Veteran)
-	y = Spring.GetGroundHeight(x, z)
-	GG.Delay.DelayCall(Spring.GiveOrderToUnit, {unitID, cmdID, {x, y, z}, EMPTY_TABLE}, 1)
 end
 
 local function CleanTeamOutPosts(teamID, outpostName, unitID)
@@ -3608,31 +3813,6 @@ local function AirconCalls(teamID)
 	end
 end
 
-local function UplinkCalls(teamID)
-	--[[if select(3, Spring.GetTeamInfo(teamID)) then -- Team is dead
-		--CleanTeamOutPosts(teamID, "OUTPOST_UPLINK")
-		return
-	end]]
-	local artyFrame = GG.artyCanFire[teamID]
-	--Spring.Echo("UplinkCalls", teamID, artyFrame, GG.artyCanFire)
-	if not artyFrame then return end -- don't bother going any further
-	for unitID in pairs(teamOutpostIDs[teamID]["OUTPOST_UPLINK"]) do
-		if not Spring.ValidUnitID(unitID) or Spring.GetUnitIsDead(unitID) then -- Uplink is dead
-			--CleanTeamOutPosts(teamID, "OUTPOST_UPLINK", unitID)
-		else
-			local cmdID, cost = TAC.PickStrike(unitID, teamID)
-			if cmdID then
-				local currFrame = Spring.GetGameFrame()
-				if artyFrame <= currFrame then
-					FireUplinkStrike(unitID, cmdID, teamID, cost)
-				else -- not ready yet, try again when it is ready
-					GG.Delay.DelayCall(FireUplinkStrike, {unitID, cmdID, teamID, cost}, artyFrame - currFrame)
-				end
-			end
-		end
-	end
-end
-
 local WAIT_TIME = 3 * 30 -- 3s (was 45s); lance mechs are re-ordered by UpdateTeamLances
 local UnitIdleCheck
 function UnitIdleCheck(unitID, unitDefID, teamID)
@@ -3667,7 +3847,6 @@ function gadget:UnitIdle(unitID, unitDefID, teamID)
 end
 
 local OUTPOST_FUNCTION_ALIASES = {
-	[AI_OUTPOST_DEFS["OUTPOST_UPLINK"]] = UplinkCalls,
 	[AI_OUTPOST_DEFS["OUTPOST_C3ARRAY"]] = Spam,
 	[AI_OUTPOST_DEFS["OUTPOST_LAUNCHER"]] = LauncherCalls,
 	[AI_OUTPOST_DEFS["OUTPOST_AIRCON"]] = AirconCalls,
@@ -3761,6 +3940,7 @@ end
 
 function gadget:UnitDestroyed(unitID, unitDefID, teamID, attackerID, attackerDefID, attackerTeam)
 	LanceOnUnitDestroyed(unitID, unitDefID, teamID, attackerTeam)
+	TAC.StrikeContactDied(unitID)
 	teamMechsNeedingBays[unitID] = nil
 	if AI_TEAMS[teamID] then
 	
@@ -3881,6 +4061,13 @@ function gadget:GameFrame(n)
 			end
 		end
 	end
+	if n % TAC.STRIKE_TICK == 25 then -- uplink strikes
+		for teamID in pairs(AI_TEAMS) do
+			if not select(3, Spring.GetTeamInfo(teamID)) then
+				TAC.UplinkStrike(teamID, n)
+			end
+		end
+	end
 	if n % 300 == 20 then -- without a mech bay: order one as soon as it can be paid for
 		for teamID in pairs(AI_TEAMS) do
 			if not select(3, Spring.GetTeamInfo(teamID)) and TAC.NeedsMechbay(teamID) and TAC.MechbayBeacon(teamID) then
@@ -3900,8 +4087,6 @@ function gadget:GameFrame(n)
 			if not select(3, Spring.GetTeamInfo(teamID)) then -- not dead
 				-- try and buy new mechs
 				Spam(teamID)
-				-- try and order artillery strikes
-				UplinkCalls(teamID)
 				-- try and order aeros & sorties
 				AirconCalls(teamID)
 				-- try and order cruise missile strikes
