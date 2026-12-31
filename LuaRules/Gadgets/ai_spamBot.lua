@@ -135,9 +135,9 @@ local function OutpostVisible(unitID, unitDefID, unitTeam, allyTeam)
 end
 
 local teamSortiesStack = {}
-local function SortieReady(teamID, cmdID)
+local function SortieReady(teamID, unitDefID)
 	if AI_TEAMS[teamID] then
-		table.insert(teamSortiesStack[teamID], cmdID)
+		table.insert(teamSortiesStack[teamID], unitDefID)
 	end
 end
 
@@ -921,8 +921,11 @@ TAC.LEG_TIME = {75, 120} -- GUESS: frames before a new leg is picked anyway (2.5
 TAC.LEG_SWING = {0.5, 1.0} -- GUESS: radians a leg swings around the target while manoeuvring
 TAC.LEG_FLIP_CHANCE = 0.35 -- GUESS: chance each new leg reverses the circling direction
 TAC.LEG_TARGET_SHIFT = 150 -- re-plan if the target has moved this far since the leg began
-TAC.JAM_PENALTY = 2.5 -- GUESS: target score penalty (x share of DPS that is jammable) for an ECM-covered target
+TAC.JAM_PENALTY = 1.5 -- GUESS: target score penalty (x share of DPS that is jammable) for an ECM-covered target
 TAC.JAM_MEMORY = 2 * 30 -- Mech.lua's MISSILE_TARGET_JAMMED counts as current for 2s
+TAC.STEALTH_PENALTY = 0.4 -- GUESS: target score penalty for a mech with its Stealth Armour on
+TAC.STEALTH_JAM_SHARE = 0.35 -- GUESS: a mech with more of its firepower in lock-on missiles keeps its radar on
+TAC.STEALTH_TIME = 10 * 30 -- GUESS: leave the Stealth Armour switch alone for 10s after using it
 TAC.COUNTER_TIME = 60 * 30 -- GUESS: after a successful defence, counter-attack for 60s
 TAC.COUNTER_MOMENTUM = 0.5 -- GUESS: extra aggression while counter-attacking
 TAC.CLEAR_RADIUS_MULT = 2.5 -- GUESS: within this many capture radii of its target beacon, a lance hunts what blocks the capture
@@ -983,16 +986,12 @@ TAC.Crippled = function(unitID, unitDefID)
 	return false, share
 end
 
--- is this target covered by ECM / stealth against our guided missiles (and not NARCed or TAGed)? Mirrors Mech.lua BlockShot
+-- does ECM or Stealth Armour send our lock-on missiles astray against this target? As game_weapons.lua sees it
 TAC.TargetJammed = function(unitID, target)
-	if GG.IsUnitNARCed and GG.IsUnitNARCed(target) then return false end
-	if GG.IsUnitTAGed and GG.IsUnitTAGed(target) then return false end
-	if GG.GetUnitUnderECCM and GG.GetUnitUnderECCM(unitID) then return true end
-	if GG.GetUnitUnderJammer and GG.GetUnitUnderJammer(target) then return true end
-	return (GG.stealthActive and GG.stealthActive[target]) and true or false
+	return GG.IsLockJammed and GG.IsLockJammed(unitID, target) or false
 end
 
--- share of this mech's working firepower that ECM can stop, and whether anything else can still fire
+-- share of this mech's working firepower that ECM can send astray
 TAC.JamShare = function(unitID, unitDefID)
 	local info = GetWeaponInfo(unitDefID)
 	local up, jam = 0, 0
@@ -1002,12 +1001,12 @@ TAC.JamShare = function(unitID, unitDefID)
 			if w.jam then jam = jam + w.dps end
 		end
 	end
-	if up <= 0 then return 0, false end
-	return jam / up, jam < up
+	if up <= 0 then return 0 end
+	return jam / up
 end
 
 -- optimal and max range from the weapons that can still fire (nil if nothing can fire)
--- jammed: the target is under ECM, so leave out the missiles that can't lock it
+-- jammed: leave out the missiles that need a lock, for a target under ECM or while our own radar is off
 local function IdealRange(info, unitID, jammed)
 	local list, total = {}, 0
 	for _, w in ipairs(info.weapons) do
@@ -1077,7 +1076,7 @@ end
 -- pick this mech's own target: lance focus if it's reachable, else what suits its style
 TAC.PickTarget = function(unitID, unitDefID, lance, myAlly, ux, uz, ideal, myMax, style, st, frame)
 	local candidates = TAC.HostilesNear(lance.teamID, myAlly, ux, uz, math.max(myMax * TAC.ENGAGE_MULT, 700))
-	local jamShare, canHitJammed = TAC.JamShare(unitID, unitDefID)
+	local jamShare = TAC.JamShare(unitID, unitDefID)
 	local recentJam = st.target and frame and frame - (Spring.GetUnitRulesParam(unitID, "MISSILE_TARGET_JAMMED") or -99999) < TAC.JAM_MEMORY
 	local focus = lance.focus
 	if focus and Spring.ValidUnitID(focus) and not Spring.GetUnitIsDead(focus)
@@ -1096,7 +1095,7 @@ TAC.PickTarget = function(unitID, unitDefID, lance, myAlly, ux, uz, ideal, myMax
 		end
 	end
 	local myPower = UnitPower(unitID)
-	local best, bestScore, jamNearest, jamNearestD
+	local best, bestScore
 	for _, c in ipairs(candidates) do
 		local cx, _, cz = Spring.GetUnitPosition(c)
 		if cx then
@@ -1107,27 +1106,33 @@ TAC.PickTarget = function(unitID, unitDefID, lance, myAlly, ux, uz, ideal, myMax
 			if c == st.target then score = score - 0.3 end -- don't flip targets every tick
 			if blockers and blockers[c] then score = score - TAC.BLOCKER_BONUS[style] * blockers[c] end
 			local jammed = jamShare > 0 and (TAC.TargetJammed(unitID, c) or (recentJam and c == st.target))
-			if jammed and not canHitJammed then
-				-- ECM and only missiles left: can't shoot it at all. Remember the nearest such enemy
-				if not jamNearestD or d < jamNearestD then jamNearest, jamNearestD = c, d end
-			else
-				if jammed then score = score + TAC.JAM_PENALTY * jamShare end -- prefer anything the missiles can lock
-				local hp = HealthFrac(c)
-				if style == "brawl" then
-					score = score - 0.8 * (1 - hp) - ((UnitPower(c) < myPower) and 0.5 or 0) -- things it can take down
-				elseif style == "skirmish" then
-					if cDef and GetMechRole(cDef) == ROLE_SUPPORT then score = score - 0.4 end -- harass the artillery
-					if UnitPower(c) > myPower * 1.5 then score = score + 0.5 end -- don't duel heavies
-					score = score - 0.3 * (1 - hp)
-				else -- support: whatever is in its band, or rushing it
-					if d < ideal * TAC.SUPPORT_RUSHED then score = score - 0.5 end
-					score = score - 0.4 * (1 - hp)
-				end
-				if not bestScore or score < bestScore then best, bestScore = c, score end
+			if jammed then score = score + TAC.JAM_PENALTY * jamShare end -- prefer anything the missiles can lock
+			if GG.stealthActive[c] then score = score + TAC.STEALTH_PENALTY end -- hard to hit with anything
+			local hp = HealthFrac(c)
+			if style == "brawl" then
+				score = score - 0.8 * (1 - hp) - ((UnitPower(c) < myPower) and 0.5 or 0) -- things it can take down
+			elseif style == "skirmish" then
+				if cDef and GetMechRole(cDef) == ROLE_SUPPORT then score = score - 0.4 end -- harass the artillery
+				if UnitPower(c) > myPower * 1.5 then score = score + 0.5 end -- don't duel heavies
+				score = score - 0.3 * (1 - hp)
+			else -- support: whatever is in its band, or rushing it
+				if d < ideal * TAC.SUPPORT_RUSHED then score = score - 0.5 end
+				score = score - 0.4 * (1 - hp)
 			end
+			if not bestScore or score < bestScore then best, bestScore = c, score end
 		end
 	end
-	return best, (not best) and jamNearest or nil
+	return best
+end
+
+-- Stealth Armour: on for the fight, unless the mech lives off lock-on missiles, which need its radar
+TAC.CMD_STEALTH = GG.CustomCommands.GetCmdID("CMD_STEALTH")
+TAC.Stealth = function(unitID, unitDefID, st, frame, on)
+	if on == (st.stealth or false) or frame < (st.stealthNext or 0) then return end
+	if not Spring.FindUnitCmdDesc(unitID, TAC.CMD_STEALTH) then return end
+	if on and TAC.JamShare(unitID, unitDefID) > TAC.STEALTH_JAM_SHARE then return end
+	st.stealth, st.stealthNext = on, frame + TAC.STEALTH_TIME
+	Spring.GiveOrderToUnit(unitID, TAC.CMD_STEALTH, {on and 1 or 0}, EMPTY_TABLE)
 end
 
 -- one mech, one update. Returns true while it is fighting.
@@ -1137,12 +1142,11 @@ TAC.MicroMech = function(lance, unitID, unitDefID, myAlly, frame)
 	local st = TAC.MicroState(unitID)
 	local style = TAC.Style(unitDefID)
 	local heat = Spring.GetUnitRulesParam(unitID, "heat") or 0
-	local ideal, myMax = IdealRange(GetWeaponInfo(unitDefID), unitID)
+	local ideal, myMax = IdealRange(GetWeaponInfo(unitDefID), unitID, st.stealth)
 	myMax = myMax or GetWeaponInfo(unitDefID).maxRange
-	local target, jammedOnly = TAC.PickTarget(unitID, unitDefID, lance, myAlly, ux, uz, ideal or myMax, myMax, style, st, frame)
-	local noLock = false
-	if not target and jammedOnly then target, noLock = jammedOnly, true end -- nothing we can lock: keep clear of it
+	local target = TAC.PickTarget(unitID, unitDefID, lance, myAlly, ux, uz, ideal or myMax, myMax, style, st, frame)
 	if not target then
+		TAC.Stealth(unitID, unitDefID, st, frame, false) -- look around with the radar again
 		if st.engaged then -- fight's over for this mech: hand it back to the lance
 			st.engaged, st.target, st.leg = false, nil, nil
 			TAC.SetFire(unitID, st, false)
@@ -1151,17 +1155,12 @@ TAC.MicroMech = function(lance, unitID, unitDefID, myAlly, frame)
 		end
 		return false
 	end
-	if noLock then
-		if st.target then -- drop the priority target so the engine can shoot anything it can hit
-			st.target = nil
-			Spring.GiveOrderToUnit(unitID, CMD_UNIT_CANCEL_TARGET, EMPTY_TABLE, EMPTY_TABLE)
-		end
-	elseif target ~= st.target then
+	if target ~= st.target then
 		st.target = target
 		Spring.GiveOrderToUnit(unitID, CMD_UNIT_SET_TARGET, {target}, EMPTY_TABLE)
 	end
 	st.engaged = true
-	if TAC.TargetJammed(unitID, target) then -- under ECM: range from the guns that can still hit it
+	if TAC.TargetJammed(unitID, target) then -- under ECM: range from the guns that still hit it
 		ideal = IdealRange(GetWeaponInfo(unitDefID), unitID, true) or ideal
 	end
 	local counter = lance.counter and frame < lance.counter.untilFrame
@@ -1171,6 +1170,7 @@ TAC.MicroMech = function(lance, unitID, unitDefID, myAlly, frame)
 	local underFire = frame - (st.hitFrame or -99999) < TAC.UNDER_FIRE_UNIT
 	local hp = HealthFrac(unitID)
 
+	if d < math.max(theirReach, myMax) * 1.2 then TAC.Stealth(unitID, unitDefID, st, frame, true) end
 	-- heat cycle: withdraw out of reach, hold fire, come back when cool
 	if not st.cooling and heat >= TAC.COOL_AT[style] then
 		st.cooling = true
@@ -1184,7 +1184,7 @@ TAC.MicroMech = function(lance, unitID, unitDefID, myAlly, frame)
 
 	local desired
 	local mustMove = underFire
-	if st.cooling or not ideal or noLock then
+	if st.cooling or not ideal then
 		desired = theirReach + TAC.KITE_MARGIN -- out of its reach (CheckRetreats sends a dry mech to rearm)
 		mustMove = true
 	elseif style == "skirmish" then
@@ -3528,6 +3528,31 @@ local function LauncherCalls(teamID)
 	end
 end
 
+TAC.AERO_SHARE = 0.25 -- of the tonnage limit, the rest is for mechs
+TAC.NO_TOWER_TIME = 45 * 30 -- without a Control Tower for this long, stored aeros are sold
+TAC.towerLostFrame = {} -- [teamID] = frame
+
+-- Aeros can't fly without a Control Tower, so make room for mechs. Called every 5s, sells one at a time.
+-- Those still on a sortie follow once they are back. Avengers weigh nothing and are kept.
+function TAC.SellIdleAeros(teamID, n)
+	if GG.HasAirTower(teamID) then
+		TAC.towerLostFrame[teamID] = nil
+		return
+	end
+	TAC.towerLostFrame[teamID] = TAC.towerLostFrame[teamID] or n
+	if n - TAC.towerLostFrame[teamID] < TAC.NO_TOWER_TIME then return end
+	local soldID = GG.SellStoredAero(teamID)
+	if not soldID then return end
+	local ready = teamSortiesStack[teamID]
+	for i = #ready, 1, -1 do
+		if ready[i] == soldID then
+			table.remove(ready, i)
+			break
+		end
+	end
+	Spam(teamID) -- spend the tonnage on mechs
+end
+
 local function AirconCalls(teamID)
 	--[[if select(3, Spring.GetTeamInfo(teamID)) then -- Team is dead
 		return
@@ -3541,39 +3566,43 @@ local function AirconCalls(teamID)
 			local slots = GG.teamAvailableSortieSlots[teamID]
 			if slots and slots > 0 then
 				local desiredOrderSize = math.random(0, slots)
-				local cmdDescs = Spring.GetUnitCmdDescs(unitID)
-				local orderToSend
+				local orderToSend = {}
+				local budget, tonnage = cBills, GG.GetTeamResource(teamID, "tonnage")
+				local maxTonnage = Spring.GetTeamRulesParam(teamID, "max_tonnage") or 0
+				tonnage = math.min(tonnage, maxTonnage * TAC.AERO_SHARE - GG.AeroTonnage(teamID))
 				while desiredOrderSize > 0 do
 					local buildID
 					if difficulty > 1 then
 						GG.ChangeTeamResource(teamID, "cbills", 2500)
+						budget = budget + 2500
 					end
-					for i, cmdDesc in pairs(cmdDescs) do
-						if cmdDesc.id < 0 then
-							local unitDef = UnitDefs[-cmdDesc.id]
-							if unitDef.metalCost < (cBills * math.random(5, 95)/100) then
-								buildID = cmdDesc.id
-								break
-							end
+					for _, unitDefID in ipairs(UnitDefs[AI_OUTPOST_DEFS["OUTPOST_AIRCON"]].buildOptions) do
+						local unitDef = UnitDefs[unitDefID]
+						if unitDef.metalCost < (cBills * math.random(5, 95)/100) and GG.SellsAero(teamID, unitDefID)
+						and unitDef.metalCost <= budget and (unitDef.energyCost == 0 or unitDef.energyCost <= tonnage) then
+							buildID = unitDefID
+							break
 						end
 					end
 					if buildID then
-						GG.Delay.DelayCall(Spring.GiveOrderToUnit, {unitID, buildID, EMPTY_TABLE, EMPTY_TABLE}, 1)
+						budget = budget - UnitDefs[buildID].metalCost
+						tonnage = tonnage - UnitDefs[buildID].energyCost
+						orderToSend[#orderToSend + 1] = buildID
 						--Spring.Echo("AI ordered an aero")
 						desiredOrderSize = desiredOrderSize - 1
-						orderToSend = true
 					else -- none found, don't keep trying to order
 						desiredOrderSize = 0
 					end
 				end
-				if orderToSend then
-					GG.Delay.DelayCall(SubmitOrder, {unitID}, 2) -- skips if every buy was refused
-				end
+				if orderToSend[1] then GG.BuyAeros(teamID, orderToSend) end -- outpost_airCon.lua
 			end
 			-- order sorties if we have them ready
 			if #(teamSortiesStack[teamID]) >  0 then
 				--Spring.Echo("AI has a sortie ready and could totally use it!")
-				CallStrike(unitID, table.remove(teamSortiesStack[teamID]), GetUnitTarget, unitID, teamID)--, true)
+				local targetID = GetUnitTarget(unitID, teamID)
+				if targetID then
+					GG.LaunchAeros(teamID, table.remove(teamSortiesStack[teamID]), {targetID}) -- every ready one of that type
+				end
 			end
 		end
 	end
@@ -3856,6 +3885,13 @@ function gadget:GameFrame(n)
 		for teamID in pairs(AI_TEAMS) do
 			if not select(3, Spring.GetTeamInfo(teamID)) and TAC.NeedsMechbay(teamID) and TAC.MechbayBeacon(teamID) then
 				Outpost(nil, teamID)
+			end
+		end
+	end
+	if n % 150 == 40 then
+		for teamID in pairs(AI_TEAMS) do
+			if not select(3, Spring.GetTeamInfo(teamID)) then
+				TAC.SellIdleAeros(teamID, n)
 			end
 		end
 	end
