@@ -52,7 +52,7 @@ local MINE_UDID = UnitDefNames["mine"].id
 local MIN_RELOAD_TIME = 4
 local reloadDataList = {} -- {[unitDefID] = {primaryWeapon, reloadTime}}
 
-local REBUILD_INTERVAL = 1 / 15 -- seconds between instance rebuilds
+local REBUILD_INTERVAL = 1 / 8 -- seconds between instance rebuilds
 local AURA_INTERVAL = 30 -- game frames between status icon refreshes (as before)
 
 local teamColors = {}

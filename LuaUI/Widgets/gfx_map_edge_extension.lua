@@ -51,6 +51,10 @@
 --     of the screen taken before the exterior), after the FOW tint, so it has
 --     the sky's own colour on every map and at every time of day.
 --
+-- r9 (2026-12-31) SPEED:
+--   * Tiles the camera cannot see are no longer drawn.
+--   * The grid is twice as coarse (64/128 elmos), a quarter of the vertices.
+--
 -- Intentionally excluded:
 --   - Custom water
 --   - Ground pre/post call-ins
@@ -71,7 +75,7 @@ function widget:GetInfo()
     }
 end
 
-local SOURCE_VERSION = "2026-12-26-r8"
+local SOURCE_VERSION = "2026-12-31-r9"
 
 --------------------------------------------------------------------------------
 -- Configuration
@@ -83,8 +87,8 @@ local CFG = {
     -- Geometry
     --------------------------------------------------------------------------
 
-    innerGridSize = 32,
-    outerGridSize = 64,
+    innerGridSize = 64,
+    outerGridSize = 128,
 
     -- The lip around every tile: how far it reaches under its neighbour, and
     -- how far below the ground it ends (elmos).
@@ -226,7 +230,7 @@ local STATE = {
     shader = nil,
     uniform = {},
 
-    mapDepthAvailable = false,
+    mapDepthTexture = nil,
 
     clipZeroToOne = true,
 
@@ -292,20 +296,7 @@ local ENV = {
 -- Utility
 --------------------------------------------------------------------------------
 
-local function TextureExists(name)
-    if not gl.TextureInfo then
-        return false
-    end
-
-    local ok, info =
-        pcall(
-            gl.TextureInfo,
-            name
-        )
-
-    return ok and info ~= nil
-end
-
+local GL_DEPTH_COMPONENT24 = 0x81A6
 
 local function SafeCall(func, ...)
     if not func then
@@ -1430,41 +1421,99 @@ local function BuildLayerVAO(layerName)
 end
 
 --------------------------------------------------------------------------------
--- Forced exterior submission
+-- Which tiles the camera can see
 --------------------------------------------------------------------------------
 
-local function UpdateLayerInstances(layerName)
+-- The left, right, bottom and top planes of the view and the one through the
+-- camera, from the native matrices (column-major). There is no far plane: the
+-- exterior is drawn with its own, much further one.
+local function GetViewPlanes()
+    local v = { gl.GetMatrixData("view") }
+    local p = { gl.GetMatrixData("projection") }
+
+    if #v ~= 16 or #p ~= 16 then
+        return nil
+    end
+
+    local rows = {}
+    for r = 1, 4 do
+        rows[r] = {}
+        for c = 1, 4 do
+            local sum = 0
+            for k = 1, 4 do
+                sum = sum + p[(k - 1) * 4 + r] * v[(c - 1) * 4 + k]
+            end
+            rows[r][c] = sum
+        end
+    end
+
+    local x, y, w = rows[1], rows[2], rows[4]
+    local planes = { w, {}, {}, {}, {} }
+    for c = 1, 4 do
+        planes[2][c] = w[c] + x[c]
+        planes[3][c] = w[c] - x[c]
+        planes[4][c] = w[c] + y[c]
+        planes[5][c] = w[c] - y[c]
+    end
+    return planes
+end
+
+
+-- A tile is left out only when its whole box is on the wrong side of a plane.
+local function TileInView(planes, sector)
+    local margin = CFG.cullMargin
+    local x1 = sector[3] * MAP.sizeX - margin
+    local x2 = (sector[3] + 1) * MAP.sizeX + margin
+    local z1 = sector[4] * MAP.sizeZ - margin
+    local z2 = (sector[4] + 1) * MAP.sizeZ + margin
+    local y1 = math.min(STATE.minHeight, ENV.waterLevel) - CFG.lipDrop - margin
+    local y2 = math.max(STATE.maxHeight, ENV.waterLevel) + margin
+
+    for i = 1, #planes do
+        local p = planes[i]
+        -- the corner furthest along the plane's normal
+        local d =
+            p[1] * (p[1] > 0 and x2 or x1)
+            + p[2] * (p[2] > 0 and y2 or y1)
+            + p[3] * (p[3] > 0 and z2 or z1)
+            + p[4]
+        if d < 0 then
+            return false
+        end
+    end
+    return true
+end
+
+
+local function UpdateLayerInstances(layerName, planes)
     local layer =
         STATE.layers[layerName]
 
     local data = {}
-    local count =
-        #layer.sectors
+    local count = 0
+    local seen = 0 -- one bit per tile
 
-    -- Submit every exterior sector every frame.
-    --
-    -- The complete extension is only 24 instances:
-    --   8 inner-ring tiles
-    --   16 outer-ring tiles
-    --
-    -- No engine-side AABB visibility test is used. The GPU clip volume still
-    -- discards triangles outside the actual camera view.
     for i = 1, #layer.sectors do
         local sector =
             layer.sectors[i]
 
-        local base =
-            (i - 1) * 4
-
-        data[base + 1] = sector[1]
-        data[base + 2] = sector[2]
-        data[base + 3] = sector[3]
-        data[base + 4] = sector[4]
+        if not planes or TileInView(planes, sector) then
+            local base = count * 4
+            data[base + 1] = sector[1]
+            data[base + 2] = sector[2]
+            data[base + 3] = sector[3]
+            data[base + 4] = sector[4]
+            count = count + 1
+            seen = seen + 2 ^ i
+        end
     end
 
-    layer.instanceVBO:Upload(
-        data
-    )
+    if count > 0 and seen ~= layer.seen then
+        layer.instanceVBO:Upload(
+            data
+        )
+        layer.seen = seen
+    end
 
     layer.instanceCount =
         count
@@ -1482,10 +1531,19 @@ local function DeleteSkyTexture()
 
         STATE.skyTexture = nil
     end
+
+    if STATE.mapDepthTexture then
+        gl.DeleteTexture(
+            STATE.mapDepthTexture
+        )
+
+        STATE.mapDepthTexture = nil
+    end
 end
 
 -- The engine draws the sky before DrawWorldPreUnit, so at this point the
--- screen holds the playable map and, everywhere else, the sky.
+-- screen holds the playable map and, everywhere else, the sky. The depth tells
+-- the two apart (still clear where there is sky).
 local function CopySky()
     local sizeX, sizeY, posX, posY =
         Spring.GetViewGeometry()
@@ -1510,6 +1568,19 @@ local function CopySky()
                 }
             )
 
+        STATE.mapDepthTexture =
+            gl.CreateTexture(
+                sizeX,
+                sizeY,
+                {
+                    format     = GL_DEPTH_COMPONENT24,
+                    min_filter = GL.NEAREST,
+                    mag_filter = GL.NEAREST,
+                    wrap_s     = GL.CLAMP_TO_EDGE,
+                    wrap_t     = GL.CLAMP_TO_EDGE,
+                }
+            )
+
         STATE.skySizeX = sizeX
         STATE.skySizeY = sizeY
     end
@@ -1527,6 +1598,18 @@ local function CopySky()
         sizeX,
         sizeY
     )
+
+    if STATE.mapDepthTexture then
+        gl.CopyToTexture(
+            STATE.mapDepthTexture,
+            0,
+            0,
+            posX,
+            posY,
+            sizeX,
+            sizeY
+        )
+    end
 
     return true
 end
@@ -1558,10 +1641,10 @@ local function BindTextures()
         "bitmaps/maphex.png"
     )
 
-    if STATE.mapDepthAvailable then
+    if STATE.mapDepthTexture then
         gl.Texture(
             3,
-            "$map_gbuffer_zvaltex"
+            STATE.mapDepthTexture
         )
     end
 
@@ -1815,7 +1898,7 @@ local function UploadSharedUniforms(focusX, focusZ)
 
     gl.Uniform(
         U.useMapDepthMask,
-        STATE.mapDepthAvailable and 1.0 or 0.0
+        STATE.mapDepthTexture and 1.0 or 0.0
     )
 
     gl.Uniform(
@@ -2227,21 +2310,6 @@ function widget:Initialize()
         --.. " (exterior writes native-projection depth)"
     --)
 
-    STATE.mapDepthAvailable =
-        TextureExists(
-            "$map_gbuffer_zvaltex"
-        )
-
-    if STATE.mapDepthAvailable then
-        --Spring.Echo(
-            --"[Map Edge Extension] Native playable/exterior depth ordering source: AVAILABLE"
-        --)
-    else
-        Spring.Echo(
-            "[Map Edge Extension] WARNING: $map_gbuffer_zvaltex unavailable; native/exterior depth ordering disabled"
-        )
-    end
-
     STATE.layers.inner.gridSize =
         CFG.innerGridSize
 
@@ -2331,7 +2399,7 @@ function widget:Initialize()
 
     --Spring.Echo(
         --"[Map Edge Extension] Native/exterior depth ordering available: "
-        --.. tostring(STATE.mapDepthAvailable)
+        --.. tostring(STATE.mapDepthTexture ~= nil)
     --)
 
     --Spring.Echo(
@@ -2374,12 +2442,16 @@ function widget:DrawWorldPreUnit()
         return
     end
 
+    local planes = GetViewPlanes()
+
     UpdateLayerInstances(
-        "inner"
+        "inner",
+        planes
     )
 
     UpdateLayerInstances(
-        "outer"
+        "outer",
+        planes
     )
 
     if
@@ -2451,6 +2523,11 @@ function widget:DrawWorld()
     then
         return
     end
+
+    -- again: the last look may have been the water reflection's
+    local planes = GetViewPlanes()
+    UpdateLayerInstances("inner", planes)
+    UpdateLayerInstances("outer", planes)
 
     UpdateEnvironment()
 

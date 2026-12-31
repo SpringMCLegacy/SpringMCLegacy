@@ -77,6 +77,7 @@ local GL_DEPTH_COMPONENT24 = 0x81A6
 --------------------------------------------------------------------------------
 
 local vsx, vsy = 1, 1
+local sharedDepth -- GFX Fog's copy of the depth buffer, when it made one this frame
 local shader
 local screenTex, depthTex
 local startTimer
@@ -271,7 +272,14 @@ function widget:DrawWorld()
 	if not (shader and depthTex) then return end
 	if CurrentHeat() < MIN_VISIBLE then return end
 
-	glCopyToTexture(depthTex, 0, 0, 0, 0, vsx, vsy)
+	-- GFX Fog has just made the same copy, if there is any fog
+	local fog = WG.fog
+	if fog and fog.depthTexture and fog.depthFrame == Spring.GetDrawFrame() then
+		sharedDepth = fog.depthTexture
+	else
+		sharedDepth = nil
+		glCopyToTexture(depthTex, 0, 0, 0, 0, vsx, vsy)
+	end
 	depthValid = true
 end
 
@@ -324,7 +332,7 @@ function widget:DrawScreenEffects()
 	glBlending(false)
 
 	glTexture(0, screenTex)
-	glTexture(1, depthTex)
+	glTexture(1, sharedDepth or depthTex)
 	glTexture(2, "$heightmap")
 	glTexRect(-1, -1, 1, 1, 0, 0, 1, 1)
 	glTexture(2, false)

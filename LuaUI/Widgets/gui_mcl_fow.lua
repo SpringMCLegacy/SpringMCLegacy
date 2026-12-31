@@ -47,8 +47,11 @@ local FOG_EDGE_SAMPLE_RADIUS = 1.50
 -- Map-space visibility mask.
 local VISION_MASK_MAX_DIM = 1024
 local VISION_MASK_MIN_DIM = 256
-local VISION_MASK_UPDATE_FRAMES = 1
-local EXPLORED_MASK_UPDATE_FRAMES = 1
+-- What is in sight now: redrawn this many times a second. Higher = smoother, but costs framerate.
+-- The vision cone lines (mcl_gui_rings.lua) follow the same rate.
+local VISION_MASK_UPDATES_PER_SECOND = 20
+-- The memory of explored ground, in game frames: 3 = 10 times a second
+local EXPLORED_MASK_UPDATE_FRAMES = 3
 local ALLIED_MECH_REFRESH_FRAMES = 60
 
 -- The custom Mech mask is written with continuous sub-texel coverage instead
@@ -67,11 +70,12 @@ local TERRAIN_VISIBILITY = {
 	targetLift = 2,
 }
 
--- Fog compositing is screen-space. The map's g-buffer depth is used to
--- reconstruct the terrain world position for each visible pixel, so there is no
--- second ground surface to z-fight with and no terrain-sized geometry cost.
-local MAP_DEPTH_TEXTURE = "$map_gbuffer_zvaltex"
-local MODEL_DEPTH_TEXTURE = "$model_gbuffer_zvaltex"
+-- Fog compositing is screen-space. A copy of the depth on screen is used to
+-- reconstruct the world position of each visible pixel, so there is no second
+-- ground surface to z-fight with and no terrain-sized geometry cost. The engine's
+-- deferred passes (AllowDeferredMapRendering / AllowDeferredModelRendering) are not
+-- needed: they would draw the whole scene once more.
+local GL_DEPTH_COMPONENT24 = 0x81A6
 local NATIVE_LOS_TEXTURE = "$info:los"
 
 -- MCL vision geometry. Mech close sight and directional sight are rasterized
@@ -95,7 +99,7 @@ local MINIMAP_STYLE = {
 	loggedFirstFogTextureUpdate = false,
 	loggedFirstForegroundDraw = false,
 	lastFogTextureFrame = -999999,
-	updateFrames = 1,
+	updateFrames = 3,
 }
 
 
@@ -119,7 +123,8 @@ local visionMaskHeight = 0
 local visionMaskReady = false
 local visionMaskFailed = false
 local visionMaskHasData = false
-local lastVisionMaskDrawFrame = -999999
+local lastVisionMaskFrame = -999999 -- in steps of 1 / VISION_MASK_UPDATES_PER_SECOND since the start
+local visionMaskStartTimer = Spring.GetTimer()
 local loggedFirstMaskUpdate = false
 local visionMaskCoverageShader = nil
 local visionMaskCoverageShaderReady = false
@@ -142,14 +147,8 @@ local fogShader = nil
 local fogShaderReady = false
 local fogUniforms = {}
 
-local depthCopyShader = nil
-local depthCopyShaderReady = false
-local unitDepthTexture = nil
-local featureDepthTexture = nil
-local modelDepthWidth = 0
-local modelDepthHeight = 0
-local unitDepthHasData = false
-local featureDepthHasData = false
+local depthTexture = nil
+local depthSize = {0, 0}
 
 local engineLosWasActive = false
 local engineLosCheckAccumulator = 0
@@ -209,10 +208,8 @@ local FOG_FRAGMENT_SHADER = [[
 
 uniform sampler2D sectorMaskTex;
 uniform sampler2D exploredMaskTex;
-uniform sampler2D mapDepthTex;
+uniform sampler2D sceneDepthTex;
 uniform sampler2D nativeLosTex;
-uniform sampler2D unitDepthTex;
-uniform sampler2D featureDepthTex;
 uniform vec2 mapSize;
 uniform vec2 sectorMaskTexelSize;
 uniform vec3 fogColor;
@@ -223,8 +220,6 @@ uniform float edgeLow;
 uniform float edgeHigh;
 uniform float edgeSampleRadius;
 uniform float nativeLosAvailable;
-uniform float unitDepthAvailable;
-uniform float featureDepthAvailable;
 uniform float organicEdgeEnabled;
 uniform float organicEdgeScale;
 uniform float organicEdgeWarp;
@@ -232,20 +227,16 @@ uniform float organicEdgeDetailWeight;
 
 varying vec2 vScreenUV;
 
+// Four samples between the texels: the filtering of the texture does the rest.
 float sampleSmoothedMask(sampler2D tex, vec2 uv, vec2 texelSize)
 {
-	vec2 off = texelSize * edgeSampleRadius;
+	vec2 off = texelSize * edgeSampleRadius * 0.6;
 
-	float c = texture2D(tex, uv).r * 4.0;
-	c += texture2D(tex, clamp(uv + vec2(-off.x, 0.0), 0.0, 1.0)).r * 2.0;
-	c += texture2D(tex, clamp(uv + vec2( off.x, 0.0), 0.0, 1.0)).r * 2.0;
-	c += texture2D(tex, clamp(uv + vec2(0.0, -off.y), 0.0, 1.0)).r * 2.0;
-	c += texture2D(tex, clamp(uv + vec2(0.0,  off.y), 0.0, 1.0)).r * 2.0;
-	c += texture2D(tex, clamp(uv + vec2(-off.x, -off.y), 0.0, 1.0)).r;
-	c += texture2D(tex, clamp(uv + vec2( off.x, -off.y), 0.0, 1.0)).r;
-	c += texture2D(tex, clamp(uv + vec2(-off.x,  off.y), 0.0, 1.0)).r;
-	c += texture2D(tex, clamp(uv + vec2( off.x,  off.y), 0.0, 1.0)).r;
-	return c * 0.0625;
+	float c = texture2D(tex, uv + vec2(-off.x, -off.y)).r;
+	c += texture2D(tex, uv + vec2( off.x, -off.y)).r;
+	c += texture2D(tex, uv + vec2(-off.x,  off.y)).r;
+	c += texture2D(tex, uv + vec2( off.x,  off.y)).r;
+	return c * 0.25;
 }
 
 float getSectorVisibility(vec2 uv)
@@ -307,34 +298,11 @@ vec2 getOrganicExploredUV(vec2 mapUV, vec2 worldXZ)
 	return clamp(mapUV + offsetWorld / max(mapSize, vec2(1.0)), 0.0, 1.0);
 }
 
-float chooseNearestDepth(vec2 uv)
-{
-	float depth = texture2D(mapDepthTex, uv).r;
-
-	if (unitDepthAvailable >= 0.5) {
-		float unitDepth = texture2D(unitDepthTex, uv).r;
-		if (unitDepth < 0.999999) {
-			depth = min(depth, unitDepth);
-		}
-	}
-
-	if (featureDepthAvailable >= 0.5) {
-		float featureDepth = texture2D(featureDepthTex, uv).r;
-		if (featureDepth < 0.999999) {
-			depth = min(depth, featureDepth);
-		}
-	}
-
-	return depth;
-}
-
 void main()
 {
-	// Fog is now composited after opaque world models. Choosing the nearest map,
-	// unit, or feature depth gives the fog shader the actual visible surface for
-	// this screen pixel instead of forcing antialiased model edges to blend over
-	// terrain that was darkened earlier in the frame.
-	float depth = chooseNearestDepth(vScreenUV);
+	// Fog is composited after the opaque world models, on the depth of the actual
+	// visible surface (ground, unit or feature) of this screen pixel.
+	float depth = texture2D(sceneDepthTex, vScreenUV).r;
 
 	if (depth >= 0.999999) {
 		discard;
@@ -362,6 +330,9 @@ void main()
 	float sectorVisibility = getSectorVisibility(mapUV);
 	float nativeVisibility = getNativeVisibility(mapUV);
 	float currentVisibility = max(sectorVisibility, nativeVisibility);
+	if (currentVisibility >= 0.999 && visibleFogAlpha <= 0.001) {
+		discard; // in plain sight: no fog, whatever has been explored
+	}
 	vec2 exploredUV = getOrganicExploredUV(mapUV, worldPos.xz);
 	float exploredVisibility = max(texture2D(exploredMaskTex, exploredUV).r, currentVisibility);
 
@@ -373,19 +344,6 @@ void main()
 	}
 
 	gl_FragColor = vec4(fogColor, alpha);
-}
-]]
-
-local DEPTH_COPY_FRAGMENT_SHADER = [[
-#version 130
-
-uniform sampler2D sourceDepthTex;
-varying vec2 vScreenUV;
-
-void main()
-{
-	float depth = texture2D(sourceDepthTex, vScreenUV).r;
-	gl_FragColor = vec4(depth, 0.0, 0.0, 1.0);
 }
 ]]
 
@@ -1374,24 +1332,18 @@ local function UpdateVisionMask()
 
 	RefreshAlliedMechs(false)
 
-	local drawFrame
-	if Spring.GetDrawFrame then
-		local low, high = Spring.GetDrawFrame()
-		if low then
-			drawFrame = low + (high or 0) * 65536
-		end
-	end
-	drawFrame = drawFrame or ((Spring.GetGameFrame and Spring.GetGameFrame()) or 0)
-
-	if drawFrame - lastVisionMaskDrawFrame < VISION_MASK_UPDATE_FRAMES then
+	local step = math.floor(Spring.DiffTimers(Spring.GetTimer(), visionMaskStartTimer) * VISION_MASK_UPDATES_PER_SECOND)
+	if step == lastVisionMaskFrame then
 		return true
 	end
 
-	lastVisionMaskDrawFrame = drawFrame
+	lastVisionMaskFrame = step
+	WG.mclVisionMaskStep = step -- mcl_gui_rings.lua moves the vision cone lines along with the mask
 	local ok, err = pcall(gl.RenderToTexture, visionMaskTexture, RenderVisionMaskContents)
 	if not ok then
 		Spring.Echo("[MCL FOW r32] ERROR: visibility-mask update failed: " .. tostring(err))
 		visionMaskFailed = true
+		WG.mclVisionMaskStep = nil
 		visionMaskHasData = false
 		return false
 	end
@@ -1502,6 +1454,7 @@ function VIEW_STATE.ActivateExploredBank(allyTeamID)
 
 	VIEW_STATE.activeExploredKey = key
 	MINIMAP_STYLE.lastFogTextureFrame = -999999
+	lastVisionMaskFrame = -999999
 	MINIMAP_STYLE.fogTextureHasData = false
 	return exploredMaskReady and not exploredMaskFailed
 end
@@ -1743,96 +1696,44 @@ end
 -- Deferred model-depth capture
 --------------------------------------------------------------------------------
 
-local function DeleteModelDepthCaptureTextures()
-	if unitDepthTexture and gl.DeleteTexture then
-		gl.DeleteTexture(unitDepthTexture)
+local function DeleteDepthTexture()
+	if depthTexture then
+		gl.DeleteTexture(depthTexture)
 	end
-	if featureDepthTexture and gl.DeleteTexture then
-		gl.DeleteTexture(featureDepthTexture)
-	end
-	unitDepthTexture = nil
-	featureDepthTexture = nil
-	unitDepthHasData = false
-	featureDepthHasData = false
+	depthTexture = nil
 end
 
-local function InitializeModelDepthCaptureTextures()
-	if not gl.CreateTexture or not gl.RenderToTexture then
-		return false
+-- The depth on screen at this moment. GFX Fog and GFX Heat Shimmer need the same copy, so
+-- whoever comes first in a frame makes it and leaves it in WG.fog.
+local function GetSceneDepth()
+	local shared, frame = WG.fog, Spring.GetDrawFrame()
+	if shared and shared.depthTexture and shared.depthFrame == frame then
+		return shared.depthTexture
 	end
 
-	local width, height = 0, 0
-	if gl.GetViewSizes then
-		width, height = gl.GetViewSizes()
+	local sizeX, sizeY, posX, posY = Spring.GetViewGeometry()
+	if sizeX ~= depthSize[1] or sizeY ~= depthSize[2] then
+		DeleteDepthTexture()
 	end
-	if not width or width <= 0 or not height or height <= 0 then
-		width, height = Spring.GetViewGeometry()
+	if not depthTexture then
+		depthTexture = gl.CreateTexture(sizeX, sizeY, {
+			format = GL_DEPTH_COMPONENT24,
+			min_filter = GL.NEAREST,
+			mag_filter = GL.NEAREST,
+			wrap_s = GL.CLAMP_TO_EDGE,
+			wrap_t = GL.CLAMP_TO_EDGE,
+		})
+		depthSize = {sizeX, sizeY}
 	end
-	width = max(1, math.floor(width or 1))
-	height = max(1, math.floor(height or 1))
-
-	DeleteModelDepthCaptureTextures()
-
-	local function CreateDepthTexture()
-		local ok, texture = pcall(
-			gl.CreateTexture,
-			width,
-			height,
-			{
-				format = GL.R32F,
-				min_filter = GL.NEAREST,
-				mag_filter = GL.NEAREST,
-				wrap_s = GL.CLAMP_TO_EDGE,
-				wrap_t = GL.CLAMP_TO_EDGE,
-				fbo = true,
-			}
-		)
-		if ok then
-			return texture
-		end
+	if not depthTexture then
 		return nil
 	end
 
-	unitDepthTexture = CreateDepthTexture()
-	featureDepthTexture = CreateDepthTexture()
-	if not unitDepthTexture or not featureDepthTexture then
-		DeleteModelDepthCaptureTextures()
-		Spring.Echo("[MCL FOW r32] WARNING: could not create model-depth capture textures; final FOW will fall back to map depth where model depth is unavailable.")
-		return false
+	gl.CopyToTexture(depthTexture, 0, 0, posX, posY, sizeX, sizeY)
+	if shared then
+		shared.depthTexture, shared.depthFrame = depthTexture, frame
 	end
-
-	modelDepthWidth = width
-	modelDepthHeight = height
-	--Spring.Echo("[MCL FOW r32] Model-depth capture textures created at " .. width .. "x" .. height .. ".")
-	return true
-end
-
-local function InitializeDepthCopyShader()
-	if not gl.CreateShader or not gl.UseShader then
-		return false
-	end
-
-	depthCopyShader = gl.CreateShader({
-		vertex = FOG_VERTEX_SHADER,
-		fragment = DEPTH_COPY_FRAGMENT_SHADER,
-		uniformInt = {
-			sourceDepthTex = 0,
-		},
-	})
-
-	if not depthCopyShader then
-		Spring.Echo("[MCL FOW r32] WARNING: model-depth copy shader failed to compile.")
-		if gl.GetShaderLog then
-			local log = gl.GetShaderLog()
-			if log and log ~= "" then
-				Spring.Echo(log)
-			end
-		end
-		return false
-	end
-
-	depthCopyShaderReady = true
-	return true
+	return depthTexture
 end
 
 local function DrawClipSpaceQuad()
@@ -1846,74 +1747,6 @@ local function DrawClipSpaceQuad()
 		gl.TexCoord(0, 1)
 		gl.Vertex(-1,  1, 0, 1)
 	end)
-end
-
-local function ClearCapturedDepthTexture(texture)
-	if not texture then
-		return
-	end
-	pcall(gl.RenderToTexture, texture, function()
-		if gl.PushAttrib then
-			gl.PushAttrib(GL.ALL_ATTRIB_BITS)
-		end
-
-		gl.Viewport(0, 0, modelDepthWidth, modelDepthHeight)
-		gl.DepthTest(false)
-		gl.DepthMask(false)
-		gl.Blending(false)
-		gl.Color(1, 1, 1, 1)
-		gl.Clear(GL.COLOR_BUFFER_BIT, 1, 0, 0, 1)
-
-		if gl.PopAttrib then
-			gl.PopAttrib()
-		end
-	end)
-end
-
-local function ClearModelDepthCaptures()
-	unitDepthHasData = false
-	featureDepthHasData = false
-	ClearCapturedDepthTexture(unitDepthTexture)
-	ClearCapturedDepthTexture(featureDepthTexture)
-end
-
-local function CaptureCurrentModelDepth(targetTexture)
-	if not depthCopyShaderReady or not targetTexture then
-		return false
-	end
-
-	local didCopy = false
-	local ok, err = pcall(gl.RenderToTexture, targetTexture, function()
-		if gl.PushAttrib then
-			gl.PushAttrib(GL.ALL_ATTRIB_BITS)
-		end
-
-		gl.Viewport(0, 0, modelDepthWidth, modelDepthHeight)
-		gl.DepthTest(false)
-		gl.DepthMask(false)
-		gl.Blending(false)
-		gl.Color(1, 1, 1, 1)
-
-		local depthBound = gl.Texture(0, MODEL_DEPTH_TEXTURE)
-		if depthBound and gl.UseShader(depthCopyShader) then
-			DrawClipSpaceQuad()
-			gl.UseShader(0)
-			didCopy = true
-		end
-
-		gl.UseShader(0)
-		gl.Texture(0, false)
-
-		if gl.PopAttrib then
-			gl.PopAttrib()
-		end
-	end)
-
-	if not ok then
-		Spring.Echo("[MCL FOW r32] WARNING: model-depth capture failed: " .. tostring(err))
-		return false
-	end
-	return didCopy
 end
 
 --------------------------------------------------------------------------------
@@ -1938,10 +1771,8 @@ local function InitializeFogShader()
 		uniformInt = {
 			sectorMaskTex = 0,
 			exploredMaskTex = 1,
-			mapDepthTex = 2,
+			sceneDepthTex = 2,
 			nativeLosTex = 3,
-			unitDepthTex = 4,
-			featureDepthTex = 5,
 		},
 		uniformFloat = {
 			mapSize = {Game.mapSizeX, Game.mapSizeZ},
@@ -1954,8 +1785,6 @@ local function InitializeFogShader()
 			edgeHigh = FOG_EDGE_HIGH,
 			edgeSampleRadius = FOG_EDGE_SAMPLE_RADIUS,
 			nativeLosAvailable = 1.0,
-			unitDepthAvailable = 0.0,
-			featureDepthAvailable = 0.0,
 			organicEdgeEnabled = FOW_BOUNDARY_STYLE.enabled and 1.0 or 0.0,
 			organicEdgeScale = FOW_BOUNDARY_STYLE.noiseScale,
 			organicEdgeWarp = FOW_BOUNDARY_STYLE.warpWorld,
@@ -1985,8 +1814,6 @@ local function InitializeFogShader()
 		"edgeHigh",
 		"edgeSampleRadius",
 		"nativeLosAvailable",
-		"unitDepthAvailable",
-		"featureDepthAvailable",
 		"organicEdgeEnabled",
 		"organicEdgeScale",
 		"organicEdgeWarp",
@@ -2033,12 +1860,13 @@ local function BeginFogShader()
 		gl.Texture(0, false)
 		return false
 	end
-	if not gl.Texture(2, MAP_DEPTH_TEXTURE) then
+	local sceneDepth = GetSceneDepth()
+	if not sceneDepth or not gl.Texture(2, sceneDepth) then
 		gl.Texture(1, false)
 		gl.Texture(0, false)
 		if not loggedDepthTextureFailure then
 			loggedDepthTextureFailure = true
-			Spring.Echo("[MCL FOW r32] ERROR: could not bind " .. MAP_DEPTH_TEXTURE .. "; final screen-space FOW cannot render.")
+			Spring.Echo("[MCL FOW r32] ERROR: could not copy the scene depth; final screen-space FOW cannot render.")
 		end
 		return false
 	end
@@ -2054,23 +1882,7 @@ local function BeginFogShader()
 		end
 	end
 
-	local unitAvailable = 0.0
-	if unitDepthHasData and unitDepthTexture and gl.Texture(4, unitDepthTexture) then
-		unitAvailable = 1.0
-	else
-		gl.Texture(4, false)
-	end
-
-	local featureAvailable = 0.0
-	if featureDepthHasData and featureDepthTexture and gl.Texture(5, featureDepthTexture) then
-		featureAvailable = 1.0
-	else
-		gl.Texture(5, false)
-	end
-
 	if not gl.UseShader(fogShader) then
-		gl.Texture(5, false)
-		gl.Texture(4, false)
 		gl.Texture(3, false)
 		gl.Texture(2, false)
 		gl.Texture(1, false)
@@ -2090,8 +1902,6 @@ local function BeginFogShader()
 	-- Native $info:los is intentionally excluded from final Visible presentation;
 	-- it remains active for engine gameplay and Explored-memory accumulation.
 	gl.Uniform(fogUniforms.nativeLosAvailable, 0.0)
-	gl.Uniform(fogUniforms.unitDepthAvailable, unitAvailable)
-	gl.Uniform(fogUniforms.featureDepthAvailable, featureAvailable)
 	gl.Uniform(fogUniforms.organicEdgeEnabled, FOW_BOUNDARY_STYLE.enabled and 1.0 or 0.0)
 	gl.Uniform(fogUniforms.organicEdgeScale, FOW_BOUNDARY_STYLE.noiseScale)
 	gl.Uniform(fogUniforms.organicEdgeWarp, FOW_BOUNDARY_STYLE.warpWorld)
@@ -2101,8 +1911,6 @@ end
 
 local function EndFogShader()
 	gl.UseShader(0)
-	gl.Texture(5, false)
-	gl.Texture(4, false)
 	gl.Texture(3, false)
 	gl.Texture(2, false)
 	gl.Texture(1, false)
@@ -2183,9 +1991,6 @@ function widget:Initialize()
 		return
 	end
 
-	InitializeModelDepthCaptureTextures()
-	InitializeDepthCopyShader()
-
 	if not InitializeFogShader() then
 		Spring.Echo("[MCL FOW r32] Custom FOW disabled because the fog shader could not be created.")
 		return
@@ -2212,6 +2017,7 @@ function widget:Initialize()
 end
 
 function widget:Shutdown()
+	WG.mclVisionMaskStep = nil
 	if MINIMAP_STYLE.fogTexture and gl.DeleteTexture then
 		gl.DeleteTexture(MINIMAP_STYLE.fogTexture)
 	end
@@ -2242,12 +2048,7 @@ function widget:Shutdown()
 	exploredUpdateShaderReady = false
 	exploredUpdateUniforms = {}
 
-	if depthCopyShader and gl.DeleteShader then
-		gl.DeleteShader(depthCopyShader)
-	end
-	depthCopyShader = nil
-	depthCopyShaderReady = false
-	DeleteModelDepthCaptureTextures()
+	DeleteDepthTexture()
 
 	if visionMaskCoverageShader and gl.DeleteShader then
 		gl.DeleteShader(visionMaskCoverageShader)
@@ -2327,12 +2128,6 @@ function widget:TextCommand(command)
 	return true
 end
 
-function widget:ViewResize()
-	if unitDepthTexture or featureDepthTexture then
-		InitializeModelDepthCaptureTextures()
-	end
-end
-
 function widget:UnitCreated()
 	lastAlliedRefreshFrame = -999999
 end
@@ -2363,27 +2158,11 @@ function widget:DrawGenesis()
 			MINIMAP_STYLE.UpdateFogTexture()
 		end
 	end
-
-	if unitDepthTexture or featureDepthTexture then
-		ClearModelDepthCaptures()
-	end
 end
 
 function widget:DrawWorldPreUnit()
 	-- Intentionally empty in r32. Fog is composited after opaque units/features
 	-- so model antialiasing is resolved before darkness is applied.
-end
-
-function widget:DrawUnitsPostDeferred()
-	if unitDepthTexture and depthCopyShaderReady then
-		unitDepthHasData = CaptureCurrentModelDepth(unitDepthTexture)
-	end
-end
-
-function widget:DrawFeaturesPostDeferred()
-	if featureDepthTexture and depthCopyShaderReady then
-		featureDepthHasData = CaptureCurrentModelDepth(featureDepthTexture)
-	end
 end
 
 function widget:DrawInMiniMapBackground(sx, sy)

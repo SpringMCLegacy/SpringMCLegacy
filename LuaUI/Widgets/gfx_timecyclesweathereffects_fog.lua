@@ -112,8 +112,8 @@ local MAX_VOLUMES = 8
 
 -- per quality: march steps, resolution divisor, shadow lookups
 local QUALITY = {
-	[1] = { steps = 12, div = 3, shadows = false },
-	[2] = { steps = 22, div = 2, shadows = true  },
+	[1] = { steps = 12, div = 4, shadows = false },
+	[2] = { steps = 22, div = 3, shadows = true  },
 	[3] = { steps = 40, div = 2, shadows = true  },
 }
 local quality = 2
@@ -617,6 +617,7 @@ end
 
 local function CreateTextures()
 	DeleteTextures()
+	if WG.fog then WG.fog.depthTexture = nil end
 	vsx, vsy, vpx, vpy = Spring.GetViewGeometry()
 	local q = QUALITY[quality] or QUALITY[2]
 	fsx, fsy = max(1, floor(vsx / q.div)), max(1, floor(vsy / q.div))
@@ -1065,7 +1066,18 @@ function widget:DrawWorld()
 		if hi > top then top = hi end
 	end
 
-	glCopyToTexture(depthTexture, 0, 0, vpx, vpy, vsx, vsy)
+	-- MC:L Fog of War and GFX Heat Shimmer need the same copy: the first one in a frame makes it
+	local frame = Spring.GetDrawFrame()
+	local shared = WG.fog
+	local sceneDepth = depthTexture
+	if shared and shared.depthTexture and shared.depthFrame == frame then
+		sceneDepth = shared.depthTexture
+	else
+		glCopyToTexture(depthTexture, 0, 0, vpx, vpy, vsx, vsy)
+		if shared then
+			shared.depthTexture, shared.depthFrame = depthTexture, frame
+		end
+	end
 
 	glDepthTest(false)
 	glDepthMask(false)
@@ -1098,7 +1110,7 @@ function widget:DrawWorld()
 		marchShader:SetUniform("volCol" .. k, v.r, v.g, v.b, v.density * e.fade)
 		marchShader:SetUniform("volExt" .. k, v.radius / v.height, v.emission, v.noise, 0)
 	end
-	glTexture(0, depthTexture)
+	glTexture(0, sceneDepth)
 	if shadows then glTexture(1, "$shadow") end
 	glTexture(2, NOISE_TEX)
 	glTexture(3, baseTexture)
@@ -1115,7 +1127,7 @@ function widget:DrawWorld()
 	compositeShader:Activate()
 	compositeShader:SetUniform("fogTexel", 1 / fsx, 1 / fsy)
 	glTexture(0, fogTexture)
-	glTexture(1, depthTexture)
+	glTexture(1, sceneDepth)
 	glBlending(GL.ONE, GL.SRC_ALPHA)
 	quadVAO:DrawArrays(GL.TRIANGLES)
 	compositeShader:Deactivate()

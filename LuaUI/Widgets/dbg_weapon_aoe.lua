@@ -6,7 +6,7 @@ function widget:GetInfo()
 		date		= "19/12/2026",
 		license		= "GNU GPL v2",
 		layer		= 0,
-		enabled		= true,
+		enabled		= false,	-- costs a lot of FPS in a big battle; F11 to switch it on
 		handler		= true,	-- needs the real widgetHandler to hook the Explosion call-in
 	}
 end

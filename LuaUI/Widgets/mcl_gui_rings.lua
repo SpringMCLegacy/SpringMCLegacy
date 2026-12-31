@@ -41,6 +41,10 @@ local pi = math.pi
 -- GL4 ring renderer. The static VBO is a normalized annulus; each draw supplies
 -- the world-space centre/radius/width as uniforms and the vertex shader drapes
 -- the ring over Recoil's live heightmap.
+-- (Nothing else in LuaUI has set gl.LuaShader up yet when this widget loads.)
+if not gl.LuaShader then
+	VFS.Include("modules/graphics/init.lua").Init(gl)
+end
 local LuaShader = gl.LuaShader
 
 -- Visual tuning
@@ -73,10 +77,10 @@ local MIN_RANGE_HAZARD_SIZE = 24
 local MIN_RANGE_HAZARD_FILL = 0.50
 
 -- Renderer internals
-local RING_SEGMENTS = 384
+local RING_SEGMENTS = 192
 local RING_HEIGHT_OFFSET = 4
 local LEGACY_RING_SEGMENTS = 96
-local LEGACY_DIFFUSE_STEPS = 48
+local LEGACY_DIFFUSE_STEPS = 16
 local LEGACY_DASH_STIPPLE_FACTOR = 4
 local GL4_HALF_WIDTH_PER_LEGACY_PIXEL = 3.6666666667
 local VISIBILITY_REFERENCE_DISTANCE = 1800
@@ -104,10 +108,11 @@ local TACTICAL_STYLE = {
 	sectorInset = 50,
 	groundLift = 3.0,
 
-	-- Expensive terrain-draped tactical geometry is rebuilt at most at 60 Hz.
-	-- Cached vertices are still submitted every DrawWorld frame, so this limits
-	-- CPU-side sampling/reconstruction without limiting the visible HUD framerate.
-	geometryRefreshSeconds = 1 / 60,
+	-- Expensive terrain-draped tactical geometry is rebuilt at most 20 times a
+	-- second, and only for units that moved or turned (or after geometryMaxAge, in
+	-- case the ground changed). Cached vertices are still submitted every frame.
+	geometryRefreshSeconds = 1 / 20,
+	geometryMaxAge = 2,
 
 	zoomFadeStart = 1800,
 	zoomFadeReference = 3600,
@@ -122,9 +127,9 @@ local TACTICAL_STYLE = {
 		centerlineAlpha = 0.18,
 		guideArcAlpha = 0.13,
 		coreLineWidth = 1.7,
-		fullCircleSegments = 96,
-		arcSegments = 48,
-		sideLineSegments = 16,
+		fullCircleSegments = 64,
+		arcSegments = 32,
+		sideLineSegments = 12,
 		drawCenterline = true,
 		drawGuideArc = true,
 		drawTargetingRails = true,
@@ -140,10 +145,10 @@ local TACTICAL_STYLE = {
 		diffuseWidth = 90,
 		diffuseEdgeAlpha = 0.16,
 		diffuseInnerAlpha = 0.00,
-		ringSegments = 128,
-		radialSteps = 6,
-		multiRingSegments = 96,
-		multiRadialSteps = 4,
+		ringSegments = 72,
+		radialSteps = 2,
+		multiRingSegments = 60,
+		multiRadialSteps = 1,
 		miniMapSegments = 64,
 	},
 
@@ -242,9 +247,12 @@ local DIFFUSION_FRAGMENT_SHADER = [[
 
 in float vRingEdge;
 
+in vec2 vRingDirection;
+
 uniform vec4 diffusionColor;
 uniform float minBandAlpha;
 uniform int outwardBand;
+uniform vec3 hazard; // stripes round the ring, share of each that is filled, alpha
 
 out vec4 fragColor;
 
@@ -258,6 +266,15 @@ void main()
         : clamp((vRingEdge + 1.0) * 0.5, 0.0, 1.0);
 
     float diffusionAlpha = mix(minBandAlpha, diffusionColor.a, boundaryBlend);
+
+    // Minimum ranges: slanted hazard stripes over the band, fading outward.
+    if (outwardBand != 0) {
+        float turns = atan(vRingDirection.y, vRingDirection.x) / 6.28318530718 + 0.5;
+        float outward = clamp((vRingEdge + 1.0) * 0.5, 0.0, 1.0);
+        float phase = fract(turns * hazard.x - outward * 0.42);
+        float stripe = step(phase, hazard.y) * hazard.z * (1.0 - outward);
+        diffusionAlpha = stripe + diffusionAlpha * (1.0 - stripe);
+    }
     fragColor = vec4(diffusionColor.rgb, diffusionAlpha);
 }
 ]]
@@ -374,6 +391,7 @@ local function InitializeGL4RingRenderer()
                 ringHeightOffset = RING_HEIGHT_OFFSET,
                 diffusionColor = {1, 1, 1, MAX_BAND_ALPHA},
                 minBandAlpha = MIN_BAND_ALPHA,
+                hazard = {12, 0.5, 0},
             },
         },
         "MCL Range Ring Diffusion GL4"
@@ -387,6 +405,7 @@ local function InitializeGL4RingRenderer()
         diffusionUniforms.ringHeightOffset = gl.GetUniformLocation(diffusionShaderObj, "ringHeightOffset")
         diffusionUniforms.diffusionColor = gl.GetUniformLocation(diffusionShaderObj, "diffusionColor")
         diffusionUniforms.minBandAlpha = gl.GetUniformLocation(diffusionShaderObj, "minBandAlpha")
+        diffusionUniforms.hazard = gl.GetUniformLocation(diffusionShaderObj, "hazard")
         diffusionUniforms.outwardBand = gl.GetUniformLocation(diffusionShaderObj, "outwardBand")
 
         diffusionGL4Ready = true
@@ -574,14 +593,16 @@ local function DrawGL4DiffusionBand(x, y, z, radius, color, alphaScale, outwardB
     gl.Uniform(diffusionUniforms.diffusionColor, color[1], color[2], color[3], MAX_BAND_ALPHA * alphaScale)
     gl.Uniform(diffusionUniforms.minBandAlpha, MIN_BAND_ALPHA * alphaScale)
     gl.UniformInt(diffusionUniforms.outwardBand, outwardBand and 1 or 0)
+    gl.Uniform(
+        diffusionUniforms.hazard,
+        max(12, math.floor(2 * pi * diffuseRadius / max(8, MIN_RANGE_HAZARD_SIZE) + 0.5)),
+        MIN_RANGE_HAZARD_FILL,
+        MIN_RANGE_HAZARD_ALPHA * alphaScale
+    )
     ringVAO:DrawArrays(GL.TRIANGLE_STRIP)
     diffusionShader:Deactivate()
 
     gl.Texture(0, false)
-
-    if outwardBand then
-        DrawLegacyHazardBand(x, y, z, radius, color, alphaScale)
-    end
 end
 
 local function DrawGL4RangeRing(x, y, z, radius, color, dashed, halfWidth, alphaScale)
@@ -664,6 +685,7 @@ local RANGE_LABEL_REFERENCE_DISTANCE = 1600
 local RANGE_LABEL_MIN_SIZE = 9
 local RANGE_LABEL_MAX_SIZE = 28
 local RANGE_LABEL_ALPHA = 0.50
+local RANGE_LABEL_HIDE_DISTANCE = 4500 -- no labels with the camera further away than this
 
 -- Ring RGB is configured above; text keeps its existing per-weapon colour data.
 --local BuildGreen = {0.3, 1.0, 0.3, 0.5} -- doesn't match engine for some reason so make less opaque
@@ -776,6 +798,12 @@ function TACTICAL_STYLE.ResolveCockpitPose(unitID, unitDefID)
 	if pieceID and Spring.GetUnitPiecePosDir then
 		local x, y, z, dx, dy, dz = Spring.GetUnitPiecePosDir(unitID, pieceID)
 		if x and dx and dz then
+			-- follow the drawn Mech between game frames, like the fog in gui_mcl_fow.lua
+			local simX, _, simZ = Spring.GetUnitPosition(unitID)
+			local viewX, _, viewZ = Spring.GetUnitViewPosition(unitID)
+			if simX and viewX then
+				x, z = x + viewX - simX, z + viewZ - simZ
+			end
 			return x, z, math.atan2(dx, dz)
 		end
 	end
@@ -831,6 +859,17 @@ function TACTICAL_STYLE.CacheIsFresh(entry, now)
 		age = now - entry.timestamp
 	end
 	return age >= 0 and age < TACTICAL_STYLE.geometryRefreshSeconds
+end
+
+-- For a unit that has not moved, what was built last time still fits.
+function TACTICAL_STYLE.StillFits(entry, now)
+	local age = Spring.DiffTimers and (Spring.GetFrameTimer or Spring.GetTimer)
+		and Spring.DiffTimers(now, entry.builtAt) or now - entry.builtAt
+	if age < 0 or age >= TACTICAL_STYLE.geometryMaxAge then
+		return false
+	end
+	entry.timestamp = now
+	return true
 end
 
 function TACTICAL_STYLE.GroundVertex(cx, cz, angle, radius)
@@ -892,10 +931,17 @@ function TACTICAL_STYLE.DrawSampledLine(vertices, color, alpha, width)
 	end)
 end
 
-function TACTICAL_STYLE.BuildSectorGeometry(unitID, unitDefID, halfAngle, sectorRange, now)
+function TACTICAL_STYLE.BuildSectorGeometry(unitID, unitDefID, halfAngle, sectorRange, now, previous)
 	local cx, cz, heading = TACTICAL_STYLE.ResolveCockpitPose(unitID, unitDefID)
 	if not cx then
 		return nil
+	end
+	if previous
+		and math.abs(previous.cx - cx) < 0.5 and math.abs(previous.cz - cz) < 0.5
+		and math.abs(previous.heading - heading) < 0.003
+		and TACTICAL_STYLE.StillFits(previous, now)
+	then
+		return previous
 	end
 
 	local style = TACTICAL_STYLE.sector
@@ -906,6 +952,7 @@ function TACTICAL_STYLE.BuildSectorGeometry(unitID, unitDefID, halfAngle, sector
 	local twoPi = 2 * pi
 	local geometry = {
 		timestamp = now,
+		builtAt = now,
 		unitDefID = unitDefID,
 		halfAngle = halfAngle,
 		sectorRange = sectorRange,
@@ -946,16 +993,25 @@ end
 function TACTICAL_STYLE.GetSectorGeometry(unitID, unitDefID, halfAngle, sectorRange)
 	local now = TACTICAL_STYLE.GetNow()
 	local cached = TACTICAL_STYLE.sectorGeometryCache[unitID]
-	if cached
-		and cached.unitDefID == unitDefID
+	if cached and not (
+		cached.unitDefID == unitDefID
 		and cached.halfAngle == halfAngle
-		and cached.sectorRange == max(TACTICAL_STYLE.sightRadius + 1, sectorRange)
-		and TACTICAL_STYLE.CacheIsFresh(cached, now)
+		and cached.sectorRange == max(TACTICAL_STYLE.sightRadius + 1, sectorRange))
 	then
-		return cached
+		cached = nil
+	end
+	-- The lines move when the fog does (gui_mcl_fow.lua), so that both edges stay together
+	local maskStep = WG.mclVisionMaskStep
+	if cached then
+		if maskStep and cached.maskStep == maskStep or not maskStep and TACTICAL_STYLE.CacheIsFresh(cached, now) then
+			return cached
+		end
 	end
 
-	local geometry = TACTICAL_STYLE.BuildSectorGeometry(unitID, unitDefID, halfAngle, sectorRange, now)
+	local geometry = TACTICAL_STYLE.BuildSectorGeometry(unitID, unitDefID, halfAngle, sectorRange, now, cached)
+	if geometry then
+		geometry.maskStep = maskStep
+	end
 	TACTICAL_STYLE.sectorGeometryCache[unitID] = geometry
 	return geometry
 end
@@ -1138,9 +1194,24 @@ function TACTICAL_STYLE.GetSelectionKey(selectedUnitsSorted)
 	return table.concat(ids, ",")
 end
 
-function TACTICAL_STYLE.BuildRadarGeometry(selectedUnitsSorted, selectionKey, now)
+function TACTICAL_STYLE.BuildRadarGeometry(selectedUnitsSorted, selectionKey, now, previous)
 	local style = TACTICAL_STYLE.radar
 	local sources = TACTICAL_STYLE.BuildRadarSources(selectedUnitsSorted)
+	if previous and previous.selectionKey == selectionKey and #previous.sources == #sources then
+		local same = true
+		for i = 1, #sources do
+			local old, new = previous.sources[i], sources[i]
+			if old.unitID ~= new.unitID or old.radius ~= new.radius
+				or math.abs(old.x - new.x) >= 0.5 or math.abs(old.z - new.z) >= 0.5
+			then
+				same = false
+				break
+			end
+		end
+		if same and TACTICAL_STYLE.StillFits(previous, now) then
+			return previous
+		end
+	end
 	local multiSource = #sources > 1
 	local ringSegments = multiSource and style.multiRingSegments or style.ringSegments
 	local radialSteps = multiSource and style.multiRadialSteps or style.radialSteps
@@ -1183,6 +1254,7 @@ function TACTICAL_STYLE.BuildRadarGeometry(selectedUnitsSorted, selectionKey, no
 
 	return {
 		timestamp = now,
+		builtAt = now,
 		selectionKey = selectionKey,
 		sources = sources,
 		ringSegments = ringSegments,
@@ -1202,7 +1274,7 @@ function TACTICAL_STYLE.GetRadarGeometry(selectedUnitsSorted)
 		return cached
 	end
 
-	cached = TACTICAL_STYLE.BuildRadarGeometry(selectedUnitsSorted, selectionKey, now)
+	cached = TACTICAL_STYLE.BuildRadarGeometry(selectedUnitsSorted, selectionKey, now, cached)
 	TACTICAL_STYLE.radarGeometryCache = cached
 	return cached
 end
@@ -2084,6 +2156,10 @@ local function GetRangeLabelSize(x, y, z)
 			dz * dz
 		)
 
+	if distance > RANGE_LABEL_HIDE_DISTANCE then
+		return nil
+	end
+
 	local size =
 		RANGE_LABEL_BASE_SIZE *
 		(distance / RANGE_LABEL_REFERENCE_DISTANCE)
@@ -2135,12 +2211,14 @@ local function DrawWorldRanges()
 					local revealAlpha = GetShooterRangeRevealAlpha(directControlled, x, z, radius, mouseX, mouseZ)
 					if revealAlpha > 0.001 then
 						DrawRangeRing(x, y, z, radius, MAX_RANGE_RING_RGB, false, ringHalfWidth, revealAlpha)
-						gl.PushMatrix()
-							glTranslate(x, y + 40, z + radius + 40)
-							glBillboard()
-							glColor(1, 1, 1, RANGE_LABEL_ALPHA * revealAlpha)
-							btFont:Print(info, 0, 0, labelSize, "oc")
-						gl.PopMatrix()
+						if labelSize then
+							gl.PushMatrix()
+								glTranslate(x, y + 40, z + radius + 40)
+								glBillboard()
+								glColor(1, 1, 1, RANGE_LABEL_ALPHA * revealAlpha)
+								btFont:Print(info, 0, 0, labelSize, "oc")
+							gl.PopMatrix()
+						end
 					end
 				end
 			end
@@ -2149,12 +2227,14 @@ local function DrawWorldRanges()
 					local revealAlpha = GetShooterRangeRevealAlpha(directControlled, x, z, radius, mouseX, mouseZ)
 					if revealAlpha > 0.001 then
 						DrawRangeRing(x, y, z, radius, MIN_RANGE_RING_RGB, true, ringHalfWidth, revealAlpha)
-						gl.PushMatrix()
-							glTranslate(x, y + 40, z + radius - 40)
-							glBillboard()
-							glColor(1, 1, 1, RANGE_LABEL_ALPHA * revealAlpha)
-							btFont:Print(info, 0, 0, labelSize, "oc")
-						gl.PopMatrix()
+						if labelSize then
+							gl.PushMatrix()
+								glTranslate(x, y + 40, z + radius - 40)
+								glBillboard()
+								glColor(1, 1, 1, RANGE_LABEL_ALPHA * revealAlpha)
+								btFont:Print(info, 0, 0, labelSize, "oc")
+							gl.PopMatrix()
+						end
 					end
 				end
 			end
