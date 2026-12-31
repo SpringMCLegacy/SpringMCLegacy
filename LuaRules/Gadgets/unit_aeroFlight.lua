@@ -248,7 +248,7 @@ local grounded = {} -- unitID = unitDefID, handed back to the engine to land; ta
 local setDirectionFull = true -- false if this engine's SetUnitDirection can't take a right vector
 
 local function TakeOver(unitID, unitDefID)
-	local def = aeroDefs[unitDefID]
+	local def = ENABLED and aeroDefs[unitDefID]
 	if not def or not spValidUnitID(unitID) or spGetUnitIsDead(unitID) then return end
 	local x, y, z = spGetUnitPosition(unitID)
 	if not x then return end
@@ -798,6 +798,236 @@ local function Fly(unitID, s)
 end
 
 --------------------------------------------------------------------------------
+-- Legs: fixed paths in and out of a dropship's hangar and through the atmosphere, flown on MoveCtrl since
+-- they start or end inside a hull or far above the engine's height cap. outpost_airCon.lua calls these.
+-- The callbacks get true when the leg was flown to its end, false if the plane was lost or had to break off.
+--------------------------------------------------------------------------------
+
+local LEG = {
+	launchFrames  = 52,    -- out of the hangar
+	launchRun     = 320,   -- to this far from the hull
+	launchSpeed   = 0.85,  -- all speeds as a fraction of top speed
+	gateRun       = 380,   -- lined up with the hangar this far from the hull
+	gateSpeed     = 0.55,
+	dockSpeed     = 0.3,
+	diveRate      = 10,    -- mean descent from a hangar high above the ground, elmos per frame
+	entryFrames   = 200,   -- from orbit
+	entryHeight   = 9000,
+	entryBack     = 2200,  -- it starts this far behind the Dropzone, seen from the target
+	entryFall     = -75,
+	climbFrames   = 240,   -- back to orbit
+	climbHeight   = 10000,
+	climbRun      = 2600,
+	climbSpeed    = 95,
+	bankG         = 0.12,  -- higher: less bank in the turns
+	clearance     = 90,    -- over the ground on the way to the hangar
+}
+
+local legs = {} -- unitID = leg
+
+-- leg = {x, y, z, vx, vy, vz = where it ends and how fast, frames, abort = function() break off?, clearance, done,
+-- level = it still has the ship's vertical speed: the nose doesn't follow that}
+local function StartLeg(unitID, leg)
+	local s, old = planes[unitID], legs[unitID]
+	leg.x0, leg.y0, leg.z0 = spGetUnitPosition(unitID)
+	if leg.from then
+		leg.x0, leg.y0, leg.z0, leg.vx0, leg.vy0, leg.vz0 = unpack(leg.from)
+	elseif old then
+		leg.vx0, leg.vy0, leg.vz0 = old.nowX, old.nowY, old.nowZ
+	elseif s then
+		leg.vx0, leg.vy0, leg.vz0 = s.fx * s.v, s.fy * s.v, s.fz * s.v
+	else
+		leg.vx0, leg.vy0, leg.vz0 = spGetUnitVelocity(unitID)
+	end
+	leg.nowX, leg.nowY, leg.nowZ = leg.vx0, leg.vy0, leg.vz0
+	leg.n, leg.lift, leg.aSide, leg.unitDefID = 0, 0, old and old.aSide or 0, spGetUnitDefID(unitID)
+	planes[unitID], pending[unitID], grounded[unitID] = nil, nil, nil
+	legs[unitID] = leg
+	Spring.MoveCtrl.Enable(unitID)
+	Spring.MoveCtrl.SetGravity(unitID, 0)
+	Spring.MoveCtrl.SetPosition(unitID, leg.x0, leg.y0, leg.z0)
+end
+
+local function EndLeg(unitID, leg, finished)
+	legs[unitID] = nil
+	if finished and leg.next then
+		leg.next()
+	elseif not (finished and leg.last) then -- back to free flight
+		Spring.MoveCtrl.Disable(unitID)
+		spSetUnitVelocity(unitID, leg.nowX, leg.nowY, leg.nowZ)
+		pending[unitID] = leg.unitDefID
+	end
+	if leg.done then leg.done(finished) end
+end
+
+local FlyLeg
+function FlyLeg(unitID, leg)
+	if leg.abort and leg.abort() then
+		EndLeg(unitID, leg, false)
+		return
+	end
+	if leg.n >= leg.frames then
+		EndLeg(unitID, leg, true)
+		if legs[unitID] then return FlyLeg(unitID, legs[unitID]) end -- straight on with the next one
+		return
+	end
+	leg.n = leg.n + 1
+	local frames = leg.frames
+	local function Path(s, p0, v0, p1, v1) -- quintic, no acceleration at either end
+		local s3 = s * s * s
+		return p0 + (p1 - p0) * s3 * (10 - 15 * s + 6 * s * s)
+			+ v0 * frames * (s - s3 * (6 - 8 * s + 3 * s * s))
+			+ v1 * frames * s3 * (-4 + 7 * s - 3 * s * s)
+	end
+	local s = leg.n / frames
+	local x, y, z = Path(s, leg.x0, leg.vx0, leg.x, leg.vx), Path(s, leg.y0, leg.vy0, leg.y, leg.vy), Path(s, leg.z0, leg.vz0, leg.z, leg.vz)
+	if leg.clearance then -- hills
+		local wanted = 0
+		for ahead = 0, 40, 10 do
+			local t = min(1, (leg.n + ahead) / frames)
+			local px, pz = Path(t, leg.x0, leg.vx0, leg.x, leg.vx), Path(t, leg.z0, leg.vz0, leg.z, leg.vz)
+			wanted = max(wanted, spGetGroundHeight(px, pz) + leg.clearance - Path(t, leg.y0, leg.vy0, leg.y, leg.vy))
+		end
+		leg.lift = leg.lift + (wanted - leg.lift) * 0.1
+		y = y + leg.lift * Clamp((1 - s) * 4, 0, 1)
+	end
+	local cx, cy, cz = spGetUnitPosition(unitID)
+	local vx, vy, vz = x - cx, y - cy, z - cz
+	Spring.MoveCtrl.SetVelocity(unitID, vx, vy, vz)
+
+	-- nose along the path, banked into the turns
+	local fx, fy, fz, speed = Norm(vx, leg.level and vy * s * s or vy, vz)
+	if speed > 0.5 then
+		local hl = sqrt(fx * fx + fz * fz)
+		if hl > 0.02 then leg.hx, leg.hz = fx / hl, fz / hl end
+		local hx, hz = leg.hx or 0, leg.hz or 1
+		local rx, ry, rz = Cross(hx, 0, hz, 0, 1, 0) -- right wing, level
+		leg.aSide = leg.aSide + ((vx - leg.nowX) * rx + (vz - leg.nowZ) * rz - leg.aSide) * 0.12
+		local bank = Clamp(atan2(leg.aSide, LEG.bankG), -1.2, 1.2)
+		rx, ry, rz = Rotate(rx, ry, rz, fx, fy, fz, bank)
+		if setDirectionFull then spSetUnitDirection(unitID, fx, fy, fz, rx, ry, rz) else spSetUnitDirection(unitID, fx, fy, fz) end
+	end
+	leg.nowX, leg.nowY, leg.nowZ = vx, vy, vz
+end
+
+local function TopSpeed(unitID)
+	return UnitDefs[spGetUnitDefID(unitID)].speed / 30
+end
+
+local function CruiseHeight(unitID, x, z)
+	local ud = UnitDefs[spGetUnitDefID(unitID)]
+	local def = aeroDefs[ud.id]
+	return max(spGetGroundHeight(x, z), 0) + (def and def.cruiseAlt or (ud.wantedHeight or 300) * CFG.cruiseAltMult)
+end
+
+-- the hangar opens on both flanks of the ship
+local function Flank(shipID)
+	local _, _, right = Spring.GetUnitVectors(shipID)
+	local rx, _, rz = Norm(right[1], 0, right[3])
+	return rx, rz
+end
+
+-- dx, dz: which way it is going, index: they take turns between the two sides. done: once it is clear of the ship
+local function LeaveHangar(unitID, shipID, hangar, dx, dz, index, done)
+	local sx, sy, sz = spGetUnitPosition(shipID)
+	local _, shipV = spGetUnitVelocity(shipID)
+	local ox, oz = Flank(shipID)
+	if (ox * dx + oz * dz < 0) ~= (index % 2 == 0) then ox, oz = -ox, -oz end
+	local vMax = TopSpeed(unitID)
+	local y0 = sy + hangar.height
+	local inside, outside = hangar.radius * 0.3, hangar.radius + LEG.launchRun
+	local speed = vMax * LEG.launchSpeed
+	local x1, z1 = sx + ox * outside, sz + oz * outside
+	local y1 = max(y0 + shipV * LEG.launchFrames * 0.45, spGetGroundHeight(sx, sz) + hangar.height,
+		spGetGroundHeight(x1, z1) + LEG.clearance)
+	StartLeg(unitID, {
+		from = {sx + ox * inside, y0, sz + oz * inside, ox * vMax * 0.4, shipV, oz * vMax * 0.4},
+		x = x1, y = y1, z = z1, vx = ox * speed, vy = 0, vz = oz * speed,
+		frames = LEG.launchFrames, done = done, level = true,
+		next = function()
+			local cruise = CruiseHeight(unitID, x1, z1)
+			local drop = y1 - cruise
+			if drop < 500 then -- low enough
+				Spring.MoveCtrl.Disable(unitID)
+				spSetUnitVelocity(unitID, ox * speed, 0, oz * speed)
+				pending[unitID] = spGetUnitDefID(unitID)
+				return
+			end
+			-- down to where it can fly by itself
+			local frames = math.ceil(max(90, drop / LEG.diveRate))
+			local run = vMax * frames * 0.95
+			local x2, z2 = x1 + (ox * 0.35 + dx * 0.65) * run, z1 + (oz * 0.35 + dz * 0.65) * run
+			StartLeg(unitID, {
+				x = x2, y = CruiseHeight(unitID, x2, z2), z = z2, vx = dx * vMax, vy = 0, vz = dz * vMax,
+				frames = frames, clearance = LEG.clearance,
+			})
+		end,
+	})
+end
+
+-- stillOpen(): is the hangar still there? done(true): it is inside
+local function EnterHangar(unitID, shipID, hangar, stillOpen, done)
+	local x, y, z = spGetUnitPosition(unitID)
+	local sx, sy, sz = spGetUnitPosition(shipID)
+	local ox, oz = Flank(shipID)
+	if ox * (x - sx) + oz * (z - sz) < 0 then ox, oz = -ox, -oz end
+	local vMax = TopSpeed(unitID)
+	local gate = hangar.radius + LEG.gateRun
+	local gx, gz = sx + ox * gate, sz + oz * gate
+	local dist = sqrt((gx - x) ^ 2 + (gz - z) ^ 2)
+	local speed = vMax * LEG.gateSpeed
+	local hy = sy + hangar.height
+	StartLeg(unitID, {
+		x = gx, y = max(hy, spGetGroundHeight(gx, gz) + LEG.clearance), z = gz, vx = -ox * speed, vy = 0, vz = -oz * speed,
+		frames = math.ceil(max(100, dist / (vMax * 0.75))), clearance = LEG.clearance,
+		abort = function() return not stillOpen() end,
+		next = function()
+			local inside = hangar.radius * 0.2
+			local slow = vMax * LEG.dockSpeed
+			StartLeg(unitID, {
+				x = sx + ox * inside, y = hy, z = sz + oz * inside, vx = -ox * slow, vy = 0, vz = -oz * slow,
+				frames = math.ceil((gate - inside) / ((speed + slow) * 0.5)), last = true,
+				abort = function() return not spValidUnitID(shipID) or spGetUnitIsDead(shipID) end,
+				done = done,
+			})
+		end,
+	})
+	legs[unitID].done = function(finished)
+		if not finished then done(false) end
+	end
+end
+
+-- drop from orbit to cruise height at x, z, heading dx, dz
+local function EnterAtmosphere(unitID, x, z, dx, dz, first, done)
+	local vMax = TopSpeed(unitID)
+	local y = CruiseHeight(unitID, x, z)
+	StartLeg(unitID, {
+		from = {x - dx * LEG.entryBack, y + LEG.entryHeight, z - dz * LEG.entryBack, dx * vMax, LEG.entryFall, dz * vMax},
+		x = x, y = y, z = z, vx = dx * vMax, vy = 0, vz = dz * vMax,
+		frames = LEG.entryFrames, clearance = 200, done = done,
+	})
+	for delay = 0, 20, 10 do
+		GG.EmitLupsSfx(unitID, "dropship_hull_heat", 1, {count = 40, pos = {0,0,0}, repeatEffect = 3, delay = delay})
+	end
+	if first then Spring.PlaySoundFile("dropship_entry", 1, x, y, z) end
+end
+
+-- pull up into a near vertical climb, done: out of the atmosphere
+local function LeaveAtmosphere(unitID, done)
+	local x, y, z = spGetUnitPosition(unitID)
+	local vx, _, vz = spGetUnitVelocity(unitID)
+	local hx, _, hz = Norm(vx, 0, vz)
+	if hx == 0 and hz == 0 then hz = 1 end
+	StartLeg(unitID, {
+		x = x + hx * LEG.climbRun, y = y + LEG.climbHeight, z = z + hz * LEG.climbRun,
+		vx = hx * 12, vy = LEG.climbSpeed, vz = hz * 12,
+		frames = LEG.climbFrames, last = true,
+		done = function(finished) if finished then done() end end,
+	})
+	Spring.PlaySoundFile("dropship_burn", 0.6, x, y, z)
+end
+
+--------------------------------------------------------------------------------
 -- Callins
 --------------------------------------------------------------------------------
 
@@ -811,6 +1041,9 @@ function gadget:UnitDestroyed(unitID)
 	planes[unitID] = nil
 	pending[unitID] = nil
 	grounded[unitID] = nil
+	local leg = legs[unitID]
+	legs[unitID] = nil
+	if leg and leg.done then leg.done(false) end
 end
 
 function gadget:GameFrame(n)
@@ -846,11 +1079,18 @@ function gadget:GameFrame(n)
 	for unitID, s in pairs(planes) do
 		Fly(unitID, s)
 	end
+	if next(legs) then
+		local flying = {}
+		for unitID in pairs(legs) do flying[#flying + 1] = unitID end
+		for _, unitID in ipairs(flying) do
+			if legs[unitID] then FlyLeg(unitID, legs[unitID]) end
+		end
+	end
 end
 
 function gadget:Initialize()
 	UpdateMapTop()
-	if not ENABLED or not next(aeroDefs) then
+	if not next(aeroDefs) then
 		gadgetHandler:RemoveGadget()
 		return
 	end
@@ -877,4 +1117,8 @@ GG.AeroFlight = {
 		if aeroDefs[unitDefID] then pending[unitID] = unitDefID end
 	end,
 	IsFlown = function(unitID) return planes[unitID] ~= nil end,
+	LeaveHangar = LeaveHangar,
+	EnterHangar = EnterHangar,
+	EnterAtmosphere = EnterAtmosphere,
+	LeaveAtmosphere = LeaveAtmosphere,
 }

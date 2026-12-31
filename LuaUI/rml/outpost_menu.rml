@@ -71,6 +71,33 @@
 		.category.on { image-color: #00ff00ff; }
 		.category .fg { decorator: ninepatch(mcl-btn-fg-outer, mcl-btn-fg-inner, 10dp); }
 
+		/* Sorties: one tile per ready aerofighter, 5 x 2. The details make room for the
+		   button that sends them */
+		#menu.sorties { width: 470dp; }
+		#menu.sorties #grid { width: 450dp; height: 180dp; }
+		#menu.sorties #info { top: auto; height: 100dp; right: 118dp; }
+		#menu.sorties .tile.done:hover .icon { image-color: #ffffffff; }
+		#menu.sorties .tile .outline { left: 3dp; top: 3dp; right: 3dp; bottom: 3dp; decorator: none; border: 2dp #00ff00; }
+		#menu.sorties .tile .label { top: auto; bottom: 10dp; transform: none; font-size: 12dp; }
+		#designate {
+			position: absolute;
+			right: 10dp; bottom: 10dp;
+			width: 100dp; height: 100dp;
+			image-color: #00b300ff;
+			color: #ffffff;
+			font-family: Anta;
+			font-weight: normal;
+			font-size: 14dp;
+			line-height: 19dp;
+			font-effect: outline(2dp #000000);
+			decorator: ninepatch(mcl-btn-bk-outer, mcl-btn-bk-inner, 10dp);
+		}
+		#designate .fg { decorator: ninepatch(mcl-btn-fg-outer, mcl-btn-fg-inner, 10dp); }
+		#designate .caption { position: absolute; left: 0; right: 0; top: 50%; text-align: center; transform: translateY(-50%); }
+		body #designate.off, body #designate.off:hover, body #designate.off:active { image-color: #1e1e1eff; color: #909090; }
+		body #designate.off:hover .fg { image-color: #ffffff00; }
+		body #designate.on, body #designate.on:hover { image-color: #ff4030ff; }
+
 		/* Upgrades: rows as in the Unit Card's perk window, same colours */
 		#list { display: none; position: absolute; left: 10dp; right: 10dp; top: 10dp; bottom: 10dp; }
 		#menu.upgrades #list { display: block; }
@@ -200,7 +227,7 @@
 		data-style-left="b.x + 'px'" data-style-top="b.y + 'px'"
 		data-event-click="open_menu(it_index)"><div class="fg"></div><div class="caption">{{b.text}}</div></div>
 
-	<div id="menu" class="mcl-window" data-if="open" data-class-turrets="kind == 'turrets'" data-class-upgrades="kind == 'upgrades'" data-class-modules="kind == 'modules'">
+	<div id="menu" class="mcl-window" data-if="open" data-class-turrets="kind == 'turrets'" data-class-upgrades="kind == 'upgrades'" data-class-modules="kind == 'modules'" data-class-sorties="kind == 'sorties'">
 		<div id="categories" data-class-onerow="one_row">
 			<div class="mcl-btn category" data-for="c : categories" data-if="c.show" data-class-on="c.on"
 				data-event-click="open_category(it_index)"><div class="fg"></div><div class="caption">{{c.text}}</div></div>
@@ -230,6 +257,8 @@
 			<div id="info-tip">{{info_tip}}</div>
 			<div class="mcl-scroll-border"></div>
 		</div>
+		<div id="designate" class="mcl-btn" data-if="kind == 'sorties'" data-class-off="!can_designate" data-class-on="designating"
+			data-event-click="designate()"><div class="fg"></div><div class="caption">DESIGNATE<br/>TARGET</div></div>
 	</div>
 </body>
 </rml>

@@ -27,15 +27,19 @@ end
 --   UPGRADE OUTPOST: any outpost with upgrades (perk_defs.lua) it doesn't have yet.
 --   DEPLOY TURRETS: Turret Control Node. Picking a turret starts the normal placement.
 --   Heavy turrets are always listed, locked until that node has the upgrade.
+--   SORTIES: Aerofighter Control Tower, grey until an aerofighter is ready. A tile for each
+--   ready one, Shift picks several. DESIGNATE TARGET keeps the window open and waits for a
+--   click on the map: left sends them there, right cancels. outpost_airCon.lua gets the order
+--   as a Lua message; the tower's own "aero_sortie" command only brings the cursor.
 --   MODIFY MECH: Mech Bay with a mech in it. The buttons above the window are the bay's
 --   own mod menus (outpost_mechBay.lua): six for most mechs, Omni Configs and Special
 --   Ammo for an omnimech. The gadget shows the chosen menu's mods on the bay, and those
 --   are the tiles. Left click installs, right click removes, the window stays open.
---   GET OUT, SELL MECH: Mech Bay with a mech in it. No window. Both also on a landed
---   dropship while it repairs Mechs (scripts/Anims/DropshipRamps.lua gives it the commands).
+--   The bay is told while the window is open, so that it doesn't send the mech out.
+--   GET OUT, SELL MECH: Mech Bay with a mech in it. No window.
 --
--- DEPLOY SUPPORT, UNDEPLOY: on a selected J-27 or Savior, following the rules param
--- "support_state" (scripts/Vehicle.lua). A Savior with a mech in it also has GET OUT.
+-- A selected Savior with a mech on it has GET OUT too. J-27s and Saviors deploy by
+-- themselves (outpost_mechBay.lua).
 --
 -- The buttons make way while a window is open or a building is being placed, and only
 -- show with the camera within BUTTON_RANGE of the distance where units turn to icons.
@@ -52,10 +56,10 @@ local MODULE_DIR = "/LuaUI/rml/skin/modules/"  -- the same hexagon without a sym
 local BEACON_ID       = UnitDefNames["beacon"].id
 local BEACON_POINT_ID = UnitDefNames["beacon_point"].id
 local MECHBAY_ID      = UnitDefNames["outpost_mechbay"].id
+local AIRCON_ID       = UnitDefNames["outpost_aircon"].id
+local MAX_AEROS, AERO_READY = 6, 2 -- as in outpost_airCon.lua
 
-local J27_ID          = UnitDefNames["j27"].id
 local SAVIOR_ID       = UnitDefNames["savior"].id
-local SUPPORT_DEFS    = { J27_ID, SAVIOR_ID }
 
 local BUTTON_RANGE   = 0.66 -- of the outpost points' icon distance
 local ICON_MULT      = VFS.Include("Gamedata/icontypes.lua", nil, VFS.ZIP).beaconpoint.distance
@@ -76,25 +80,17 @@ local UPGRADE_PICS = {
 	perkturretcontrol_2 = "/unitpics/HTurret_Sniper.png",
 }
 
--- by support_state, as in scripts/Vehicle.lua
-local SUPPORT_BUTTONS = {
-	[0] = { action = "support_deploy", text = "DEPLOY SUPPORT" },
-	[1] = { action = "support_deploy", text = "DEPLOYING", busy = true },
-	[2] = { action = "support_undeploy", text = "UNDEPLOY" },
-	[3] = { action = "support_undeploy", text = "UNDEPLOYING", busy = true },
-}
-local NO_CRATES = { action = "support_deploy", text = "OUT OF AMMO", busy = true }
-
-local OUTPOST_DEFS = {} -- unitDefIDs of every outpost, and the dropships that carry Mechs, in a fixed order
+local OUTPOST_DEFS = {} -- unitDefIDs of every outpost, in a fixed order
 for unitDefID, ud in pairs(UnitDefs) do
-	if ud.customParams.baseclass == "outpost" or ud.customParams.dropship == "mech" then OUTPOST_DEFS[#OUTPOST_DEFS + 1] = unitDefID end
+	if ud.customParams.baseclass == "outpost" then OUTPOST_DEFS[#OUTPOST_DEFS + 1] = unitDefID end
 end
 table.sort(OUTPOST_DEFS)
 
 local CONTROLLABLE_DEFS = {} -- [unitDefID] = true: what a drag picks over everything else
 for unitDefID, ud in pairs(UnitDefs) do
 	local cp = ud.customParams
-	if cp.baseclass == "mech" or cp.support or (cp.baseclass == "aero" and not cp.dropship) then
+	local support = cp.support and ud.name ~= "excavator" -- the Militia's, not the player's
+	if cp.baseclass == "mech" or support or (cp.baseclass == "aero" and not cp.dropship) then
 		CONTROLLABLE_DEFS[unitDefID] = true
 	end
 end
@@ -122,6 +118,9 @@ local ordered = {}     -- [pointID] = clock time of our order
 local upgradesLeft = {} -- [outpostID] = {time, bool}
 local lastSelected = {} -- [beaconID or pointID] = true, as of the last LinkSelection
 local placing          -- {cmdID, deadline}: build command to activate
+local chosenAeros = {} -- [asset id] = true, in the Sorties window
+local designating = false -- waiting for the click on their target
+local sortieCmdID
 local mouseWasDown = false
 local beforeDrag       -- [unitID] = true, selection when the left button went down
 
@@ -248,22 +247,6 @@ local function HasMech(outpostID)
 	return LoadedMech(outpostID) ~= nil
 end
 
-local function IsMechShip(unitID)
-	return UnitDefs[Spring.GetUnitDefID(unitID)].customParams.dropship == "mech"
-end
-
--- a dropship only has the command while it can use it
-local function ShipOffers(unitID, action)
-	if not IsMechShip(unitID) then return false end
-	for _, desc in ipairs(Spring.GetUnitCmdDescs(unitID) or {}) do
-		if desc.action == action then return true end
-	end
-	return false
-end
-
-local function CanGetOut(unitID) return HasMech(unitID) or ShipOffers(unitID, "mechbay_out") end
-local function CanSell(unitID) return HasMech(unitID) or ShipOffers(unitID, "mechbay_sell") end
-
 -- the mod menus the bay offers for its mech, and which one is showing
 local function CategoryList(bayID)
 	local list = {}
@@ -317,6 +300,45 @@ local function ModuleEntries(bayID)
 	return list
 end
 
+local function IsAircon(outpostID)
+	return Spring.GetUnitDefID(outpostID) == AIRCON_ID
+end
+
+local function AeroWeapons(ud)
+	local names, counts = {}, {}
+	for i = 1, #ud.weapons do
+		local wd = WeaponDefs[ud.weapons[i].weaponDef]
+		if wd and wd.name:lower() ~= "sight" then
+			local name = (wd.description and wd.description ~= "") and wd.description or wd.name
+			if not counts[name] then names[#names + 1] = name end
+			counts[name] = (counts[name] or 0) + 1
+		end
+	end
+	for i, name in ipairs(names) do names[i] = counts[name] .. " x " .. name end
+	return table.concat(names, ", ")
+end
+
+-- one per ready aerofighter. AERO_n = "id:unitDefID:state:from:till:unitID:hull %", see Publish in outpost_airCon.lua
+local function SortieEntries()
+	local list, kept = {}, {}
+	for i = 1, MAX_AEROS do
+		local text = tostring(Spring.GetTeamRulesParam(Spring.GetMyTeamID(), "AERO_" .. i) or "")
+		local id, unitDefID, state, hull = text:match("^(%d+):(%d+):(%d+):%d+:%d+:%d+:(%d+)$")
+		local ud = id and UnitDefs[tonumber(unitDefID)]
+		if ud and tonumber(state) == AERO_READY then
+			id, hull = tonumber(id), tonumber(hull)
+			kept[id] = chosenAeros[id]
+			local delay = tonumber(ud.customParams.entrydelay) or 15
+			list[#list + 1] = { cmdID = id, name = ud.humanName, tip = ud.energyCost .. " t. " .. AeroWeapons(ud), delay = delay,
+				costText = "Arrives in " .. delay .. " s", done = chosenAeros[id] or false, src = UnitPic(ud), label = hull < 100 and ("Hull " .. hull .. "%") or "" }
+		end
+	end
+	chosenAeros = kept
+	return list
+end
+
+local function NoneReady() return #SortieEntries() == 0 end
+
 -- w, h: dp, same as #menu in outpost_menu.rml. No h = a list, ROW_H per entry.
 -- tiles: how many fit in h; the window grows a row of 4 at a time for more (special ammo
 -- of the Marik Orion ON1-MB, 12, and Raven RVN-3M, 9).
@@ -328,12 +350,13 @@ local LIST_H, ROW_H = 38, 90 -- a row of tiles is as high as a row of the list
 local MENUS = {
 	outposts = { w = 380, h = 380, entries = OutpostEntries, title = "Deploy outpost", tip = "Point at an outpost to see what it does." },
 	turrets  = { w = 470, h = 380, button = "DEPLOY TURRETS", available = HasTurretSlots, entries = TurretEntries, title = "Deploy turrets", tip = "Point at a turret to see its details." },
+	sorties  = { w = 470, h = 220, tiles = 5, button = "SORTIES", available = IsAircon, busy = NoneReady, entries = SortieEntries, title = "Available sorties", tip = "Pick an aerofighter, hold Shift for more than one. Then designate their target." },
 	upgrades = { w = 420, button = "UPGRADE OUTPOST", available = HasUpgradesLeft, entries = UpgradeEntries },
 	modules  = { w = 380, h = 350, tiles = 8, top = 80, button = "MODIFY MECH", available = HasMech, entries = ModuleEntries, title = "Modify mech", tip = "Point at a module to see what it does.", none = "Nothing here fits this mech." },
-	getout   = { button = "GET OUT", available = CanGetOut, action = "mechbay_out" },
-	sellmech = { button = "SELL MECH", shipButton = "SELL MECHS", available = CanSell, action = "mechbay_sell" },
+	getout   = { button = "GET OUT", available = HasMech, action = "mechbay_out" },
+	sellmech = { button = "SELL MECH", available = HasMech, action = "mechbay_sell" },
 }
-local OUTPOST_MENUS = { "upgrades", "turrets", "modules", "sellmech", "getout" } -- top to bottom
+local OUTPOST_MENUS = { "upgrades", "sorties", "turrets", "modules", "sellmech", "getout" } -- top to bottom
 
 --------------------------------------------------------------------------------
 -- Buttons
@@ -362,7 +385,7 @@ end
 
 -- centred on the unit, kept on screen
 local function PlaceMenu()
-	local bx, by = ScreenPos(openUnit)
+	local bx, by, sz = ScreenPos(openUnit)
 	if not bx then return end
 	local vsx, vsy = Spring.GetViewGeometry()
 	local dp = MCLUI.context.dp_ratio
@@ -372,6 +395,11 @@ local function PlaceMenu()
 	local top = (kind.top or 0) * dp
 	local menu = document:GetElementById("menu")
 	menu.style.height = string.format("%dpx", h)
+	if designating then -- stays with the tower, so that it doesn't cover what the player scrolls to
+		if sz >= 1 then bx = -10 * w end -- behind the camera
+		menu.style.left, menu.style.top = string.format("%dpx", bx - w / 2), string.format("%dpx", by - h / 2)
+		return
+	end
 	menu.style.left = string.format("%dpx", math.max(0, math.min(vsx - w, bx - w / 2)))
 	menu.style.top = string.format("%dpx", math.max(top, math.min(vsy - h, by - h / 2)))
 end
@@ -499,8 +527,8 @@ local function FindButtons()
 				local first = #found + 1
 				for _, kind in ipairs(OUTPOST_MENUS) do
 					if MENUS[kind].available(outpostID) then
-						found[#found + 1] = { unitID = outpostID, kind = kind, action = MENUS[kind].action, busy = false,
-							text = IsMechShip(outpostID) and MENUS[kind].shipButton or MENUS[kind].button, offset = 0 }
+						found[#found + 1] = { unitID = outpostID, kind = kind, action = MENUS[kind].action, busy = MENUS[kind].busy and MENUS[kind].busy() or false,
+							text = MENUS[kind].button, offset = 0 }
 					end
 				end
 				-- stacked around the outpost, in two columns (read left to right) if there are many
@@ -515,18 +543,9 @@ local function FindButtons()
 			end
 		end
 	end
-	for _, unitDefID in ipairs(SUPPORT_DEFS) do
-		for _, supportID in ipairs(selected[unitDefID] or {}) do
-			if IsMine(supportID) and not Spring.GetUnitTransporter(supportID) then
-				local state = spGetUnitRulesParam(supportID, "support_state") or 0
-				local b = SUPPORT_BUTTONS[state]
-				if state == 0 and spGetUnitRulesParam(supportID, "support_crates") == 0 then b = NO_CRATES end
-				local getOut = state == 2 and HasMech(supportID)
-				found[#found + 1] = { unitID = supportID, action = b.action, busy = b.busy or false, text = b.text, offset = getOut and -0.5 or 0 }
-				if getOut then
-					found[#found + 1] = { unitID = supportID, action = MENUS.getout.action, busy = false, text = MENUS.getout.button, offset = 0.5 }
-				end
-			end
+	for _, saviorID in ipairs(selected[SAVIOR_ID] or {}) do
+		if IsMine(saviorID) and HasMech(saviorID) then
+			found[#found + 1] = { unitID = saviorID, action = MENUS.getout.action, busy = false, text = MENUS.getout.button, offset = 0 }
 		end
 	end
 	return found
@@ -571,8 +590,21 @@ end
 local function ShowInfo()
 	local e = hovered and entries[hovered]
 	local menu = MENUS[openKind]
+	local tip = menu and menu.tip
+	if openKind == "sorties" then
+		local count, delay = 0, 0
+		for _, aero in ipairs(entries) do
+			if aero.done then count, delay = count + 1, math.max(delay, aero.delay) end
+		end
+		Set("can_designate", count > 0)
+		if designating then
+			tip = "Left-click a target, right-click to cancel."
+		elseif count > 0 then
+			tip = count .. " selected, arriving in " .. delay .. " s."
+		end
+	end
 	Set("info_name", e and e.name or (menu and menu.title) or "")
-	Set("info_tip", e and e.tip or (menu and #entries == 0 and not categoryPending and menu.none) or (menu and menu.tip) or "")
+	Set("info_tip", e and e.tip or (menu and #entries == 0 and not categoryPending and menu.none) or tip or "")
 	Set("info_cost", e and CostText(e) or "")
 	Set("info_locked", (e and e.locked) or false)
 end
@@ -627,7 +659,7 @@ local function RefreshEntries()
 		rows[i] = { show = e ~= nil, src = e and e.src or (ICON_DIR .. "outpost_uplink.png"),
 			name = e and e.name or "", label = e and e.label or "", tip = e and e.tip or "", cost = e and CostText(e) or "",
 			locked = e and e.locked or false, done = e and e.done or false, leads = e and e.leads or false, newrow = e and e.newrow or false }
-		key[i] = e and (e.cmdID .. (e.locked and "L" or "") .. (e.done and "D" or "") .. (e.label and e.src or "")) or "-"
+		key[i] = e and (e.cmdID .. (e.locked and "L" or "") .. (e.done and "D" or "") .. (e.label and e.label .. e.src or "")) or "-"
 	end
 	key = table.concat(key, " ")
 	if key ~= lastItemKey then
@@ -638,10 +670,17 @@ local function RefreshEntries()
 	return true
 end
 
+local function TellBay(open)
+	if openKind == "modules" and openUnit then Spring.SendLuaRulesMsg("mcl_bay:" .. openUnit .. (open and ":1" or ":0")) end
+end
+
 local function CloseMenu()
+	TellBay(false)
 	openUnit, openKind = nil, nil
 	hovered = nil
 	category, modifiedMech, categoryPending = nil, nil, false
+	chosenAeros, designating = {}, false
+	Set("designating", false)
 	Set("open", false)
 end
 
@@ -658,6 +697,7 @@ local function PressButton(button)
 		return
 	end
 	openUnit, openKind = b.unitID, b.kind
+	TellBay(true)
 	hovered = nil
 	if not RefreshEntries() then
 		CloseMenu()
@@ -692,8 +732,52 @@ local function OrderModule(tile, remove)
 	end
 end
 
+-- a click picks one aerofighter, Shift adds more
+local function PickAero(tile)
+	local e = entries[tile]
+	if MCLUI.IsMoveMode() or not e then return end
+	local was = chosenAeros[e.cmdID]
+	if not select(4, Spring.GetModKeyState()) then
+		if next(chosenAeros, next(chosenAeros)) then was = false end -- one out of several
+		chosenAeros = {}
+	end
+	chosenAeros[e.cmdID] = not was or nil
+	RefreshEntries()
+end
+
+local function Designate()
+	if MCLUI.IsMoveMode() or not openUnit or not next(chosenAeros) or designating then return end
+	for _, desc in ipairs(Spring.GetUnitCmdDescs(openUnit) or {}) do
+		if desc.action == "aero_sortie" then sortieCmdID = desc.id end
+	end
+	if not sortieCmdID then return end
+	if Spring.GetSelectedUnitsCount() > 1 then Spring.SelectUnitArray({ openUnit }) end
+	placing = { cmdID = sortieCmdID, deadline = os.clock() + PLACE_TIMEOUT }
+	designating = true
+	Set("designating", true)
+	ShowInfo()
+end
+
+-- the click on the map: an enemy, or a place to patrol. Over a friendly unit that is where it stands
+local function SendSortie(params)
+	local ids = {}
+	for id in pairs(chosenAeros) do ids[#ids + 1] = id end
+	local x, _, z = params[1], params[2], params[3]
+	local targetID = not z and x
+	if targetID and Spring.IsUnitAllied(targetID) then
+		x, _, z = Spring.GetUnitPosition(targetID)
+		targetID = nil
+	end
+	if #ids > 0 and (targetID or z) then
+		local target = targetID and ("u:" .. targetID) or string.format("g:%d:%d", x, z)
+		Spring.SendLuaRulesMsg("mcl_aero:sortie:" .. table.concat(ids, ",") .. ":" .. target)
+	end
+	CloseMenu()
+end
+
 local function Order(tile)
 	if openKind == "modules" then return OrderModule(tile, false) end
+	if openKind == "sorties" then return PickAero(tile) end
 	local e = entries[tile]
 	if MCLUI.IsMoveMode() or not openUnit or not e or e.locked or e.done then return end
 	if openKind == "turrets" then
@@ -717,7 +801,7 @@ end
 
 -- a press on any MCL panel: close unless it is on the window
 local function PanelPress(x, y)
-	if not openUnit then return end
+	if not openUnit or designating then return end
 	local el = document:GetElementById("menu")
 	local top = (MENUS[openKind].top or 0) * MCLUI.context.dp_ratio
 	if x >= el.absolute_left and x <= el.absolute_left + el.offset_width
@@ -747,6 +831,8 @@ function widget:Initialize()
 			items = {},
 			categories = {},
 			one_row = false,
+			can_designate = false, designating = false,
+			designate = function() Designate() end,
 			info_name = "", info_tip = "", info_cost = "", info_locked = false,
 			open_menu = function(event, index) PressButton((tonumber(index) or -1) + 1) end,
 			order = function(event, index) Order((tonumber(index) or -1) + 1) end,
@@ -782,12 +868,18 @@ function widget:Update(dt)
 	-- presses that reach the engine were not on a panel, so they are outside
 	local _, _, left, middle, right = Spring.GetMouseState()
 	local down = left or middle or right
-	if down and not mouseWasDown and openUnit then CloseMenu() end
+	if down and not mouseWasDown and openUnit and not designating then CloseMenu() end
 	mouseWasDown = down
 
 	FilterDrag(left)
 	LinkSelection()
-	if placing then StartPlacing() end
+	if placing then
+		StartPlacing()
+	elseif designating and not (left or right) and select(2, Spring.GetActiveCommand()) ~= sortieCmdID then -- cancelled
+		designating = false
+		Set("designating", false)
+		if openUnit then ShowInfo() end
+	end
 	UpdateButtons()
 
 	if openUnit then
@@ -811,7 +903,12 @@ end
 
 -- An outpost bought from the engine's order menu goes to every selected point. With the
 -- slots of a beacon selected together that would buy one for each, so send it to one.
-function widget:CommandNotify(cmdID)
+function widget:CommandNotify(cmdID, params)
+	if cmdID == sortieCmdID then
+		if designating then SendSortie(params) end
+		Spring.SetActiveCommand(0) -- with Shift down it would stay
+		return true
+	end
 	local selectedPoints = Spring.GetSelectedUnitsSorted()[BEACON_POINT_ID]
 	if not selectedPoints or #selectedPoints < 2 then return false end
 	local isOutpost = false
@@ -840,6 +937,7 @@ function widget:ViewResize()
 end
 
 function widget:Shutdown()
+	TellBay(false)
 	if MCLUI then
 		MCLUI.OnPanelPress("outpost_menu", nil)
 		MCLUI.CloseDocument(document, model and MODEL_NAME)

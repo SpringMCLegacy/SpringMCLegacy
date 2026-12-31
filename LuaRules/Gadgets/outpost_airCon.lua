@@ -1,7 +1,7 @@
 function gadget:GetInfo()
   return {
 	name      = "Outpost - Aerofighter Control Tower",
-	desc      = "Allows structures to order aircraft sorties.",
+	desc      = "Buys, stores and launches aerofighters, one by one",
 	author    = "Evil4Zerggin, Adapted by FLOZi",
 	date      = "13 February 2008, Adapted 12/08/25",
 	license   = "GNU GPL v2",
@@ -12,19 +12,30 @@ end
 
 if not gadgetHandler:IsSyncedCode() then return false end
 
-local sqrt = math.sqrt
-local max, sin, cos, atan2 = math.max, math.sin, math.cos, math.atan2
+--------------------------------------------------------------------------------
+-- Every aerofighter a team owns is an asset of its own, stored until it is sent on a sortie:
+--   Ordering -> Ready -> Deploying -> Deployed -> Returning -> Rearming -> Ready ...
+-- They are bought and sold on the Aero tab of the Dropship panel (mcl_gui_dropzone.lua) and launched
+-- with the SORTIES button of the Control Tower (mcl_gui_outpost_menu.lua). Both widgets read the team
+-- rules params AERO_1, AERO_2... and send their orders as Lua messages, see RecvLuaMsg.
+-- SmartBot uses GG.BuyAeros, GG.LaunchAeros and GG.SellStoredAero.
+-- Aerofighters fly out of the hangar of the team's dropship and back into it. Without a dropship they
+-- drop from orbit over the Dropzone and climb back up there. The flying is done by unit_aeroFlight.lua,
+-- the hangar is in scripts/Anims/DropshipSpheroid.lua and Dropships/Leopard.lua.
+-- The Avenger (customParams.spawnattarget) flies itself: scripts/Anims/Dropships/Avenger.lua
+--------------------------------------------------------------------------------
 
-local CMD_PLANES = GG.CustomCommands.GetCmdID("CMD_PLANES")
-local PATROL_DISTANCE = 1000
-local FORMATION_SEPARATION = 128
-local DIAG_FORMATION_SEPARATION = FORMATION_SEPARATION * sqrt(2)
-local RETREAT_TOLERANCE = 64 --retreating planes disappear when they reach this distance from the map edge
-local CRUISE_SPEED = 0.75
-local PLANE_STATE_ACTIVE = 0
-local PLANE_STATE_RETREAT = 1
-local DEPOSIT_AMOUNT = 0.65
-local PENALTY_AMOUNT = 0.1
+local modOptions = Spring.GetModOptions()
+
+local MAX_AEROS = 6 -- per team, on sorties or not
+local REGEN = 1 -- hull points per frame of an Avenger that is off the map, as for the dropships in game_dropships.lua
+local LAUNCH_GAP = 40 -- frames between two aeros leaving the hangar
+local ENTRY_GAP = 15 -- frames between two aeros dropping from orbit
+local ENTRY_SPACING = 160 -- sideways
+local PATROL_DISTANCE = 1000 -- how far short of a target the waypoint is, that they patrol from
+local DOCK_RANGE = 2300 -- they line up for the hangar from here
+local SPACE_RANGE = 1200 -- they climb to orbit this close to the Dropzone
+local AERO_MSG = "mcl_aero:"
 
 -- a scout plane can cover 24 map squares on a 'normal' tank of gas (60 seconds).
 -- this becomes a reference point for how much to scale fuel amounts based on
@@ -34,518 +45,575 @@ local PENALTY_AMOUNT = 0.1
 local REFERENCE_FUEL_AMOUNT = 17
 local DEFAULT_FUEL = 60
 
-local CreateUnit = Spring.CreateUnit
-local DestroyUnit = Spring.DestroyUnit
-local SetUnitPosition = Spring.SetUnitPosition
-local SetUnitRotation = Spring.SetUnitRotation
-local SetUnitVelocity = Spring.SetUnitVelocity
-local GetTeamStartPosition = Spring.GetTeamStartPosition
-local GetUnitCmdDescs = Spring.GetUnitCmdDescs
-local EditUnitCmdDesc = Spring.EditUnitCmdDesc
-local InsertUnitCmdDesc = Spring.InsertUnitCmdDesc
-local UseUnitResource = Spring.UseUnitResource
-local GetUnitIsStunned = Spring.GetUnitIsStunned
+local ORDERING, READY, DEPLOYING, DEPLOYED, RETURNING, REARMING = 1, 2, 3, 4, 5, 6
+
+local max, min, sqrt, floor = math.max, math.min, math.sqrt, math.floor
 local GetUnitDefID = Spring.GetUnitDefID
 local GetUnitTeam = Spring.GetUnitTeam
 local GetUnitPosition = Spring.GetUnitPosition
-local GetUnitHealth = Spring.GetUnitHealth
-local GetGameFrame = Spring.GetGameFrame
-local GetGroundHeight = Spring.GetGroundHeight
-local SendMessageToTeam = Spring.SendMessageToTeam
-
-
-local GetTeamRulesParam = Spring.GetTeamRulesParam
-local SetTeamRulesParam = Spring.SetTeamRulesParam
 local GetUnitRulesParam = Spring.GetUnitRulesParam
 local SetUnitRulesParam = Spring.SetUnitRulesParam
-
-local vNormalized
-local vRotateY
-local vClampToMapSize
-local vNearestMapEdge
-local vDistanceToMapEdge
-
-local DelayCall
-
-local SetUnitNoSelect = Spring.SetUnitNoSelect
+local GetGameFrame = Spring.GetGameFrame
 local GiveOrderToUnit = Spring.GiveOrderToUnit
 
-local mapSizeX, mapSizeZ = Game.mapSizeX, Game.mapSizeZ
-local mapX, mapY = Game.mapX, Game.mapY
-
-local CMD_IDLEMODE = CMD.IDLEMODE
-local CMD_AUTOREPAIRLEVEL = CMD.AUTOREPAIRLEVEL
-local CMD_MOVE = CMD.MOVE
-local CMD_FIGHT = CMD.FIGHT
-local CMD_PATROL = CMD.PATROL
-local CMD_ATTACK = CMD.ATTACK
-local CMD_OPT_SHIFT = CMD.OPT_SHIFT
-
--- Menus
-local typeStrings = {"order", "deploy"}--, "support"}
-local typeStringIndex = {}
-for i, v in ipairs(typeStrings) do
-	typeStringIndex[v] = i
-end
-local typeStringAliases = { 
-	["order"] 	= GG.Pad(10,"Order", "Aeros"),
-	["deploy"] 	= GG.Pad(10,"Deploy", "Sorties"), 
-	--["support"] = GG.Pad(10,"Support", "VTOL"), 
-}
-
-local aeroMenuCmdDescs = {}
-local menuCmdIDs = {}
-for i, typeString in ipairs(typeStrings) do
-	local cmdID = GG.CustomCommands.GetCmdID("CMD_MENU_" .. typeString:upper())
-	aeroMenuCmdDescs[i] = {
-		id     = cmdID,
-		type   = CMDTYPE.ICON,
-		name   = typeStringAliases[typeString],
-		action = 'menu' .. typeString,
-		tooltip = "Switch menu to " .. typeStringAliases[typeString]:gsub("%s+\n", " "),
-		texture = 'bitmaps/ui/filter.png',
-	}
-	menuCmdIDs[cmdID] = typeString
-end
-menuCmdIDs[GG.CustomCommands.GetCmdID("CMD_RUNNING_TOTAL")] = "previous"
-menuCmdIDs[GG.CustomCommands.GetCmdID("CMD_RUNNING_TONS")] = "next"
-menuCmdIDs.n = #typeStrings
-local menuTypeCache = {}
-
--- Sorties
-local AIRCON_UD = UnitDefNames["outpost_aircon"]
+local AIRCON_ID = UnitDefNames["outpost_aircon"].id
 local aeroCache = {} -- unitDefID = true
-GG.aeroCache = aeroCache -- just in case
-local aeroBuildOptionsCache = {}
+GG.aeroCache = aeroCache
+local GetScriptEnv, CallAsUnit -- not there yet when this loads
+local sideAeroDefs = {} -- [side][unitDefID] = true
 
---local sideSortieCmdDescs = {}
-local sortieDefs = {}
-local sortieCmdIDs = {} --cmdID = { unitDefID, unitDefID... name, units, delay, cmdDesc }
-
-local teamSorties = {} -- [teamID][unitDefID] = {active = number, offscreen = number} -- offscreen = ordered + returning + inbound
+local radios = {} -- [teamID] = {[unitID] = true}, the Control Towers
+local unlocked = {} -- [unitID] = true, towers with the Assault Dropship upgrade
+local ships = {} -- [teamID] = unitID of its dropship
+local teamAssets = {} -- [teamID] = {{id, defID, state, from, till, unitID, health, healthFrame}, ...}
+local planes = {} -- [unitID] = asset
+local flights = {} -- aeros on their way out: {teamID, launch = frame, assets, target}
 local teamAvailableSortieSlots = {} -- teamID = number
 GG.teamAvailableSortieSlots = teamAvailableSortieSlots
+local lastID = 0
+local lastReadySound = {} -- [teamID] = frame
+local ordering = false -- this gadget is giving the order
 
-local function GetDefaultTooltip(sortie, sortieUnitDef)
-	local planeList = {}
-	local duration = 0
-	local sortieMembers = sortie.members
-	for i=1,#sortieMembers do
-		local unitDef = UnitDefNames[sortieMembers[i]]
-		if unitDef then
-			local fuel = tonumber(unitDef.customParams.maxfuel) or DEFAULT_FUEL
-			if fuel > 0 and duration then
-				if fuel > duration then
-					duration = fuel
-				end
-			else
-				duration = nil
-			end
-		end
-	end
+-- picks the cursor and takes the click for the DESIGNATE TARGET button, never shown as a button itself
+local sortieCmdDesc = {
+	id = GG.CustomCommands.GetCmdID("CMD_AERO_SORTIE"),
+	type = CMDTYPE.ICON_UNIT_OR_MAP,
+	name = GG.Pad("Designate", "Target"),
+	action = "aero_sortie",
+	cursor = "Attack",
+	tooltip = "Designate the target of the sortie",
+}
 
-	local result = "Call " .. sortieUnitDef.humanName .. " - " .. sortieUnitDef.tooltip .. "\n"
-		.. "Delay " .. (sortie.entryDelay or 0) .. "s\n"
-		.. "Duration " .. (duration or "Permanent") .. "s"
-
-	return result
+local function Alive(unitID)
+	return unitID and Spring.ValidUnitID(unitID) and not Spring.GetUnitIsDead(unitID)
 end
 
--- TODO: this is copy pasta from L208 outpost_dropZone.lua LockHeavy function, generalise it?
-local locked = {} -- unitID[unitDefID] = true
-
--- Players order aerofighters from the Dropship (outpost_dropZone.lua), only SmartBot still buys them here
-local function SellsAeros(teamID)
-	return GG.AI_TEAMS and GG.AI_TEAMS[teamID] or false
+local function TeamDead(teamID)
+	return select(3, Spring.GetTeamInfo(teamID))
 end
 
-local function LockAssault(acID, lock) 
-	local cmdDescs = GetUnitCmdDescs(acID)
-	locked[acID] = locked[acID] or {}
-	for i = 1, #cmdDescs do
-		local defID = cmdDescs[i].id
-		--if defID > 0 then Spring.Echo("UMM?", sortieCmdIDs[defID] and sortieCmdIDs[defID].name) end
-		local class = (defID < 0 and tonumber(UnitDefs[-defID].customParams.unlocklevel or 0)) or (sortieCmdIDs[defID] and tonumber(sortieCmdIDs[defID].unlockLevel or 0))
-		--Spring.Echo("YOYO", class)--defID < 0 and tonumber(UnitDefs[-defID].customParams.unlocklevel or 0))
-		if class == 2 then
-			--Spring.Echo("Hiding", defID < 0 and UnitDefs[-defID].name or sortieCmdIDs[defID] and sortieCmdIDs[defID].name, lock)
-			locked[acID][math.abs(defID)] = lock
-			EditUnitCmdDesc(acID, i, {hidden = lock})		
+local function IsAvenger(unitDefID) -- drops on the target by itself, and stays damaged for a while
+	return UnitDefs[unitDefID].customParams.spawnattarget
+end
+
+local function Param(unitDefID, name, default)
+	return tonumber(UnitDefs[unitDefID].customParams[name]) or default
+end
+
+local function AssetHealth(asset) -- of one that isn't flying
+	local health = asset.health
+	return health and min(UnitDefs[asset.defID].health, health + REGEN * (GetGameFrame() - asset.healthFrame))
+end
+
+-- AERO_1 = "id:unitDefID:state:from:till:unitID:hull %", for the widgets
+local function Publish(teamID)
+	local assets = teamAssets[teamID]
+	for i = 1, MAX_AEROS do
+		local a = assets[i]
+		local text = ""
+		if a then
+			local health = a.unitID and Spring.GetUnitHealth(a.unitID) or AssetHealth(a)
+			text = table.concat({a.id, a.defID, a.state, a.from or 0, a.till or 0, a.unitID or 0,
+				health and floor(100 * health / UnitDefs[a.defID].health) or 100}, ":")
+		end
+		if (Spring.GetTeamRulesParam(teamID, "AERO_" .. i) or "") ~= text then
+			Spring.SetTeamRulesParam(teamID, "AERO_" .. i, text)
 		end
 	end
-	-- players have nothing to buy here until the Avenger is unlocked
-	local menu = lock and not SellsAeros(Spring.GetUnitTeam(acID)) and "deploy" or "order"
-	GG.ShowBuildOptionsByType(acID, menu, menuTypeCache, menuCmdIDs, typeStringIndex, locked[acID])
+	teamAvailableSortieSlots[teamID] = MAX_AEROS - #assets
+	Spring.SetTeamRulesParam(teamID, "TEAM_AERO_SLOTS_REMAINING", MAX_AEROS - #assets)
+end
+
+local function SetState(asset, state, seconds)
+	asset.state = state
+	asset.from = GetGameFrame()
+	asset.till = seconds and floor(asset.from + seconds * 30) or 0
+	Publish(asset.teamID)
+end
+
+local function AddAsset(teamID, unitDefID)
+	lastID = lastID + 1
+	local asset = {id = lastID, defID = unitDefID, teamID = teamID}
+	table.insert(teamAssets[teamID], asset)
+	return asset
+end
+
+local function RemoveAsset(asset)
+	local assets = teamAssets[asset.teamID]
+	for i, other in ipairs(assets) do
+		if other == asset then
+			table.remove(assets, i)
+			break
+		end
+	end
+	Publish(asset.teamID)
+end
+
+local function FindAsset(teamID, id)
+	for _, asset in ipairs(teamAssets[teamID]) do
+		if asset.id == id then return asset end
+	end
+end
+
+----------------------------------------------------------------
+-- buying and selling
+----------------------------------------------------------------
+
+local function FindTower(teamID, needsUnlock) -- a finished one
+	for unitID in pairs(radios[teamID]) do
+		if (unlocked[unitID] or not needsUnlock) and not select(3, Spring.GetUnitIsStunned(unitID)) then return unitID end
+	end
+end
+
+local function UpdateUnlock(teamID)
+	Spring.SetTeamRulesParam(teamID, "AERO_ASSAULT", FindTower(teamID, true) and 1 or 0)
+end
+
+local function LockAssault(unitID, lock) -- perk_defs.lua
+	unlocked[unitID] = not lock or nil
+	UpdateUnlock(GetUnitTeam(unitID))
 end
 GG.LockAssault = LockAssault
 
-local function GenerateSortie(unitDefID)
-	local unitDef = UnitDefs[unitDefID]
-	local cp = unitDef.customParams
-	local sortie = {}
-	local newLine = unitDef.description:find("\n")
-	sortie.name = unitDef.description:sub(1, newLine and newLine-1 or unitDef.description:len())
-	
-	local cmdID = GG.CustomCommands.GetCmdID("CMD_PLANES_" .. unitDefID)
-	menuTypeCache[cmdID] = "deploy"
+local function SellsAero(teamID, unitDefID)
+	local side = GG.teamSide[teamID]
+	return side and sideAeroDefs[side] and sideAeroDefs[side][unitDefID]
+		and FindTower(teamID, UnitDefs[unitDefID].customParams.unlocklevel)
+		or false
+end
+GG.SellsAero = SellsAero
 
-	sortie.members = {unitDef.name} -- TODO: get rid of this?
-	sortie.weight = cp.weight or 1 -- TODO: and this?
-	
-	sortie.entryDelay = cp.entrydelay or 15
-	sortie.prepDelay = cp.prepdelay or 15
-	sortie.groundOnly = cp.groundonly
-	sortie.alwaysAttack = cp.alwaysattack
-	sortie.spawnAtTarget = cp.spawnattarget
-	sortie.unlockLevel = cp.unlocklevel
+-- all of them or nothing
+local function BuyAeros(teamID, unitDefIDs)
+	if #unitDefIDs == 0 or TeamDead(teamID) then return false end
+	if #teamAssets[teamID] + #unitDefIDs > MAX_AEROS then return false end
+	local cost, tons = 0, 0
+	for _, unitDefID in ipairs(unitDefIDs) do
+		if not SellsAero(teamID, unitDefID) then return false end
+		cost = cost + (Spring.IsNoCostEnabled() and 0 or UnitDefs[unitDefID].metalCost)
+		tons = tons + UnitDefs[unitDefID].energyCost
+	end
+	if cost > GG.GetTeamResource(teamID, "cbills") then
+		GG.PlaySoundForTeam(teamID, "bb_insufficient_cbills", 1)
+		return false
+	elseif tons > GG.GetTeamResource(teamID, "tonnage") then
+		GG.PlaySoundForTeam(teamID, "bb_insufficient_tonnage", 1)
+		return false
+	end
+	GG.ChangeTeamResource(teamID, "cbills", -cost)
+	GG.ChangeTeamResource(teamID, "tonnage", -tons)
+	for _, unitDefID in ipairs(unitDefIDs) do
+		SetState(AddAsset(teamID, unitDefID), ORDERING, Param(unitDefID, "prepdelay", 15))
+	end
+	GG.PlaySoundForTeam(teamID, "bb_outpost_aircon_preparing", 1)
+	return true
+end
+GG.BuyAeros = BuyAeros
 
-	sortie.cmdDesc = {
-		id = cmdID,
-		action = "sortie_" .. unitDef.name,
-		name = "0\n ",
-		disabled = true,
-		cursor = "Attack",
-		tooltip = GetDefaultTooltip(sortie, unitDef),
-		texture = "unitpics/" .. unitDef.buildpicname,
-		type = sortie.groundOnly and CMDTYPE.ICON_MAP or CMDTYPE.ICON_UNIT_OR_MAP,
-	}
-	sortieCmdIDs[cmdID] = sortie
-	sortieDefs[unitDefID] = sortie
-	local side = unitDef.name:sub(1,2)
-	--sideSortieCmdDescs[side] = sideSortieCmdDescs[side] or {}
-	--sideSortieCmdDescs[side][unitDefID] = sortie.cmdDesc
+local function SellAsset(asset) -- same share as a Mech, see outpost_mechBay.lua
+	if asset.state ~= READY and asset.state ~= REARMING then return end
+	local ud = UnitDefs[asset.defID]
+	GG.ChangeTeamResource(asset.teamID, "cbills", ud.metalCost * (modOptions and modOptions.sell or 0.75))
+	GG.ChangeTeamResource(asset.teamID, "tonnage", ud.energyCost)
+	GG.PlaySoundForTeam(asset.teamID, "Chaching", 1)
+	RemoveAsset(asset)
 end
 
+-- for SmartBot: what its aeros weigh, on sorties or not
+GG.AeroTonnage = function(teamID)
+	local tons = 0
+	for _, asset in ipairs(teamAssets[teamID]) do tons = tons + UnitDefs[asset.defID].energyCost end
+	return tons
+end
 
-local planeStates = {} --unitID = state
-local radios = {} --teamID = { unitID = true, unitID = true, unitID = true... }
+GG.HasAirTower = function(teamID)
+	return next(radios[teamID]) ~= nil
+end
 
-local statusText = {
-	active 	= "Active    ",
-	prep 	= "Prepping ",
-	inbound = "Inbound  ",
-	ready 	= "Ready    ",
-	none 	= "Available",
-}
+-- for SmartBot: sells the heaviest stored aero that takes up tonnage, returns its unitDefID
+GG.SellStoredAero = function(teamID)
+	local heaviest, most = nil, 0
+	for _, asset in ipairs(teamAssets[teamID]) do
+		local tons = UnitDefs[asset.defID].energyCost
+		if (asset.state == READY or asset.state == REARMING) and tons > most then heaviest, most = asset, tons end
+	end
+	if heaviest then
+		SellAsset(heaviest)
+		return heaviest.defID
+	end
+end
 
-local function UpdateCMDs(teamID, sortie, stockpile, status)
-	local cmdID = sortie.cmdDesc.id
-	--local rulesParamName = "game_planes.stockpile" .. cmdID
-	--local stockpile = GetTeamRulesParam(teamID, rulesParamName) or 0
-	--local stockpile = teamSorties[teamID][-cmdID][status] or 0
-	local disabled = status ~= "ready"
-	if stockpile and stockpile > 0 then 
-		status = status == "none" and "active" or status
+----------------------------------------------------------------
+-- launching
+----------------------------------------------------------------
+
+-- The team's dropship and what its hangar is doing, see HangarState in DropshipSpheroid.lua:
+-- nothing (no hangar), "falling", "landing", "open" (on the ground), "leaving"
+local function FindHangar(teamID)
+	local shipID = ships[teamID]
+	if not Alive(shipID) then return end
+	local env = GetScriptEnv(shipID)
+	local state = env and env.HangarState and CallAsUnit(shipID, env.HangarState)
+	return state and shipID, state, env
+end
+
+local function UseHangar(shipID, use)
+	if Alive(shipID) then
+		CallAsUnit(shipID, GetScriptEnv(shipID).HangarUse, use)
+	end
+end
+
+-- target = {unitID} or {x, y, z}. Returns true if anything goes
+local function LaunchAeros(teamID, assets, target)
+	if not FindTower(teamID) then return false end
+	local flight = {teamID = teamID, assets = {}, target = target}
+	if #target == 1 then
+		local x, y, z = GetUnitPosition(target[1])
+		if not x then return false end
+		flight.lastPos = {x, y, z}
+	end
+	local delay = 0
+	for _, asset in ipairs(assets) do
+		if asset.state == READY and asset.teamID == teamID then
+			table.insert(flight.assets, asset)
+			delay = max(delay, Param(asset.defID, "entrydelay", 15)) -- they arrive together
+		end
+	end
+	if #flight.assets == 0 then return false end
+	for _, asset in ipairs(flight.assets) do SetState(asset, DEPLOYING, delay) end
+	flight.launch = GetGameFrame() + delay * 30
+	-- a dropship on the ground holds its launch for them, with the hangar open
+	for _, asset in ipairs(flight.assets) do
+		local shipID, hangar = FindHangar(teamID)
+		if hangar == "open" and not IsAvenger(asset.defID) then
+			flight.ship = shipID
+			UseHangar(shipID, true)
+			break
+		end
+	end
+	table.insert(flights, flight)
+	return true
+end
+
+-- every ready one of a type, or of any type
+GG.LaunchAeros = function(teamID, unitDefID, target)
+	local ready = {}
+	for _, asset in ipairs(teamAssets[teamID]) do
+		if not unitDefID or asset.defID == unitDefID then ready[#ready + 1] = asset end
+	end
+	return LaunchAeros(teamID, ready, target)
+end
+
+local function DropzonePos(teamID)
+	local dropZoneID = GG.teamDropZones[teamID]
+	if Alive(dropZoneID) then return GetUnitPosition(dropZoneID) end
+end
+
+local function GiveMission(unitID, target, waypoint)
+	ordering = true
+	GiveOrderToUnit(unitID, CMD.IDLEMODE, {0}, {}) -- no landing
+	if #target == 1 then -- attack it, then patrol to the waypoint
+		GiveOrderToUnit(unitID, CMD.ATTACK, target, {})
+		GiveOrderToUnit(unitID, CMD.PATROL, waypoint, {"shift"})
+	else -- fight to the waypoint, then patrol to the target
+		GiveOrderToUnit(unitID, CMD.FIGHT, waypoint, {})
+		GiveOrderToUnit(unitID, CMD.PATROL, target, {"shift"})
+	end
+	ordering = false
+end
+
+local function SpawnAero(asset, x, y, z)
+	local unitDef = UnitDefs[asset.defID]
+	local unitID = Spring.CreateUnit(asset.defID, x, y, z, 0, asset.teamID)
+	if not unitID then return end -- unit limit
+	-- scale plane fuel to map size (roughly)
+	local fuelBoost = sqrt(Game.mapX ^ 2 + Game.mapY ^ 2) / REFERENCE_FUEL_AMOUNT
+	SetUnitRulesParam(unitID, "fuel", fuelBoost * Param(asset.defID, "maxfuel", DEFAULT_FUEL))
+	local health = AssetHealth(asset)
+	if health then Spring.SetUnitHealth(unitID, health) end
+	planes[unitID] = asset
+	asset.unitID = unitID
+	asset.flying = false -- until it is through the hangar or the atmosphere
+	SetState(asset, DEPLOYED)
+	return unitID
+end
+
+local function Voice(unitID, line)
+	local env = GetScriptEnv(unitID)
+	if env and env.PlaneVoice and UnitDefs[GetUnitDefID(unitID)].customParams.planevoice then
+		CallAsUnit(unitID, env.PlaneVoice, line)
+	end
+end
+
+-- One aero of a flight. Returns false if it has to wait
+local function LaunchAero(flight, asset, index)
+	local teamID, target = flight.teamID, flight.target
+	local unitDefID = asset.defID
+	local tx, ty, tz
+	if #target == 1 then
+		tx, ty, tz = GetUnitPosition(target[1])
+		if not tx or not Alive(target[1]) then -- gone: to where it was last
+			target = flight.lastPos
+			flight.target = target
+		end
+	end
+	if #target == 3 then tx, ty, tz = unpack(target) end
+
+	if IsAvenger(unitDefID) then
+		local x, z = tx + math.random(100), tz + math.random(100)
+		local unitID = SpawnAero(asset, x, ty, z)
+		if unitID then
+			ordering = true
+			GiveOrderToUnit(unitID, CMD.IDLEMODE, {0}, {})
+			if UnitDefs[unitDefID].customParams.alwaysattack then
+				GiveOrderToUnit(unitID, CMD.ATTACK, target, {})
+			elseif #target == 1 then
+				GiveOrderToUnit(unitID, CMD.ATTACK, target, {"shift"})
+			else
+				GiveOrderToUnit(unitID, CMD.PATROL, target, {"shift"})
+			end
+			ordering = false
+		end
+		return true
+	end
+
+	local shipID, hangar, env = FindHangar(teamID)
+	if hangar == "falling" then return false end -- it brakes in a few seconds
+	local sx, sy, sz
+	if hangar then
+		sx, sy, sz = GetUnitPosition(shipID)
 	else
-		stockpile = 0
-	end 
-	local editTable = {
-		name = stockpile .. "\n" .. statusText[status],
-		disabled = disabled,
-	}
+		sx, sy, sz = DropzonePos(teamID)
+		if not sx then sx, sy, sz = Spring.GetTeamStartPosition(teamID) end
+	end
+	local dx, dz = tx - sx, tz - sz
+	local dist = sqrt(dx * dx + dz * dz)
+	if dist > 1 then dx, dz = dx / dist, dz / dist else dx, dz = 0, 1 end
+	-- side by side: 0, 1, -1, 2, -2...
+	local aside = floor(index / 2) * (index % 2 == 0 and 1 or -1) * ENTRY_SPACING
+	local reach = max(dist - PATROL_DISTANCE, min(dist, 200))
+	local waypoint = {sx + dx * reach + dz * aside, 0, sz + dz * reach - dx * aside}
+	waypoint[1] = max(100, min(Game.mapSizeX - 100, waypoint[1]))
+	waypoint[3] = max(100, min(Game.mapSizeZ - 100, waypoint[3]))
 
-	for unitID, _ in pairs(radios[teamID]) do
-		local cmdDescs = GetUnitCmdDescs(unitID)
-		for i = 1, #cmdDescs do
-			local cmdDesc = cmdDescs[i]
-			if cmdDesc.id == cmdID then
-				EditUnitCmdDesc(unitID, i, editTable)
+	local unitID = SpawnAero(asset, sx, sy, sz)
+	if not unitID then return true end
+	GiveMission(unitID, target, waypoint)
+	local function Done()
+		asset.flying = true
+		if hangar then UseHangar(shipID, false) end
+	end
+	if hangar then
+		GG.AeroFlight.LeaveHangar(unitID, shipID, env.HANGAR, dx, dz, index, Done)
+	else
+		GG.AeroFlight.EnterAtmosphere(unitID, sx + dz * aside, sz - dx * aside, dx, dz, index == 1, Done)
+	end
+	if index == 1 then Voice(unitID, 'enter_map') end
+	return true
+end
+
+local function RunFlights(n)
+	for i = #flights, 1, -1 do
+		local flight = flights[i]
+		if n >= flight.launch then
+			if TeamDead(flight.teamID) then
+				if flight.ship then UseHangar(flight.ship, false) end
+				table.remove(flights, i)
+			else
+				if not flight.next then
+					flight.next, flight.index = n, 1
+					GG.PlaySoundForTeam(flight.teamID, "bb_outpost_aircon_deploying", 1)
+				end
+				if n >= flight.next then
+					local asset = flight.assets[flight.index]
+					local fromShip = not IsAvenger(asset.defID) and FindHangar(flight.teamID)
+					if fromShip and flight.ship ~= fromShip then -- the doors have to open first
+						if flight.ship then UseHangar(flight.ship, false) end
+						flight.ship = fromShip
+						UseHangar(fromShip, true)
+						flight.next = n + GetScriptEnv(fromShip).HANGAR.doorTime
+					else
+						if fromShip then UseHangar(fromShip, true) end -- given back once it is clear of the ship
+						if LaunchAero(flight, asset, flight.index) then
+							if asset.state == DEPLOYING then -- could not be created
+								SetState(asset, READY)
+								if fromShip then UseHangar(fromShip, false) end
+							end
+							flight.index = flight.index + 1
+						elseif fromShip then
+							UseHangar(fromShip, false)
+						end
+						flight.next = n + (fromShip and LAUNCH_GAP or ENTRY_GAP)
+						if not flight.assets[flight.index] then
+							if flight.ship then UseHangar(flight.ship, false) end
+							table.remove(flights, i)
+						end
+					end
+				end
 			end
 		end
 	end
 end
 
-local function GetStockPile(teamID, sortie, status)
-	local cmdID = sortie.cmdDesc.id
-	--local rulesParamName = "game_planes.stockpile" .. cmdID
-	--return GetTeamRulesParam(teamID, rulesParamName) or 0
-	return teamSorties[teamID][-cmdID][status] or 0
+----------------------------------------------------------------
+-- coming back
+----------------------------------------------------------------
+
+local function StoreAero(unitID, asset) -- back aboard, or in orbit
+	planes[unitID] = nil -- so that UnitDestroyed doesn't take it for a loss
+	if IsAvenger(asset.defID) then
+		asset.health, asset.healthFrame = Spring.GetUnitHealth(unitID), GetGameFrame()
+	end
+	asset.unitID, asset.docking, asset.goal = nil, nil, nil
+	SetState(asset, REARMING, Param(asset.defID, "prepdelay", 15))
+	Spring.DestroyUnit(unitID, false, true)
 end
 
-local function ModifyStockpile(teamID, sortie, amount, oldState, newState)
-	if select(3, Spring.GetTeamInfo(teamID)) then -- Team is dead
+-- the Avenger's engines have burned it into orbit
+GG.RetreatPlane = function(unitID)
+	local asset = planes[unitID]
+	if asset then
+		StoreAero(unitID, asset)
+	else
+		Spring.DestroyUnit(unitID, false, true)
+	end
+end
+
+local function StartReturn(unitID, asset)
+	SetState(asset, RETURNING)
+	Spring.SetUnitNoSelect(unitID, true)
+	GG.PlaySoundForTeam(asset.teamID, "bb_outpost_aircon_returning", 1)
+	Voice(unitID, 'return_to_base')
+	local env = GetScriptEnv(unitID)
+	if env and env.TakeOffThread then
+		CallAsUnit(unitID, env.TakeOffThread) -- TakeOff will call RetreatPlane
+	end
+end
+
+local function FlyTo(unitID, asset, x, z)
+	local goal = asset.goal
+	if goal and math.abs(goal[1] - x) + math.abs(goal[2] - z) < 100 and Spring.GetUnitCommandCount(unitID) > 0 then return end
+	asset.goal = {x, z}
+	ordering = true
+	GiveOrderToUnit(unitID, CMD.MOVE, {x, max(0, Spring.GetGroundHeight(x, z)), z}, {})
+	ordering = false
+end
+
+-- Into the hangar if there is a dropship, else up into space from over the Dropzone
+local function GuideHome(unitID, asset)
+	if asset.docking or not asset.flying then return end
+	SetUnitRulesParam(unitID, "fuel", Param(asset.defID, "maxfuel", DEFAULT_FUEL)) -- always enough to get there
+	local teamID = asset.teamID
+	local x, y, z = GetUnitPosition(unitID)
+	local shipID, hangar, env = FindHangar(teamID)
+	if hangar == "leaving" then shipID, hangar = nil, nil end -- too late
+	if hangar then
+		local sx, _, sz = GetUnitPosition(shipID)
+		local toX, toZ = sx - x, sz - z
+		local dist = sqrt(toX * toX + toZ * toZ)
+		local vx, _, vz = Spring.GetUnitVelocity(unitID)
+		if hangar == "open" and dist < DOCK_RANGE and dist > 700 and vx * toX + vz * toZ > 0 then
+			asset.docking = true
+			UseHangar(shipID, true) -- it waits for them
+			GG.AeroFlight.EnterHangar(unitID, shipID, env.HANGAR, function()
+				-- still there?
+				local _, now = FindHangar(teamID)
+				return now == "open"
+			end, function(docked)
+				asset.docking = nil
+				UseHangar(shipID, false)
+				if docked then StoreAero(unitID, asset) end
+			end)
+		elseif dist > 700 or not asset.goal then
+			FlyTo(unitID, asset, sx, sz)
+		end
 		return
 	end
-	local cmdID = sortie.cmdDesc.id
-	if oldState then -- may be brand spankin' new
-		teamSorties[teamID][-cmdID][oldState] = teamSorties[teamID][-cmdID][oldState] - amount -- attempt to index nil
+	local dx, _, dz = DropzonePos(teamID)
+	if not dx or (dx - x) ^ 2 + (dz - z) ^ 2 < SPACE_RANGE ^ 2 then -- no Dropzone: straight up from here
+		asset.docking = true
+		GG.AeroFlight.LeaveAtmosphere(unitID, function() StoreAero(unitID, asset) end)
 	else
-		if not teamSorties[teamID][-cmdID] then  -- first time, setup
-			teamSorties[teamID][-cmdID] = {
-				active = 0,
-				prep = 0,
-				inbound = 0,
-				ready = 0,
-			}
-		end
-		teamAvailableSortieSlots[teamID] = teamAvailableSortieSlots[teamID] - amount
+		FlyTo(unitID, asset, dx, dz)
 	end
-	if newState then -- not dieing
-		teamSorties[teamID][-cmdID][newState] = teamSorties[teamID][-cmdID][newState] + amount
-		if newState == "ready" then
-			Script.LuaRules.SortieReady(teamID, cmdID) -- let AI know
-		end
-	else
-		teamAvailableSortieSlots[teamID] = teamAvailableSortieSlots[teamID] + amount
-	end
-	Spring.SetTeamRulesParam(teamID, "TEAM_AERO_SLOTS_REMAINING", teamAvailableSortieSlots[teamID])
-	UpdateCMDs(teamID, sortie, teamSorties[teamID][-cmdID][newState] or teamSorties[teamID][-cmdID][oldState], newState or "none")
 end
-
--- The Dropship has landed with new aerofighters, see scripts/Dropship.lua
-local function DeliverAeros(teamID, aeroDefIDs)
-	GG.PlaySoundForTeam(teamID, "bb_outpost_aircon_preparing", 1)
-	for _, unitDefID in ipairs(aeroDefIDs) do
-		local sortie = sortieDefs[unitDefID]
-		ModifyStockpile(teamID, sortie, 1, nil, "prep")
-		DelayCall(ModifyStockpile, {teamID, sortie, 1, "prep", "ready"}, sortie.prepDelay * 30)
-	end
-	DelayCall(GG.PlaySoundForTeam, {teamID, "bb_outpost_aircon_ready", 1}, sortieDefs[aeroDefIDs[1]].prepDelay * 30)
-end
-GG.DeliverAeros = DeliverAeros
 
 ----------------------------------------------------------------
---spawning
+-- callins
 ----------------------------------------------------------------
 
-local function SpawnPlane(teamID, unitname, sx, sy, sz, cmdParams, dx, dy, dz, rotation, waypoint, numInFlight, alwaysAttack, spawnAtTarget)
-	if #cmdParams == 3 then
-		cmdParams[1], cmdParams[2], cmdParams[3] = vClampToMapSize(cmdParams[1], cmdParams[2], cmdParams[3])
+function gadget:RecvLuaMsg(msg, playerID)
+	if msg:sub(1, #AERO_MSG) ~= AERO_MSG then return end
+	local _, _, spectator, teamID = Spring.GetPlayerInfo(playerID, false)
+	if spectator or not teamAssets[teamID] then return true end
+	local order, list, target = msg:match("^mcl_aero:(%a+):([%d,]+):?(.*)$")
+	if not order then return true end
+	local ids = {}
+	for id in list:gmatch("%d+") do
+		if #ids < MAX_AEROS then ids[#ids + 1] = tonumber(id) end
 	end
-
-	local unitDef = UnitDefNames[unitname]
-	--local speed = unitDef.speed / 30
-	local speed = 20
-    -- 1.5x looks a bit better (otherwise they come in too low and sharply rise
-    -- right after spawning)
-	local altitude = unitDef.wantedHeight * 1.5
-
-    -- don't count underwater valleys as low terrain for altitude purposes
-    if sy < 0 then
-        sy = 0
-    end
-
-	sy = sy + (spawnAtTarget and 0 or altitude)
-	local unitID = CreateUnit(unitname, sx, sy, sz, 0, teamID)
-
-	if unitID ~= nil then
-		-- scale plane fuel to map size (roughly)
-		local mapDiagonalLength = math.sqrt(mapX ^ 2 + mapY ^ 2)
-		local fuelBoost = mapDiagonalLength / REFERENCE_FUEL_AMOUNT
-		local currentFuel = tonumber(unitDef.customParams.maxfuel) or DEFAULT_FUEL
-		SetUnitRulesParam(unitID, "fuel", fuelBoost * currentFuel)
-
-		if not spawnAtTarget then
-			SetUnitPosition(unitID, sx, sy, sz)
-			SetUnitVelocity(unitID, dx * speed, dy * speed, dz * speed)
-			SetUnitRotation(unitID, 0, -rotation, 0) --SetUnitRotation uses left-handed convention
-		end
-		GiveOrderToUnit(unitID, CMD_IDLEMODE, {0}, {}) --no land
-		if alwaysAttack then
-			GiveOrderToUnit(unitID, CMD_ATTACK, cmdParams, {})
-			--[[if waypoint then
-			  GiveOrderToUnit(unitID, CMD_PATROL, waypoint, {"shift"})
-			end]]
-		else
-			if #cmdParams == 1 then --specific target: attack it, then patrol to waypoint
-				GiveOrderToUnit(unitID, CMD_ATTACK, cmdParams, {"shift"})
-				if waypoint then
-					GiveOrderToUnit(unitID, CMD_PATROL, waypoint, {"shift"})
-				end
-			else --location: fight to waypoint, then patrol to target
-				if waypoint then
-					GiveOrderToUnit(unitID, CMD_FIGHT, waypoint, {"shift"})
-				end
-				GiveOrderToUnit(unitID, CMD_PATROL, cmdParams, {"shift"})
-			end
-		end
-		planeStates[unitID] = PLANE_STATE_ACTIVE
-		-- make the plane say something if it's the first in its group
-		if numInFlight==1 then
-			if unitDef.customParams.planevoice then
-				local env = Spring.UnitScript.GetScriptEnv(unitID)
-				Spring.UnitScript.CallAsUnit(unitID, env.PlaneVoice, 'enter_map')
-			end
-		end
-		-- remove fly/land and land at x buttons
-		local toRemove = {CMD_IDLEMODE, CMD_AUTOREPAIRLEVEL}
-		for _, cmdID in pairs(toRemove) do
-			local cmdDescID = Spring.FindUnitCmdDesc(unitID, cmdID)
-			Spring.RemoveUnitCmdDesc(unitID, cmdDescID)
-		end
-	end
-end
-
-local function GetFormationOffsets(numUnits, rotation)
-	local result = {}
-	if numUnits == 1 then
-		result[1] = {0, 0, 0}
-	elseif numUnits == 2 then
-		result[1] = {vRotateY(-FORMATION_SEPARATION, 0, 0, rotation)}
-		result[2] = {vRotateY(FORMATION_SEPARATION, 0, 0, rotation)}
+	if order == "buy" then
+		BuyAeros(teamID, ids)
 	else
-		local i = 1
-		local pairNum = 0
-		while true do
-			result[i] = {vRotateY(-DIAG_FORMATION_SEPARATION * pairNum, 0, -DIAG_FORMATION_SEPARATION * pairNum, rotation)}
-			i = i + 1
-			pairNum = pairNum + 1
-			if i > numUnits then break end
-
-			result[i] = {vRotateY(DIAG_FORMATION_SEPARATION * pairNum, 0, -DIAG_FORMATION_SEPARATION * pairNum, rotation)}
-			i = i + 1
-			if i > numUnits then break end
+		local assets, seen = {}, {}
+		for _, id in ipairs(ids) do
+			local asset = not seen[id] and FindAsset(teamID, id)
+			seen[id] = true
+			if asset then assets[#assets + 1] = asset end
 		end
-	end
-
-	return result
-end
-
-local function SpawnFlight(teamID, sortie, sx, sy, sz, cmdParams, stockpile)
-	local tx, ty, tz
-	if #cmdParams == 1 then
-		tx, ty, tz = GetUnitPosition(cmdParams[1])
-		if not tx then
-			tx, ty, tz = GetTeamStartPosition(teamID)
-			cmdParams = {tx, ty, tz}
-		end
-	else
-		tx, ty, tz = cmdParams[1], cmdParams[2], cmdParams[3]
-	end
-
-	local dx, dy, dz, dist = vNormalized(tx - sx, 0, tz - sz)
-	local rotation = atan2(dx, dz)
-
-	local sortieMembers = sortie.members
-	local offsets = GetFormationOffsets(stockpile, rotation)
-	if sortie.spawnAtTarget then
-		for i=1, stockpile do --#sortieMembers do
-			SpawnPlane(teamID, sortieMembers[1], tx+math.random(100), ty, tz+math.random(100), cmdParams, dx, dy, dz, rotation, nil, i, sortie.alwaysAttack, true)	
-		end
-	elseif dist >= PATROL_DISTANCE then
-		local wbx, wbz = sx + (dist - PATROL_DISTANCE) * dx, sz + (dist - PATROL_DISTANCE) * dz
-		for i=1, stockpile do --#sortieMembers do
-			local offset = offsets[i]
-			local waypoint = {}
-			waypoint[1], waypoint[2], waypoint[3] = offset[1] + wbx, 0, offset[3] + wbz
-			local ux, uz = offset[1] + sx, offset[3] + sz
-			local uy = GetGroundHeight(ux, uz)
-			local unitname = sortieMembers[1]
-			SpawnPlane(teamID, unitname, ux, uy, uz, cmdParams, dx, dy, dz, rotation, waypoint, i, sortie.alwaysAttack)
-		end
-	else
-		for i=1, stockpile do --#sortieMembers do
-			local offset = offsets[i]
-			local ux, uz = offset[1] + sx, offset[3] + sz
-			local uy = GetGroundHeight(ux, uz)
-			local unitname = sortieMembers[1]
-			SpawnPlane(teamID, unitname, ux, uy, uz, cmdParams, dx, dy, dz, rotation, waypoint, i, sortie.alwaysAttack)
-		end
-	end
-
-	GG.PlaySoundForTeam(teamID, "bb_outpost_aircon_deploying", 1)
-	SendMessageToTeam(teamID, sortie.name .. " arrived.")
-	ModifyStockpile(teamID, sortie, stockpile, "inbound", "active")
-	
-	if not sortie.silent then
-		local allyTeam = select(6, Spring.GetTeamInfo(teamID))
-		for _, alliance in ipairs(Spring.GetAllyTeamList()) do
-			if alliance ~= allyTeam then
-				-- assumes all aircraft in a sortie are the same
-				--Spring.SendMessageToAllyTeam(alliance, "\255\255\001\001Enemy " .. UnitDefNames[sortieMembers[1]].humanName .. " aircraft spotted overhead!")
+		if order == "sell" then
+			for _, asset in ipairs(assets) do SellAsset(asset) end
+		elseif order == "sortie" then
+			local targetID = tonumber(target:match("^u:(%d+)$"))
+			local x, z = target:match("^g:([%d%.%-]+):([%d%.%-]+)$")
+			x, z = tonumber(x), tonumber(z)
+			if targetID then
+				if not Alive(targetID) then return true end
+				local allyTeam = select(6, Spring.GetTeamInfo(teamID))
+				local los = Spring.GetUnitLosState(targetID, allyTeam, false)
+				if not los or not (los.los or los.radar) then return true end
+				if Spring.AreTeamsAllied(teamID, GetUnitTeam(targetID)) then return true end
+				LaunchAeros(teamID, assets, {targetID})
+			elseif x and z then
+				x, z = max(0, min(Game.mapSizeX, x)), max(0, min(Game.mapSizeZ, z))
+				LaunchAeros(teamID, assets, {x, Spring.GetGroundHeight(x, z), z})
 			end
 		end
 	end
+	return true
 end
-
-local function GetSpawnPoint(teamID, numPlanes)
-	local margin = FORMATION_SEPARATION * 0.5 * (numPlanes or 0)
-	local sx, sy, sz = GetTeamStartPosition(teamID)
-	local rx, ry, rz = vNearestMapEdge(sx, sy, sz, margin)
-	return rx, ry, rz
-end
-
-----------------------------------------------------------------
---callins
-----------------------------------------------------------------
-
-local sideAeroDefs = {}
 
 function gadget:Initialize()
-	vNormalized = GG.Vector.Normalized
-	vRotateY = GG.Vector.RotateY
-	vClampToMapSize = GG.Vector.ClampToMapSize
-	vNearestMapEdge = GG.Vector.NearestMapEdge
-	vDistanceToMapEdge = GG.Vector.DistanceToMapEdge
-
-	DelayCall = GG.Delay.DelayCall
-
+	GetScriptEnv, CallAsUnit = Spring.UnitScript.GetScriptEnv, Spring.UnitScript.CallAsUnit
 	for _, teamID in pairs(Spring.GetTeamList()) do
 		radios[teamID] = {}
-		teamSorties[teamID] = {}
-		teamAvailableSortieSlots[teamID] = 6
+		teamAssets[teamID] = {}
+		Publish(teamID)
 	end
-
 	for unitDefID, unitDef in pairs(UnitDefs) do
 		local cp = unitDef.customParams
-		if cp.baseclass and cp.baseclass == "aero" then
+		if cp.baseclass == "aero" then
 			local side = unitDef.name:sub(1,2)
-			--Spring.Echo("Init: found an aero", side, unitDef.name)
 			aeroCache[unitDefID] = true
 			sideAeroDefs[side] = sideAeroDefs[side] or {}
 			sideAeroDefs[side][unitDefID] = true
-			GenerateSortie(unitDefID)
 		end
-	end
-
-	for i, buildDefID in pairs(AIRCON_UD.buildOptions) do
-		menuTypeCache[buildDefID] = "order"
-		--[[local sortie = sortieDefs[buildDefID]
-		if sortie then
-			sortieCmdDescs[#sortieCmdDescs+1] = sortie.cmdDesc
-		end
-
-		if #sortieCmdDescs > 0 then
-			radioDefs[AIRCON_UD.id] = sortieCmdDescs
-		end]]
 	end
 	-- support /luarules reload
-	local allUnits = Spring.GetAllUnits()
-	for i=1, #allUnits do
-		local unitID = allUnits[i]
-		local unitDefID = GetUnitDefID(unitID)
-		local teamID = GetUnitTeam(unitID)
+	for _, unitID in ipairs(Spring.GetAllUnits()) do
+		local unitDefID, teamID = GetUnitDefID(unitID), GetUnitTeam(unitID)
 		gadget:UnitCreated(unitID, unitDefID, teamID)
+		if aeroCache[unitDefID] and GetUnitRulesParam(unitID, "fuel") then
+			local asset = AddAsset(teamID, unitDefID)
+			asset.unitID, asset.flying = unitID, true
+			planes[unitID] = asset
+			SetState(asset, DEPLOYED)
+		end
 	end
 end
 
 local toRemove = {CMD.IDLEMODE, CMD.AUTOREPAIRLEVEL}
 
-local function AddSortieDescs(unitID, teamID, cmdDescID, onlyIfStockpiled)
-	local sortie = sortieDefs[-cmdDescID]
-	local sortieCmdDesc = sortie.cmdDesc
-
-	local stockpile = teamSorties[teamID][-sortieCmdDesc.id] or {} -- TODO: uh, how is it nil?
-	local highestPile = 0
-	local highestStage = "none"
-	for stage, pile in pairs(stockpile) do
-		if pile > highestPile then
-			highestPile = pile
-			highestStage = stage
-		end
-	end
-	sortieCmdDesc.name = highestPile .. "\n" .. statusText[highestStage]
-	if sortie.unlockLevel then
-		--Spring.Echo("PARP found a locked sortie", sortie.name, sortie.unlockLevel)
-		locked[unitID][sortieCmdDesc.id] = true
-	end
-	sortieCmdDesc.disabled = not (highestPile > 0)
-	sortieCmdDesc.hidden = GG.currMenu[unitID] ~= "deploy"
-	if not onlyIfStockpiled or (onlyIfStockpiled and highestPile > 0) then
-		GG.Delay.DelayCall(InsertUnitCmdDesc,{unitID, sortieCmdDesc}, onlyIfStockpiled and 2 or 1) -- so that unit-perks populates upgrades first
-	end
-end
-				
 function gadget:UnitCreated(unitID, unitDefID, teamID)
 	local ud = UnitDefs[unitDefID]
 	local cp = ud.customParams
@@ -565,200 +633,103 @@ function gadget:UnitCreated(unitID, unitDefID, teamID)
 			end
 		end
 	end
-	if unitDefID ~= AIRCON_UD.id then return end
-	
-	-- It's an aircon, initialize it
+	if GG.dropShipCache and GG.dropShipCache[unitDefID] == "mech" then ships[teamID] = unitID end
+	if unitDefID ~= AIRCON_ID then return end
+
+	-- It's an aircon. Everything is ordered in the panels, so all it keeps is its upgrade
 	radios[teamID][unitID] = true
-	locked[unitID] = locked[unitID] or {} -- we could get here through transfer and want to respect unlock status
 	GG.ClearCmdDescs(unitID, true)
-	GG.AddBuildMenu(unitID, aeroMenuCmdDescs)
-	GG.currMenu[unitID] = "order" -- force an update of this
-	GG.orderStatus[unitID] = 0
-	-- Remove all aero units that do not belong to the team's side
-	local side = GG.teamSide[teamID]
-	if not side then return end -- presume team is dead
+	Spring.InsertUnitCmdDesc(unitID, sortieCmdDesc) -- before the build options go: GetUnitCmdDescs crashes on an empty list
 	local toDelete = {}
-	local airconCmdDescs = Spring.GetUnitCmdDescs(unitID)
-	if not aeroBuildOptionsCache[1] then -- build the cache on first run
-		table.copy(airconCmdDescs, aeroBuildOptionsCache)
+	for _, cmdDesc in pairs(Spring.GetUnitCmdDescs(unitID)) do
+		if cmdDesc.id < 0 then toDelete[#toDelete + 1] = cmdDesc.id end
 	end
-	for i, cmdDesc in pairs(airconCmdDescs) do
-		if cmdDesc.id < 0 then
-			if not (sideAeroDefs[side][-cmdDesc.id]) then
-				toDelete[cmdDesc.id] = true
-				AddSortieDescs(unitID, teamID, cmdDesc.id, true) -- only add if there is a stockpile
-			else
-				-- add in the deploy sortie cmddescs
-				AddSortieDescs(unitID, teamID, cmdDesc.id, false) -- always add
-				if not SellsAeros(teamID) and not UnitDefs[-cmdDesc.id].customParams.unlocklevel then
-					toDelete[cmdDesc.id] = true
-				end
-			end
-		end
-	end
-	for cmdID in pairs(toDelete) do
+	for _, cmdID in ipairs(toDelete) do
 		Spring.RemoveUnitCmdDesc(unitID, Spring.FindUnitCmdDesc(unitID, cmdID))
 	end
-	GG.Delay.DelayCall(LockAssault, {unitID, true}, 1) -- ditto
-end
-
-
-local function SendPurchaseOrder(cost, weight, unitID, unitDefID, teamID)
-	local orderQueue = Spring.GetFullBuildQueue(unitID)
-	if not orderQueue then 
-		return 
-	end
-	if #orderQueue > 0 then -- proceed with order
-		Spring.SendMessageToTeam(teamID, "Sending purchase order for the following:")
-		for i, order in ipairs(orderQueue) do
-			for orderDefID, count in pairs(order) do
-				Spring.SendMessageToTeam(teamID, UnitDefs[orderDefID].humanName .. ":\t" .. count)
-				local sortie = sortieDefs[orderDefID]
-				ModifyStockpile(teamID, sortie, count, nil, "prep")
-				GG.PlaySoundForTeam(teamID, "bb_outpost_aircon_preparing", 1)
-				GG.Delay.DelayCall(GG.PlaySoundForTeam, {teamID, "bb_outpost_aircon_ready", 1}, sortie.prepDelay * 30) -- TODO: this will play multiple times...
-				GG.Delay.DelayCall(ModifyStockpile, {teamID, sortie, count, "prep", "ready"}, sortie.prepDelay * 30)
-			end
-		end
-	else -- cancelled
-		Spring.SendMessageToTeam(teamID, "Order cancelled, queue is empty")
-	end
-	-- clean up (regardless of whether or not order was fulfilled or cancelled)
-	GG.OrderFinished(unitID, teamID)
-	GG.CleanupOrder(unitID, teamID)
+	UpdateUnlock(teamID)
 end
 
 function gadget:AllowCommand(unitID, unitDefID, teamID, cmdID, cmdParams, cmdOptions)
-	--planes
-	local planeState = planeStates[unitID]
-	if planeState == PLANE_STATE_RETREAT or (planeState and cmdID == CMD_IDLEMODE) then
-		return false
+	local asset = planes[unitID]
+	if asset then
+		return ordering or not (asset.state == RETURNING or cmdID == CMD.IDLEMODE)
 	end
-	
-	-- check if unit is a radio
-	if not radios[teamID][unitID] then
-		return true
-	end
-	
-	-- check if command is a sortie
-	local sortie = sortieCmdIDs[cmdID]
-	if not sortie then
-		if cmdID < 0 and not Spring.FindUnitCmdDesc(unitID, cmdID) then return false end -- not sold here
-		return GG.PurchaseOrders(unitID, unitDefID, teamID, cmdID, cmdOptions, SendPurchaseOrder, menuTypeCache, menuCmdIDs, typeStrings, typeStringIndex, teamAvailableSortieSlots[teamID], locked[unitID])
-	end
-	
-	local _, _, inBuild = GetUnitIsStunned(unitID)
-	if inBuild then
-	  -- can't order
-	else
-		local stockpile = teamSorties[teamID][-cmdID].ready-- GetStockpile(teamID, sortie, "ready")
-		if stockpile > 0 then
-			ModifyStockpile(teamID, sortie, stockpile, "ready", "inbound")
-			local sx, sy, sz = GetSpawnPoint(teamID, #sortie.members)
-			DelayCall(SpawnFlight, {teamID, sortie, sx, sy, sz, cmdParams, stockpile}, sortie.entryDelay * 30)
-			SendMessageToTeam(teamID, sortie.name .. " sortie ordered. ETA " .. (sortie.entryDelay or 0) .. "s.")
-			--[[local allyTeam = select(6, Spring.GetTeamInfo(teamID))
-			for _, alliance in ipairs(Spring.GetAllyTeamList()) do
-				if alliance ~= allyTeam and sortie.weight > 0 and not sortie.silent then
-					Spring.SendMessageToAllyTeam(alliance, "\255\255\001\001Incoming enemy aircraft on radar, arriving in " .. sortie.entryDelay .. " seconds")
-				end
-			end]]
-			return true
-		else
-			SendMessageToTeam(teamID, "Sortie not available.")
-			return false
-		end
-	end
-
-	return true --false
+	if unitDefID == AIRCON_ID and (cmdID < 0 or cmdID == sortieCmdDesc.id) then return false end
+	return true
 end
-
-local function RetreatPlane(unitID, unitDefID, teamID)
-	local hpLeft, totalHp = GetUnitHealth(unitID)
-	planeStates[unitID] = nil --this looks redundant, but needs to happen so that you actually get your bonus.
-	local sortie = sortieDefs[unitDefID]
-	GG.PlaySoundForTeam(teamID, "bb_outpost_aircon_preparing", 1) -- TODO: this will play multiple times
-	ModifyStockpile(teamID, sortie, 1, "active", "prep")
-	GG.Delay.DelayCall(GG.PlaySoundForTeam, {teamID, "bb_outpost_aircon_ready", 1}, sortie.prepDelay * 30) -- TODO: this will play multiple times...
-	GG.Delay.DelayCall(ModifyStockpile, {teamID, sortie, 1, "prep", "ready"}, sortie.prepDelay * 30)
-	DestroyUnit(unitID, false, true)
-end
-GG.RetreatPlane = RetreatPlane -- called by Avenger on a rocket burn out
 
 function gadget:GameFrame(n)
-	for unitID, state in pairs(planeStates) do
-		local unitDefID = GetUnitDefID(unitID)
-		local unitDef = UnitDefs[unitDefID]
-		local teamID = GetUnitTeam(unitID)
-		local fuel = GetUnitRulesParam(unitID, "fuel")
-		if fuel and state and state == PLANE_STATE_ACTIVE then -- TODO: why is avenger breaking this?
-			if fuel < 1 and (tonumber(unitDef.customParams.maxfuel) or DEFAULT_FUEL) > 0 then
-				SetUnitNoSelect(unitID, true)
-				-- give fuel back so that it can fly to map border
-				SetUnitRulesParam(unitID, "fuel", (tonumber(unitDef.customParams.maxfuel) or DEFAULT_FUEL))
-				-- check if we can rocket out
-				env = Spring.UnitScript.GetScriptEnv(unitID)
-				if env.TakeOffThread then
-					Spring.UnitScript.CallAsUnit(unitID, env.TakeOffThread) -- TakeOff will call RetreatPlane
+	RunFlights(n)
+	for unitID, asset in pairs(planes) do
+		if asset.state == DEPLOYED then
+			local fuel = GetUnitRulesParam(unitID, "fuel")
+			if fuel and Param(asset.defID, "maxfuel", DEFAULT_FUEL) > 0 then
+				if fuel < 1 then
+					StartReturn(unitID, asset)
 				else
-					local ex, ey, ez = GetSpawnPoint(teamID)
-					GiveOrderToUnit(unitID, CMD_MOVE, {ex, ey, ez}, {})
-					planeStates[unitID] = PLANE_STATE_RETREAT	
+					SetUnitRulesParam(unitID, "fuel", max(0, fuel - 0.033))
 				end
-				-- make it say something
-				GG.PlaySoundForTeam(teamID, "bb_outpost_aircon_returning", 1)
-				if unitDef.customParams.planevoice then
-					local env = Spring.UnitScript.GetScriptEnv(unitID)
-					Spring.UnitScript.CallAsUnit(unitID, env.PlaneVoice, 'return_to_base')
+			end
+		elseif n % 10 == unitID % 10 and not IsAvenger(asset.defID) then
+			GuideHome(unitID, asset)
+		end
+	end
+	if n % 15 == 0 then
+		for teamID, assets in pairs(teamAssets) do
+			for _, asset in ipairs(assets) do
+				if (asset.state == ORDERING or asset.state == REARMING) and n >= asset.till then
+					SetState(asset, READY)
+					if n - (lastReadySound[teamID] or -999) > 90 then
+						lastReadySound[teamID] = n
+						GG.PlaySoundForTeam(teamID, "bb_outpost_aircon_ready", 1)
+					end
+					Script.LuaRules.SortieReady(teamID, asset.defID) -- let the AI know
 				end
-			else
-				SetUnitRulesParam(unitID, "fuel", max(0, fuel - 0.033))
-			end
-		elseif fuel and state and state == PLANE_STATE_RETREAT then
-			-- check that it has enough fuel for return at all times
-			if fuel < 2 and (tonumber(unitDef.customParams.maxfuel) or DEFAULT_FUEL) > 0 then
-				SetUnitRulesParam(unitID, "fuel", (tonumber(unitDef.customParams.maxfuel) or DEFAULT_FUEL))
-			end
-			local ux, uy, uz = GetUnitPosition(unitID)
-			if vDistanceToMapEdge(ux, uy, uz) <= RETREAT_TOLERANCE then
-				RetreatPlane(unitID, unitDefID, teamID)
+				if asset.health and not asset.unitID and AssetHealth(asset) >= UnitDefs[asset.defID].health then
+					asset.health = nil
+					Publish(teamID)
+				end
 			end
 		end
 	end
-	if n > 0 and n % 30 == 0 then -- once a second
-		-- check if orders are still too expensive
-		for teamID, list in pairs(radios) do
-			for unitID in pairs(list) do
-				GG.CheckBuildOptions(unitID, teamID, teamAvailableSortieSlots[teamID])
-			end
+	if n % 90 == 0 then -- the hull of a stored Avenger, and towers that are finished
+		for teamID in pairs(teamAssets) do
+			Publish(teamID)
+			UpdateUnlock(teamID)
 		end
 	end
 end
 
 function gadget:UnitDestroyed(unitID, unitDefID, teamID)
-	if planeStates[unitID] then -- aircraft was killed, not retreating
-		local unitDef = UnitDefs[unitDefID]
-		GG.ChangeTeamResource(teamID, "tonnage", unitDef.energyCost)
-		local sortie = sortieDefs[unitDefID]
-		ModifyStockpile(teamID, sortie, 1, "active", nil)
+	local asset = planes[unitID]
+	if asset then -- shot down
+		planes[unitID] = nil
+		GG.ChangeTeamResource(teamID, "tonnage", UnitDefs[unitDefID].energyCost)
+		RemoveAsset(asset)
 	end
-	planeStates[unitID] = nil
-	radios[teamID][unitID] = nil
-	locked[unitID] = nil
+	if ships[teamID] == unitID then ships[teamID] = nil end
+	if radios[teamID][unitID] then
+		radios[teamID][unitID] = nil
+		unlocked[unitID] = nil
+		UpdateUnlock(teamID)
+	end
+end
+
+function gadget:TeamDied(teamID)
+	teamAssets[teamID] = {}
+	Publish(teamID)
 end
 
 function gadget:AllowUnitBuildStep(builderID, builderTeam, unitID, unitDefID, part)
-	if radios[builderTeam][builderID] then
-		return false
-	end
-	return true
+	return not radios[builderTeam][builderID]
 end
 
 function gadget:AllowUnitTransfer(unitID, unitDefID, oldTeam, newTeam, capture)
-	if aeroCache[unitDefID] then
-		local availableTonnage = GG.GetTeamResource(newTeam, "tonnage")
-		local unitDef = UnitDefs[unitDefID]
-		return availableTonnage >= unitDef.energyCost
+	local asset = planes[unitID]
+	if asset then
+		return asset.state == DEPLOYED and asset.flying and #teamAssets[newTeam] < MAX_AEROS
+			and GG.GetTeamResource(newTeam, "tonnage") >= UnitDefs[unitDefID].energyCost
 	end
 	return true
 end
@@ -766,38 +737,19 @@ end
 function gadget:UnitGiven(unitID, unitDefID, newTeam, oldTeam)
 	if radios[oldTeam][unitID] then
 		radios[oldTeam][unitID] = nil
-		-- add all the aeros back in
-		for i, cmdDesc in ipairs(aeroBuildOptionsCache) do
-			InsertUnitCmdDesc(unitID, cmdDesc)
-		end
-		-- unit created will filter them for the new side
-		gadget:UnitCreated(unitID, unitDefID, newTeam)
-	elseif aeroCache[unitDefID] then
-		local sortie = sortieDefs[unitDefID]
-		local newSide = GG.teamSide[newTeam]
-		if not (sideAeroDefs[newSide][unitDefID]) then -- is not a native sortie type, need to add hte button back in
-			local sortieCmdDesc = sortie.cmdDesc
-			for airConID in pairs(radios[newTeam]) do
-				sortieCmdDesc.hidden = GG.currMenu[airConID] ~= "deploy"
-				InsertUnitCmdDesc(airConID, sortieCmdDesc)
-			end
-		end	
-		ModifyStockpile(oldTeam, sortie, 1, "active", nil)
-		ModifyStockpile(newTeam, sortie, 1, nil, "active")
-		local unitDef = UnitDefs[unitDefID]
-		GG.ChangeTeamResource(oldTeam, "tonnage", unitDef.energyCost)
-		GG.ChangeTeamResource(newTeam, "tonnage", -unitDef.energyCost)
-	end
-end
-
-function gadget:UnitTaken(unitID, unitDefID, oldTeam, newTeam)
-	local _, _, inBuild = GetUnitIsStunned(unitID)
-	if inBuild then
-		gadget:UnitCreated(unitID, unitDefID, newTeam)
-	else
-		if unitDefID == AIRCON_UD.id then
-			radios[newTeam][unitID] = true
-		end
-		gadget:UnitCreated(unitID, unitDefID, newTeam)
+		radios[newTeam][unitID] = true
+		UpdateUnlock(oldTeam)
+		UpdateUnlock(newTeam)
+	elseif planes[unitID] then
+		local asset = planes[unitID]
+		RemoveAsset(asset)
+		asset.teamID = newTeam
+		table.insert(teamAssets[newTeam], asset)
+		Publish(newTeam)
+		local tons = UnitDefs[unitDefID].energyCost
+		GG.ChangeTeamResource(oldTeam, "tonnage", tons)
+		GG.ChangeTeamResource(newTeam, "tonnage", -tons)
+	elseif ships[oldTeam] == unitID then
+		ships[oldTeam], ships[newTeam] = nil, unitID
 	end
 end
