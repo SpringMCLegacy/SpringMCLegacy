@@ -108,28 +108,6 @@ function CargoOut(cargoID)
 	end
 end
 
--- Aerofighters are not units while they are aboard: on landing they join the team's sorties
-local aeros = {} -- unitDefIDs
-
-function LoadAero(aeroDefID, callerUnitID, callerBeaconID)
-	beaconID = callerBeaconID
-	callerID = callerUnitID
-	aeros[#aeros + 1] = aeroDefID
-end
-
-function UnloadAeros()
-	if #aeros > 0 then GG.DeliverAeros(teamID, aeros) end
-	aeros = {}
-end
-
-function AerosLost(refund)
-	for _, aeroDefID in ipairs(aeros) do
-		GG.ChangeTeamResource(teamID, "tonnage", UnitDefs[aeroDefID].energyCost)
-		if refund then GG.ChangeTeamResource(teamID, "cbills", UnitDefs[aeroDefID].metalCost) end
-	end
-	aeros = {}
-end
-
 -- ENGINES
 -- Each ship's file fills in ENGINES and ENGINE_STAGES, fx() below runs them.
 -- ENGINES[group] = list of {pieces = , effect = , width = nozzle radius, length = flame at full throttle, ...}
@@ -239,9 +217,6 @@ include ("anims/dropships/" .. unitDef.name:sub(unitDef.name:match("^.*()_") + 1
 local GetUnitSeparation 		= Spring.GetUnitSeparation
 local GetUnitCommands   		= Spring.GetUnitCommands
 -- localised GG functions
-local GetUnitUnderJammer = GG.GetUnitUnderJammer
-local IsUnitNARCed = GG.IsUnitNARCed
-local IsUnitTAGed = GG.IsUnitTAGed
 
 -- Info from lusHelper gadget
 missileWeaponIDs = info.missileWeaponIDs
@@ -406,16 +381,11 @@ function script.BlockShot(weaponID, targetID, userTarget)
 	local jammable = jammableIDs[weaponID]
 	if jammable then
 		if targetID then
-			local jammed = GetUnitUnderJammer(targetID) and (not IsUnitNARCed(targetID)) and (not IsUnitTAGed(targetID))
-			if jammed then
-				--Spring.Echo("Can't fire weapon " .. weaponID .. " as target is jammed")
-				Spring.SetUnitRulesParam(unitID, "MISSILE_TARGET_JAMMED", Spring.GetGameFrame(), {inlos = true})
-				return true 
-			else
-				Spring.SetUnitRulesParam(targetID, "ENEMY_MISSILE_LOCK", Spring.GetGameFrame(), {inlos = true})
-			end
+			-- ECM and stealth don't stop the shot, but the missiles go astray
+			GG.NoteMissileLock(unitID, unitDef.weapons[weaponID].weaponDef, targetID)
 		end
 	end
+	GG.StealthPenalty(unitID, weaponID, unitDef.weapons[weaponID].weaponDef, targetID)
 	--if #cargo > 0 then StartThread(Unload, targetID) end
 	return false
 end
@@ -429,6 +399,12 @@ function script.FireWeapon(weaponID)
 	if not missileWeaponIDs[weaponID] and not flareOnShots[weaponID] and not multiFlares[weaponID] then
 		EmitSfx(flares[weaponID], SFX.CEG + weaponID)
 	end
+end
+
+-- game_weapons.lua aims the LAMS with this. Returns the piece the beam comes from, nothing if it can't fire
+function AimAMS(weaponID)
+	if noFiring then return end
+	return flares[weaponID] or 1
 end
 
 function script.Shot(weaponID)
@@ -493,7 +469,6 @@ function script.HitByWeapon(x, z, weaponID, damage)
 end
 
 function script.Killed()
-	AerosLost(false)
 	local x,y,z = Spring.GetUnitPosition(unitID)
 	y = Spring.GetGroundHeight(x,z) + 5
 	for i = 1, 5 do

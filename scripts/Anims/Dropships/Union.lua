@@ -101,19 +101,25 @@ include ("anims/dropshipramps.lua")
 local link, pad, main_door, hanger_door, vtol_pad = piece ("link", "pad", "main_door", "hanger_door", "vtol_pad")
 local DOOR_SPEED = math.rad(90)
 
+HANGAR = {height = 202, radius = 130, doorTime = 60, Door = function(open)
+	Turn(hanger_door, y_axis, open and math.rad(90) or 0, DOOR_SPEED * 0.5)
+end}
+
 RAMPS = {{
 	link = link, linkAxis = z_axis, linkOut = 73, pad = pad, padOut = 100, vtolPad = vtol_pad,
 	slope = math.rad(35), side = 0, pace = 0.8, pause = 2000,
 	Open = function()
 		Turn(main_door, x_axis, math.rad(110), DOOR_SPEED)
-		Turn(hanger_door, y_axis, math.rad(90), DOOR_SPEED * 0.5)
+		HANGAR.withRamp = true
+		HangarDoor()
 		Turn(vtol_pad, y_axis, math.rad(90), DOOR_SPEED * 10)
 		WaitForTurn(main_door, x_axis)
 	end,
 	Close = function()
 		StartThread(DeployWeapons, false)
 		Turn(main_door, x_axis, 0, DOOR_SPEED/2)
-		Turn(hanger_door, y_axis, 0, DOOR_SPEED/2)
+		HANGAR.withRamp = false
+		HangarDoor()
 		WaitForTurn(hanger_door, y_axis)
 		WaitForTurn(main_door, x_axis)
 	end,

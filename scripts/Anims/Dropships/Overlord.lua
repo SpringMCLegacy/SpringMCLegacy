@@ -99,6 +99,8 @@ local link, pad, main_door, door_struts = piece ("link", "pad", "main_door", "do
 local DOOR_SPEED = math.rad(60)
 local DOOR_ANGLE = math.rad(32.5)
 
+HANGAR = {height = 230, radius = 172, doorTime = 0} -- the model has no hangar doors that open
+
 RAMPS = {{
 	link = link, linkAxis = z_axis, linkOut = 180, pad = pad, padOut = 100,
 	slope = DOOR_ANGLE, side = 0, pace = 1.2, pause = 5000, -- Big and slow, dominate the battlefield!

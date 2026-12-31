@@ -20,8 +20,17 @@ end
 -- something gives that same command. The Dropzone itself can't be selected, only the
 -- beacon it stands on (mcl_gui_outpost_menu.lua).
 --
--- Supports and aerofighters come out of the same order as the mechs, but have limits of
--- their own and need an outpost to work from (customParams.needsoutpost).
+-- Supports come out of the same order as the mechs, but have a limit of their own and need an
+-- outpost to work from (customParams.needsoutpost).
+--
+-- While a dropship is out, the preview shows who is aboard, each with a bar of its own: what it brings
+-- until it has walked out, and Mechs that came in for repairs (scripts/Anims/DropshipRamps.lua keeps
+-- the rules params "ramp_state" of the ship and "dropship_bay" of these Mechs). On the ground the two
+-- buttons are Launch Dropship and Sell, for the repaired Mechs picked in the preview.
+--
+-- Aerofighters don't travel by dropship. Their tab puts an order together here (basket) and sends
+-- it to outpost_airCon.lua, which stores and keeps track of every aerofighter (assets). They are
+-- launched from the Control Tower (mcl_gui_outpost_menu.lua).
 
 local RML_FILE   = "LuaUI/rml/dropzone.rml"
 local MODEL_NAME = "mcl_dropzone"
@@ -43,9 +52,29 @@ local HEAVY_TIER, HEAVY_TONS = 2, 60 -- the dropship that unlocks heavy and assa
 local ORDER_TYPES = {
 	{ name = "Mechs",    icon = "mechs",    baseclass = "mech" },
 	{ name = "Supports", icon = "supports", baseclass = "vehicle", limit = "Support vehicles" },
-	{ name = "Aero",     icon = "aero",     baseclass = "aero", limit = "Aerofighters", tier = 2 }, -- AERO_TIER in outpost_dropZone.lua
+	{ name = "Aero",     icon = "aero",     baseclass = "aero", limit = "Aerofighters" },
 }
 local MECH, SUPPORT, AERO = 1, 2, 3
+-- the states of an aerofighter in outpost_airCon.lua
+local ASSET_STATES = {
+	{ name = "Ordering",  color = "#ffb31aff" },
+	{ name = "Ready",     color = "#00ff00ff", sell = true },
+	{ name = "Deploying", color = "#ffb31aff" },
+	{ name = "Deployed",  color = "#35c3ffff" },
+	{ name = "Returning", color = "#35c3ffff" },
+	{ name = "Rearming",  color = "#ffb31aff", sell = true },
+}
+-- the bar of a unit in the preview. BAYS is by dropship_bay, see DropshipRamps.lua
+local ON_ORDER   = { name = "ON ORDER",   color = "#ffb31aff" }
+local IN_TRANSIT = { name = "IN TRANSIT", color = "#ffb31aff" }
+local DEPLOYING  = { name = "DEPLOYING",  color = "#ffb31aff" }
+local BAYS = {
+	{ name = "BOARDING",  color = "#35c3ffff" },
+	{ name = "REPAIRING", color = "#35c3ffff", sell = true, health = true },
+	{ name = "READY",     color = "#00ff00ff", sell = true },
+	{ name = "LEAVING",   color = "#35c3ffff" },
+}
+local SELL_SHARE = tonumber((Spring.GetModOptions() or {}).sell) or 0.75
 local OUTPOST_LABELS = { outpost_salvageyard = "Salvage Yard", outpost_mechbay = "Mech Bay", outpost_aircon = "Aero Control" } -- short, for the cards
 
 -- customParams.menu of the mechs (menuRoleAlias in unitdefs_post.lua)
@@ -91,9 +120,15 @@ local state = {}       -- see ReadState
 local lastOrder        -- the order as it was before the dropship took off
 local cargoSeen        -- the dropship is here and has or had units aboard
 local units = {}       -- [i] = {unitDefID, name, ...}: everything the Dropzone sells, one card each
-local queue = {}       -- [i] = unitDefID: the order, one entry per mech
+local queue = {}       -- [i] = {unit, status, unitID}: the order or who is aboard, one entry each
+local pickedMechs = {} -- [unitID] = true: aboard for repairs, to sell
+local basket = {}      -- [unitDefID] = count: aerofighters to purchase
+local assets = {}      -- [i] = {id, unit, state, share, hull}: the aerofighters the team has
+local picked = {}      -- [asset id] = true: to sell
+local described = {}   -- [unitDefID] = unit
 local orderType, role = 1, #ROLES -- ALL
 local hovered          -- unitDefID under the mouse
+local hoveredAsset     -- it is one the team already has
 local maxCards, maxQueue, maxInfoRows = 0, 0, 0 -- model arrays never shrink
 local lastKeys = {}
 local dolls = {}       -- ["card-pic 1"] = {src, resend}
@@ -162,28 +197,41 @@ local function EquipmentList(cp)
 	return #list > 0 and list or { "None" }
 end
 
+-- what the cards and the info window say about a unit
+local function Describe(unitDefID)
+	if described[unitDefID] then return described[unitDefID] end
+	local ud = UnitDefs[unitDefID]
+	local cp = ud.customParams
+	for i, kind in ipairs(ORDER_TYPES) do
+		if kind.baseclass == cp.baseclass then
+			-- unitdefs_post.lua puts the variant behind the name
+			local name, variant = ud.humanName, cp.variant or ""
+			if variant ~= "" and name:sub(-#variant) == variant then name = name:sub(1, -#variant - 2) end
+			if variant == "" and #name > 12 then name, variant = name:match("^(%S+)%s*(.-)%s*$") end -- "J-27 Ordnance Transport"
+			-- without the coloured tags that unitdefs_post.lua adds, like [JUMP]
+			local roleText = ud.tooltip:match("^[^\n]*"):gsub("%s*\255...%b[]", ""):gsub("\255...", "")
+			local outpost = cp.needsoutpost and UnitDefNames[cp.needsoutpost] or i == AERO and UnitDefs[AIRCON_ID] or nil
+			described[unitDefID] = { unitDefID = unitDefID, type = i, name = name, variant = variant,
+				fullName = ud.humanName, outpost = outpost, roleText = roleText, weapons = WeaponList(ud), equipment = cp.baseclass == "vehicle" and {} or EquipmentList(cp), role = cp.menu,
+				speed = tonumber(cp.speed), armor = tonumber(cp.armor), sinks = cp.baseclass ~= "vehicle" and tonumber(cp.heatlimit) or nil,
+				heavy = cp.baseclass == "mech" and ud.energyCost >= HEAVY_TONS, assault = i == AERO and cp.unlocklevel ~= nil, cost = ud.metalCost, tons = ud.energyCost }
+		end
+	end
+	return described[unitDefID]
+end
+
 local function BuildCatalogue()
 	units = {}
 	hovered = nil
 	for _, unitDefID in ipairs(UnitDefs[dropzoneDefID].buildOptions) do -- sorted by tonnage in unitdefs_post.lua
-		local ud = UnitDefs[unitDefID]
-		local cp = ud.customParams
-		for i, kind in ipairs(ORDER_TYPES) do
-			if kind.baseclass == cp.baseclass then
-				-- unitdefs_post.lua puts the variant behind the name
-				local name, variant = ud.humanName, cp.variant or ""
-				if variant ~= "" and name:sub(-#variant) == variant then name = name:sub(1, -#variant - 2) end
-				if variant == "" and #name > 12 then name, variant = name:match("^(%S+)%s*(.-)%s*$") end -- "J-27 Ordnance Transport"
-				-- without the coloured tags that unitdefs_post.lua adds, like [JUMP]
-				local roleText = ud.tooltip:match("^[^\n]*"):gsub("%s*\255...%b[]", ""):gsub("\255...", "")
-				local outpost = cp.needsoutpost and UnitDefNames[cp.needsoutpost]
-				units[#units + 1] = { unitDefID = unitDefID, type = i, name = name, variant = variant,
-					fullName = ud.humanName, outpost = outpost, roleText = roleText, weapons = WeaponList(ud), equipment = cp.baseclass == "vehicle" and {} or EquipmentList(cp), role = cp.menu,
-					speed = tonumber(cp.speed), armor = tonumber(cp.armor), sinks = cp.baseclass ~= "vehicle" and tonumber(cp.heatlimit) or nil,
-					heavy = cp.baseclass == "mech" and ud.energyCost >= HEAVY_TONS, cost = ud.metalCost, tons = ud.energyCost }
-			end
-		end
+		units[#units + 1] = Describe(unitDefID)
 	end
+	local aeros, side = {}, UnitDefs[dropzoneDefID].name:match("^(.-)_dropzone$")
+	for _, unitDefID in ipairs(UnitDefs[AIRCON_ID].buildOptions) do
+		if UnitDefs[unitDefID].name:find("^" .. side .. "_") then aeros[#aeros + 1] = Describe(unitDefID) end
+	end
+	table.sort(aeros, function(a, b) return a.cost < b.cost end)
+	for _, unit in ipairs(aeros) do units[#units + 1] = unit end
 	maxCards = math.max(maxCards, #units)
 end
 
@@ -195,10 +243,37 @@ local function FindDesc(action)
 	return dropzoneID and state.descs and state.descs[action]
 end
 
+-- the team's aerofighters: "id:unitDefID:state:from:till:unitID:hull %", see Publish in outpost_airCon.lua
+local function ReadAssets(s)
+	assets = {}
+	local kept, frame = {}, Spring.GetGameFrame()
+	for i = 1, MAX_AERO_SLOTS do
+		local numbers = {}
+		for number in tostring(spGetTeamRulesParam(myTeam, "AERO_" .. i) or ""):gmatch("%d+") do numbers[#numbers + 1] = tonumber(number) end
+		local id, unitDefID, st, from, till, _, hull = unpack(numbers)
+		local unit = hull and UnitDefs[unitDefID] and Describe(unitDefID)
+		if unit then
+			local share = till > from and math.max(0, math.min(1, (frame - from) / (till - from))) or 1
+			assets[#assets + 1] = { id = id, unit = unit, state = ASSET_STATES[st], share = share, hull = hull }
+			if ASSET_STATES[st].sell then kept[id] = picked[id] end
+			s.aeroTons = s.aeroTons + unit.tons
+		end
+	end
+	picked = kept
+	for unitDefID, count in pairs(basket) do
+		local unit = Describe(unitDefID)
+		s.basketSize = s.basketSize + count
+		s.basketTons = s.basketTons + count * unit.tons
+		s.basketCost = s.basketCost + count * (s.noCost and 0 or unit.cost)
+	end
+end
+
 local function ReadState()
+	if myTeam ~= Spring.GetMyTeamID() then basket = {} end
 	myTeam = Spring.GetMyTeamID()
 	local s = { playing = not Spring.GetSpectatingState(), noCost = Spring.IsNoCostEnabled(),
-		order = {}, orderSize = 0, orderTons = 0, orderCost = 0, orderKinds = { 0, 0, 0 } }
+		order = {}, orderSize = 0, orderTons = 0, orderCost = 0, orderKinds = { 0, 0, 0 },
+		aeroTons = 0, basketSize = 0, basketTons = 0, basketCost = 0 }
 	dropzoneID = (Spring.GetTeamUnitsByDefs(myTeam, DROPZONE_DEFS) or {})[1]
 	local defID = dropzoneID and Spring.GetUnitDefID(dropzoneID)
 	if not defID and not dropzoneDefID then
@@ -220,9 +295,9 @@ local function ReadState()
 	s.lances  = TeamParam("LANCES", 1)
 	s.freeSlots = TeamParam("TEAM_SLOTS_REMAINING", LANCE_SIZE)
 	s.tier    = TeamParam("DROPSHIP_TIER", 1)
-	if (Spring.GetTeamUnitDefCount(myTeam, AIRCON_ID) or 0) > 0 then
-		s.aero = MAX_AERO_SLOTS - TeamParam("TEAM_AERO_SLOTS_REMAINING", MAX_AERO_SLOTS)
-	end
+	s.assault = TeamParam("AERO_ASSAULT", 0) == 1
+	ReadAssets(s)
+	s.aero = #assets
 	s.supports = TeamParam("SUPPORT_LANCE", 0)
 
 	local side = dropzoneDefID and UnitDefs[dropzoneDefID].name:match("^(.-)_dropzone$")
@@ -256,20 +331,20 @@ local function ReadState()
 			end
 		end
 	else
-		-- in transit until everybody has left the ship. Mechs that come back in for repairs don't count
-		local ship = s.ship and (Spring.GetTeamUnitsByDefs(myTeam, s.ship.id) or {})[1]
-		local cargo = ship and #(Spring.GetUnitIsTransporting(ship) or {}) or 0
-		local delivered = ship and Spring.GetUnitRulesParam(ship, "delivered") == 1
-		cargoSeen = cargoSeen or cargo > 0
-		if not (cargoSeen and (cargo == 0 or delivered)) then
-			s.transit = next(onOrder) and onOrder or lastOrder
-		end
+		-- the order until the ship is here with everything on it, from then on who is aboard
+		s.shipID = s.ship and (Spring.GetTeamUnitsByDefs(myTeam, s.ship.id) or {})[1]
+		local ramps = s.shipID and tonumber(spGetUnitRulesParam(s.shipID, "ramp_state") or 0) or 0
+		s.landed, s.launching = ramps > 0, ramps == 2
+		local cargo = s.shipID and Spring.GetUnitIsTransporting(s.shipID) or {}
+		cargoSeen = cargoSeen or #cargo > 0
+		if cargoSeen then s.aboard = cargo else s.transit = next(onOrder) and onOrder or lastOrder end
 	end
 	state = s
 end
 
 local function Price(unit) return state.noCost and 0 or unit.cost end
-local function Poor(unit) return not state.noCost and unit.cost > state.cbills end
+local function Poor(unit) return not state.noCost and unit.cost > state.cbills - (unit.type == AERO and state.basketCost or 0) end
+local function Ordered(unit) return (unit.type == AERO and basket or state.order)[unit.unitDefID] end
 
 local function OutpostMissing(unit)
 	return unit.outpost and (Spring.GetTeamUnitDefCount(myTeam, unit.outpost.id) or 0) == 0
@@ -278,11 +353,11 @@ end
 -- what the card says instead of a price while something has to be built first
 local function LockedBy(unit)
 	if unit.heavy and state.tier < HEAVY_TIER then return TIER_NAMES[HEAVY_TIER] end
+	if unit.assault and not state.assault and not OutpostMissing(unit) then return "Assault Upg." end
 	if OutpostMissing(unit) then return OUTPOST_LABELS[unit.outpost.name] or unit.outpost.humanName end
 end
 
 local function TypeOpen(i)
-	if state.tier < (ORDER_TYPES[i].tier or 1) then return false end
 	for _, unit in ipairs(units) do
 		if unit.type == i then return true end
 	end
@@ -292,16 +367,20 @@ end
 -- why a unit can't be ordered right now, nil if it can
 local function Refusal(unit)
 	if not state.playing then return "Spectating" end
-	if not dropzoneID then return "No Dropzone" end
+	if not dropzoneID and unit.type ~= AERO then return "No Dropzone" end
 	if unit.heavy and state.tier < HEAVY_TIER then return "Requires a " .. TIER_NAMES[HEAVY_TIER] .. " dropship" end
-	if not TypeOpen(unit.type) then return "Requires a " .. TIER_NAMES[ORDER_TYPES[unit.type].tier] .. " dropship" end
 	if OutpostMissing(unit) then return "Requires: " .. unit.outpost.humanName:gsub("%s+$", "") end
+	if unit.type == AERO then
+		if unit.assault and not state.assault then return "Requires the Assault Dropship upgrade of the Control Tower" end
+		if state.aero + state.basketSize >= MAX_AERO_SLOTS then return "Aerofighter limit reached" end
+		if unit.tons > state.maxTons - state.tons - state.basketTons then return "Over the tonnage limit" end
+		return Poor(unit) and "Not enough C-Bills" or nil
+	end
 	if state.flying then return "Dropship in flight" end
 	if not state.descs[unit.unitDefID] then return "Not available" end
 	local kinds = state.orderKinds
 	if unit.type == MECH and state.freeSlots - kinds[MECH] < 1 then return "No free C3 slot" end
 	if unit.type == SUPPORT and state.supports + kinds[SUPPORT] >= MAX_SUPPORTS then return "Support vehicle limit reached" end
-	if unit.type == AERO and (state.aero or 0) + kinds[AERO] >= MAX_AERO_SLOTS then return "Aerofighter limit reached" end
 	if unit.tons > state.maxTons - state.tons then return "Over the tonnage limit" end
 	if Poor(unit) then return "Not enough C-Bills" end
 end
@@ -360,7 +439,8 @@ local function UpdateTop()
 	Set("cbills", Commas(s.cbills))
 	Set("salvage", Commas(s.salvage))
 	Set("tons", tostring(s.tons - s.orderTons))
-	Set("tons_order", s.orderTons > 0 and ("+" .. s.orderTons) or "")
+	local ordered = s.orderTons + s.basketTons
+	Set("tons_order", ordered > 0 and ("+" .. ordered) or "")
 	Set("tons_max", "/" .. s.maxTons)
 	Set("tons_full", s.maxTons > 0 and s.tons >= s.maxTons)
 	local slots = s.lances * LANCE_SIZE
@@ -376,7 +456,7 @@ local function UpdateTop()
 	if not dropzoneID then
 		status, color = "NO DROPZONE", "#909090ff"
 	elseif s.flying then
-		status, color = "IN FLIGHT", "#ffb31aff"
+		status, color = s.landed and "LANDED" or "IN FLIGHT", "#ffb31aff"
 	elseif seconds > 0 then
 		status, color = (s.sent and "DEPLOYS IN " or "RETURNS IN ") .. clock, "#ff5a48ff"
 	elseif s.sent then
@@ -402,8 +482,8 @@ local function UpdateCards()
 	Set("limit_name", limit or "")
 	if limit then
 		local used, max = state.supports, MAX_SUPPORTS
-		if orderType == AERO then used, max = state.aero or 0, MAX_AERO_SLOTS end
-		local ordered = state.orderKinds[orderType]
+		if orderType == AERO then used, max = state.aero, MAX_AERO_SLOTS end
+		local ordered = orderType == AERO and state.basketSize or state.orderKinds[orderType]
 		Set("limit_used", tostring(used))
 		Set("limit_order", ordered > 0 and ("+" .. ordered) or "")
 		Set("limit_max", "/" .. max)
@@ -414,7 +494,7 @@ local function UpdateCards()
 		local row = { show = false, name = "", variant = "", tons = "", price = "", count = "", color = "#00000000",
 			long_name = false, long_variant = false, ordered = false, refused = false, locked = false, poor = false }
 		if unit then
-			local count = state.order[unit.unitDefID]
+			local count = Ordered(unit)
 			row.show = unit.type == orderType and (orderType ~= MECH or not ROLES[role].key or ROLES[role].key == unit.role)
 			row.name, row.variant, row.tons = unit.name, unit.variant, unit.tons .. " t"
 			row.long_name, row.long_variant = #unit.name > 10, #unit.variant > 10
@@ -445,24 +525,102 @@ local function UpdateCards()
 	SetArray("roles", rows, tostring(role))
 end
 
+local function UpdateAssets()
+	Set("aero_tab", orderType == AERO)
+	if orderType ~= AERO then return end
+	local rows, key, value, sellable = {}, {}, 0, false
+	for i = 1, MAX_AERO_SLOTS do
+		local a = assets[i]
+		local row = { show = a ~= nil, name = "", hull = "", weak = false, state = "", color = "#00000000", fill = 0, picked = false, fixed = true }
+		if a then
+			row.name, row.state, row.color = a.unit.name, a.state.name, a.state.color
+			row.hull = a.hull < 100 and (a.hull .. "%") or ""
+			row.weak = a.hull < 50
+			row.fill = math.floor(a.share * 100 + 0.5)
+			row.picked, row.fixed = picked[a.id] or false, not a.state.sell
+			if row.picked then value, sellable = value + a.unit.cost * SELL_SHARE, true end
+		end
+		rows[i] = row
+		key[i] = table.concat({ a and a.id or 0, row.state, row.hull, row.fill, row.picked and 1 or 0 }, ",")
+	end
+	SetArray("assets", rows, table.concat(key, " "))
+	Set("no_assets", #assets == 0)
+	Set("can_sell", state.playing and sellable)
+	Set("sell_value", sellable and Commas(value) or "")
+	Set("aero_tons", tostring(state.aeroTons))
+	Set("aero_tons_order", state.basketTons > 0 and ("+" .. state.basketTons) or "")
+end
+
+-- a Mech in for repairs, not an ally's
+local function Sellable(entry)
+	return entry and entry.unitID and entry.status.sell and Spring.GetUnitTeam(entry.unitID) == myTeam
+end
+
 local function UpdateOrder()
 	queue = {}
 	local tons, cost = 0, 0
-	for _, unit in ipairs(units) do
-		for _ = 1, (state.transit or state.order)[unit.unitDefID] or 0 do
-			queue[#queue + 1] = unit.unitDefID
-			tons = tons + unit.tons
-			cost = cost + Price(unit)
+	local function Show(unit, status, unitID)
+		queue[#queue + 1] = { unit = unit, status = status, unitID = unitID }
+		tons = tons + unit.tons
+		cost = cost + Price(unit)
+	end
+	local stillIn = {}
+	for _, unitID in ipairs(state.aboard or {}) do
+		local bay = BAYS[tonumber(spGetUnitRulesParam(unitID, "dropship_bay") or 0)]
+		if pickedMechs[unitID] and bay and bay.sell then stillIn[unitID] = true end
+		local unit = Describe(Spring.GetUnitDefID(unitID))
+		if unit and orderType ~= AERO then Show(unit, bay or state.landed and DEPLOYING or IN_TRANSIT, unitID) end
+	end
+	pickedMechs = stillIn
+	if orderType == AERO or not state.aboard then
+		local order = orderType == AERO and basket or state.transit or state.order
+		local status = orderType ~= AERO and (state.transit and IN_TRANSIT or state.sent and ON_ORDER) or nil
+		for _, unit in ipairs(units) do
+			for _ = 1, order[unit.unitDefID] or 0 do Show(unit, status) end
 		end
 	end
-	Set("transit", state.transit ~= nil and #queue > 0)
 	maxQueue = math.max(maxQueue, #queue)
-	local rows = {}
-	for i = 1, maxQueue do rows[i] = { show = queue[i] ~= nil } end
-	SetArray("queue", rows, #queue .. " " .. maxQueue)
+	local rows, key, value, sellable = {}, {}, 0, false
+	for i = 1, maxQueue do
+		local entry = queue[i]
+		local status = entry and entry.status
+		local row = { show = entry ~= nil, status = "", color = "#00000000", fill = 0, picked = false, away = false, fixed = false }
+		if status then
+			row.status, row.color = status.name, status.color
+			row.away = status == IN_TRANSIT
+			row.fixed = state.flying and not Sellable(entry) or false
+			row.picked = pickedMechs[entry.unitID] or false
+			if status.health then
+				local health, maxHealth = Spring.GetUnitHealth(entry.unitID)
+				row.fill = health and math.floor(health / maxHealth * 100 + 0.5) or 0
+			end
+			if row.picked then value, sellable = value + entry.unit.cost * SELL_SHARE, true end
+		end
+		rows[i] = row
+		key[i] = table.concat({ row.show and 1 or 0, row.status, row.fill, row.picked and 1 or 0, row.fixed and 1 or 0 }, ",")
+	end
+	SetArray("queue", rows, table.concat(key, " "))
+	local landed = orderType ~= AERO and state.landed or false
+	Set("landed", landed)
+	Set("mech_value", landed and sellable and Commas(value) or "")
 	Set("order_size", #queue .. (#queue == 1 and " Unit" or " Units"))
 	Set("order_tons", tons .. " t")
-	Set("order_cost", Commas(cost))
+	Set("order_cost", not (state.aboard and orderType ~= AERO) and Commas(cost) or "") -- nothing to pay any more
+	if orderType == AERO then
+		Set("deploy", "PURCHASE AEROS")
+		Set("can_deploy", state.playing and #queue > 0 and cost <= state.cbills and tons <= state.maxTons - state.tons
+			and #queue + state.aero <= MAX_AERO_SLOTS and TypeOpen(AERO))
+		Set("sent", false)
+		Set("can_clear", #queue > 0)
+		return
+	end
+	if landed then
+		Set("deploy", state.launching and "LAUNCHING" or "LAUNCH DROPSHIP")
+		Set("can_deploy", state.playing and not state.launching)
+		Set("sent", false)
+		Set("can_clear", state.playing and sellable)
+		return
+	end
 	local open = state.playing and dropzoneID and not state.flying
 	Set("deploy", state.sent and not state.flying and "CANCEL DEPLOYMENT" or "DEPLOY DROPSHIP")
 	Set("can_deploy", open and (state.sent or state.orderSize > 0) or false)
@@ -472,10 +630,7 @@ end
 
 -- details of the unit under the mouse, beside the panel
 local function UpdateInfo()
-	local unit
-	for _, u in ipairs(units) do
-		if u.unitDefID == hovered then unit = u end
-	end
+	local unit = hovered and Describe(hovered)
 	Set("info", unit ~= nil)
 	if not unit then return end
 	Set("info_name", unit.fullName)
@@ -492,7 +647,7 @@ local function UpdateInfo()
 		rows[i] = { show = i <= count, weapon = unit.weapons[i] or "", item = unit.equipment[i] or "" }
 	end
 	SetArray("info_rows", rows, unit.unitDefID .. " " .. maxInfoRows)
-	Set("info_note", Refusal(unit) or "")
+	Set("info_note", not hoveredAsset and Refusal(unit) or "")
 	local panel = document:GetElementById("panel")
 	Set("info_left", panel.absolute_left + panel.offset_width / 2 > Spring.GetViewGeometry() / 2)
 end
@@ -501,6 +656,7 @@ local function Refresh()
 	ReadState()
 	UpdateTop()
 	UpdateCards()
+	UpdateAssets()
 	UpdateOrder()
 	UpdateInfo()
 end
@@ -525,14 +681,14 @@ local function ShowDoll(key, el, unitDefID)
 end
 
 local function ShowDolls()
-	for name, list in pairs({ ["card-pic"] = units, ["queue-pic"] = queue }) do
+	for name, list in pairs({ ["card-pic"] = units, ["queue-pic"] = queue, ["asset-pic"] = assets }) do
 		local elements = document:QuerySelectorAll("." .. name) -- not a table: no ipairs
 		for i = 1, #elements do
 			local el = elements[i]
 			local slot = (tonumber(el:GetAttribute("slot")) or -1) + 1
 			local entry = list[slot]
 			if el.offset_width >= 8 then -- 0 while its card is hidden
-				ShowDoll(name .. slot, el, type(entry) == "table" and entry.unitDefID or entry)
+				ShowDoll(name .. slot, el, entry and (entry.unit or entry).unitDefID)
 			end
 		end
 	end
@@ -554,16 +710,29 @@ end
 local function Add(unitDefID)
 	ReadState()
 	for _, unit in ipairs(units) do
-		if unit.unitDefID == unitDefID and not Refusal(unit) then Give(-unitDefID) end
+		if unit.unitDefID == unitDefID and not Refusal(unit) then
+			if unit.type == AERO then basket[unitDefID] = (basket[unitDefID] or 0) + 1 else Give(-unitDefID) end
+		end
 	end
+	Refresh()
 end
 
 local function Remove(unitDefID)
+	if basket[unitDefID] then
+		basket[unitDefID] = basket[unitDefID] > 1 and basket[unitDefID] - 1 or nil
+		Refresh()
+		return
+	end
 	ReadState()
 	if state.playing and dropzoneID and not state.flying and state.order[unitDefID] then Give(-unitDefID, true) end
 end
 
 local function ClearOrder()
+	if orderType == AERO then
+		basket = {}
+		Refresh()
+		return
+	end
 	ReadState()
 	if not state.playing or not dropzoneID or state.flying then return end
 	for unitDefID, count in pairs(state.order) do
@@ -571,8 +740,67 @@ local function ClearOrder()
 	end
 end
 
+-- a click picks one, Shift adds more
+local function Pick(list, id)
+	local was = list[id]
+	if not select(4, Spring.GetModKeyState()) then
+		if next(list, next(list)) then was = false end -- one out of several
+		for other in pairs(list) do list[other] = nil end
+	end
+	list[id] = not was or nil
+	Refresh()
+end
+
+local function PickAsset(i)
+	local asset = assets[i]
+	if asset and asset.state.sell then Pick(picked, asset.id) end
+end
+
+-- the dropship has these commands while it is on the ground (outpost_mechBay.lua)
+local function GiveShip(action, params)
+	for _, desc in ipairs(state.shipID and Spring.GetUnitCmdDescs(state.shipID) or {}) do
+		if desc.action == action then
+			Spring.GiveOrderToUnit(state.shipID, desc.id, params, {})
+			refreshTimer = REFRESH_TIME
+			return
+		end
+	end
+end
+
+local function SellMechs()
+	Refresh()
+	if not model.can_clear then return end
+	local ids = {}
+	for unitID in pairs(pickedMechs) do ids[#ids + 1] = unitID end
+	pickedMechs = {}
+	GiveShip("mechbay_sell", ids)
+end
+
+local function SellAssets()
+	Refresh()
+	if not model.can_sell then return end
+	local ids = {}
+	for id in pairs(picked) do ids[#ids + 1] = id end
+	Spring.SendLuaRulesMsg("mcl_aero:sell:" .. table.concat(ids, ","))
+	picked = {}
+	Refresh()
+end
+
 local function Deploy()
 	Refresh()
+	if orderType == AERO then
+		if not model.can_deploy then return end
+		local list = {}
+		for i, entry in ipairs(queue) do list[i] = entry.unit.unitDefID end
+		Spring.SendLuaRulesMsg("mcl_aero:buy:" .. table.concat(list, ","))
+		basket = {}
+		Refresh()
+		return
+	end
+	if model.landed then
+		if model.can_deploy then GiveShip("mechbay_launch", {}) end
+		return
+	end
 	local desc = FindDesc("submit_order")
 	if desc and model.can_deploy then Give(desc.id, state.sent) end
 end
@@ -597,9 +825,9 @@ local function Click(fn)
 	end
 end
 
-local function Hover(fn)
+local function Hover(fn, isAsset)
 	return function(_, index)
-		hovered = fn(Index(index))
+		hovered, hoveredAsset = fn(Index(index)), isAsset
 		UpdateInfo()
 	end
 end
@@ -623,7 +851,7 @@ function widget:Initialize()
 			ship_name = "", ship_pic = "", ship_status = "", ship_color = "#ffffffff", ship_fill = 0, hull_color = "#00d800ff",
 			upgrade = "", upgrade_pic = "", upgrade_cost = "", upgrade_ready = false,
 			types = {}, roles = {}, cards = {}, queue = {},
-			limit_name = "", limit_used = "", limit_order = "", limit_max = "", transit = false,
+			limit_name = "", limit_used = "", limit_order = "", limit_max = "", landed = false, mech_value = "",
 			order_size = "", order_tons = "", order_cost = "",
 			deploy = "DEPLOY DROPSHIP", can_deploy = false, sent = false, can_clear = false,
 			info = false, info_left = false, info_name = "", info_role = "", info_note = "",
@@ -648,13 +876,25 @@ function widget:Initialize()
 				if button == 0 then Add(units[i].unitDefID) elseif button == 1 then Remove(units[i].unitDefID) end
 			end),
 			press_queue = Click(function(i, event)
-				if queue[i] and tonumber(event.parameters.button) == 1 then Remove(queue[i]) end
+				local entry, button = queue[i], tonumber(event.parameters.button)
+				if not entry then return end
+				if Sellable(entry) then
+					if button == 0 then Pick(pickedMechs, entry.unitID) end
+				elseif button == 1 then
+					Remove(entry.unit.unitDefID)
+				end
 			end),
 			press_deploy = Click(Deploy),
-			press_clear = Click(ClearOrder),
+			press_clear = Click(function() if model.landed then SellMechs() else ClearOrder() end end),
 			press_upgrade = Click(Upgrade),
 			hover_card = Hover(function(i) return units[i] and units[i].unitDefID end),
-			hover_queue = Hover(function(i) return queue[i] end),
+			hover_queue = Hover(function(i) return queue[i] and queue[i].unit.unitDefID end, true),
+			hover_asset = Hover(function(i) return assets[i] and assets[i].unit.unitDefID end, true),
+			press_asset = Click(function(i, event)
+				if tonumber(event.parameters.button) == 0 then PickAsset(i) end
+			end),
+			press_sell = Click(SellAssets),
+			aero_tab = false, assets = {}, no_assets = true, can_sell = false, sell_value = "", aero_tons = "0", aero_tons_order = "",
 			unhover = Hover(function() end),
 		},
 	})
@@ -682,8 +922,23 @@ function widget:Update(dt)
 	end
 end
 
+-- The pictures are looked at for a few frames when the lists change (new cards have no size
+-- yet in the first), and otherwise twice a second
+local dollsKey, dollsDue, dollsTime = "", 0, 0
 function widget:DrawScreen()
-	if document and Doll then ShowDolls() end
+	if not (document and Doll) then return end
+	local ids = {}
+	for i = 1, #units do ids[i] = units[i].unitDefID end
+	ids[#ids + 1] = "/"
+	for i = 1, #queue do ids[#ids + 1] = queue[i].unit.unitDefID end
+	ids[#ids + 1] = orderType
+	for i = 1, #assets do ids[#ids + 1] = assets[i].unit.unitDefID end
+	local key = table.concat(ids, " ")
+	if key ~= dollsKey then dollsKey, dollsDue = key, 4 end
+	local now = os.clock()
+	if dollsDue <= 0 and now - dollsTime < 0.5 then return end
+	dollsDue, dollsTime = dollsDue - 1, now
+	ShowDolls()
 end
 
 function widget:PlayerChanged()

@@ -47,11 +47,6 @@ local beaconActive = {} -- beaconActive[beaconID] = dropshipID
 local beaconDropshipQueue = {} -- beaconDropshipQueue[beaconID] = {info1 = {}, info2 = {}, ...}
 
 function SpawnCargo(beaconID, targetID, dropshipID, unitDefID, teamID)
-	if GG.aeroCache[unitDefID] then -- aerofighters only become units when they fly a sortie
-		env = Spring.UnitScript.GetScriptEnv(dropshipID)
-		Spring.UnitScript.CallAsUnit(dropshipID, env.LoadAero, unitDefID, targetID, beaconID)
-		return
-	end
 	local tx, ty, tz = GetUnitPosition(dropshipID)
 	local ty = math.max(0, GetGroundHeight(tx,tz))
 	local cargoID = CreateUnit(unitDefID, tx, ty, tz, "s", teamID, false, false)
@@ -94,6 +89,9 @@ function SpawnDropship(beaconID, unitID, teamID, dropshipType, cargo, cost, offs
 		-- Refund
 		Spring.SendMessageToTeam(teamID, "No dropzone, order refunded: " .. cost)
 		GG.ChangeTeamResource(teamID, "cbills", cost)
+		for _, item in ipairs(beaconDropshipQueue[beaconID]) do
+			if dropShipCache[item.dropshipType] == "mech" then GG.DropshipOrderLost(teamID) end
+		end
 		-- Delete the entire drop queue
 		beaconDropshipQueue[beaconID] = {}
 	end
@@ -118,6 +116,7 @@ function BeaconEnqueueDropship(beaconID, beaconPointID, teamID, info, priority)
 	local beaconTeam = GetUnitTeam(beaconID)
 	if beaconTeam ~= teamID then 
 		GG.ChangeTeamResource(teamID, "cbills", info.cost)
+		if dropShipCache[info.dropshipType] == "mech" then GG.DropshipOrderLost(teamID) end
 		return 
 	end
 	if not beaconDropshipQueue[beaconID] then beaconDropshipQueue[beaconID] = {} end -- TODO: move to unitcreated?

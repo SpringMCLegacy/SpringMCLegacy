@@ -14,7 +14,6 @@ if gadgetHandler:IsSyncedCode() then
 --	SYNCED
 
 local modOptions = Spring.GetModOptions()
-local tonnageMult = tonumber(modOptions and modOptions.tonnagemult or "2")
 
 -- localisations
 local SetUnitRulesParam		= Spring.SetUnitRulesParam
@@ -116,8 +115,7 @@ menuCmdIDs.n = #typeStrings
 
 local mechCache = {} -- mechCache[unitDefID] = "fast"/"cqb"/"flexible"/"ranged" from typeStrings
 GG.mechCache = mechCache 
-local orderKinds = {} -- orderKinds[unitDefID] = "support" or "aero", for what the Dropzone sells besides mechs
-local AERO_TIER = 2 -- the first dropship that carries aerofighters
+local orderKinds = {} -- orderKinds[unitDefID] = "support", for what the Dropzone sells besides mechs
 
 -- Menu
 local currMenu = {} -- [dropzoneID] = unitType
@@ -127,9 +125,10 @@ local locked = {} -- teamID[unitDefID] = true
 -- Orders
 local orderCosts = {} -- orderCosts[unitID] = cost
 local orderTons = {} -- orderTons[unitID] = totalTonnage
+local sentOrders = {} -- sentOrders[teamID] = {cost = , tons = }, order handed to a dropship that is not in play yet
 local orderSizes = {} -- orderSizes[unitID] = size
 GG.orderSizes = orderSizes -- for the AI, so it never submits an empty order
-local orderKindSizes = {} -- orderKindSizes[dropZoneID] = {mech = size, support = size, aero = size}
+local orderKindSizes = {} -- orderKindSizes[dropZoneID] = {mech = size, support = size}
 local orderStatus = {} -- orderStatus[unitID] = number, where 0 = Ready for a new order, 1 = order submitted, 2 = dropship in play?
 GG.orderStatus = orderStatus
 -- Dropzones
@@ -251,9 +250,9 @@ local function DropZoneUpgrade(teamID)
 		local newDefID = UnitDefNames[side .. "_dropship_" .. dropZoneLevels[newTier]].id
 		teamDropZoneLevels[teamID] = {def = newDefID, tier = newTier}
 		SetTeamRulesParam(teamID, "DROPSHIP_TIER", newTier) -- for mcl_gui_dropzone.lua
-		local maxTonnage = math.floor(UnitDefs[newDefID].customParams.maxtonnage * tonnageMult)
+		local maxTonnage = math.floor(tonumber(UnitDefs[newDefID].customParams.maxtonnage)) -- tonnagemult is in there already, see units/dropships/Dropship.lua
 		local currMaxTonnage = GG.GetTeamStorage(teamID, "tonnage")
-		local tonnageIncrease = maxTonnage - currMaxTonnage --math.floor(UnitDefs[oldDefID].customParams.maxtonnage * tonnageMult)
+		local tonnageIncrease = maxTonnage - currMaxTonnage
 		GG.SetTeamStorage(teamID, "tonnage", maxTonnage)
 		GG.ChangeTeamResource(teamID, "tonnage", tonnageIncrease)
 		-- first upgrade unlocks heavy and assault mechs
@@ -269,11 +268,11 @@ local L = {COLOURS.white .. "L"}
 local C = {COLOURS.cbills .. "C"}
 local T = {COLOURS.tonnage .. "T"}
 
--- Mechs use C3 slots, supports and aerofighters have limits of their own
+-- Mechs use C3 slots, supports have a limit of their own. Aerofighters are not ordered here, see outpost_airCon.lua
 local function KindSlotsLeft(dropZoneID, unitDefID, mechSlots)
 	local teamID = dropZones[dropZoneID]
 	local kind = orderKinds[unitDefID] or "mech"
-	local slots = (kind == "support" and GG.remainingSupportSlots[teamID]) or (kind == "aero" and GG.teamAvailableSortieSlots[teamID]) or mechSlots
+	local slots = (kind == "support" and GG.remainingSupportSlots[teamID]) or mechSlots
 	return slots - (orderKindSizes[dropZoneID] and orderKindSizes[dropZoneID][kind] or 0)
 end
 
@@ -285,9 +284,8 @@ local function ChangeKindSize(dropZoneID, unitDefID, delta)
 	orderKindSizes[dropZoneID] = sizes
 end
 
--- Supports and aerofighters are no use without the outpost they work from (customParams.needsoutpost)
+-- Supports are no use without the outpost they work from (customParams.needsoutpost)
 local function CanOrder(teamID, unitDefID)
-	if orderKinds[unitDefID] == "aero" and teamDropZoneLevels[teamID].tier < AERO_TIER then return false end
 	local outpost = UnitDefs[unitDefID].customParams.needsoutpost
 	return not outpost or (Spring.GetTeamUnitDefCount(teamID, UnitDefNames[outpost].id) or 0) > 0
 end
@@ -357,6 +355,16 @@ local function DropShipAvailable(teamID)
 	end
 end
 
+local function Refund(teamID, cost, weight)
+	--Spring.Echo("Refund", teamID, cost, weight)
+	if cost and weight and (cost > 0 or weight > 0) then
+		Spring.SendMessageToTeam(teamID, "Refunding order, there is no dropzone")
+		GG.PlaySoundForTeam(teamID, "bb_reinforcements_refund", 1)
+		GG.ChangeTeamResource(teamID, "cbills", cost)
+		GG.ChangeTeamResource(teamID, "tonnage", weight)
+	end
+end
+
 local function CleanupOrder(unitID, teamID)
 	orderStatus[unitID] = 0 -- ready for new order
 	UpdateButtons(unitID, teamID)
@@ -370,6 +378,7 @@ function DropZoneCoolDown(teamID) -- called when Dropship leaves (via UnitDestro
 		local unitID = teamDropZones[teamID]
 		local beaconID = GG.dropZoneBeaconIDs[teamID]	
 		if unitID then -- dropzone might have died in the meantime
+			Refund(teamID, orderCosts[unitID], orderTons[unitID]) -- only what was not sent yet, see SendCommandFallback
 			OrderFinished(unitID, teamID)
 			CleanupOrder(unitID, teamID)
 		end
@@ -388,15 +397,23 @@ function DropZoneCoolDown(teamID) -- called when Dropship leaves (via UnitDestro
 	end
 end
 
-local function Refund(teamID, cost, weight)
-	--Spring.Echo("Refund", teamID, cost, weight)
-	if cost and weight then
-		Spring.SendMessageToTeam(teamID, "Refunding order, there is no dropzone")
-		GG.PlaySoundForTeam(teamID, "bb_reinforcements_refund", 1)
-		GG.ChangeTeamResource(teamID, "cbills", cost)
-		GG.ChangeTeamResource(teamID, "tonnage", weight)
+-- The dropship never came: its beacon was lost while it waited for its turn (game_dropships.lua)
+local function DropshipOrderLost(teamID)
+	local sent = sentOrders[teamID]
+	if not sent then return end
+	sentOrders[teamID] = nil
+	Refund(teamID, sent.cost, sent.tons)
+	if dropZoneStatus[teamID] == 1 then -- ready for another order
+		dropZoneStatus[teamID] = 0
+		SetTeamRulesParam(teamID, "STATUS", 0)
+		local unitID = teamDropZones[teamID]
+		if unitID then
+			OrderFinished(unitID, teamID)
+			CleanupOrder(unitID, teamID)
+		end
 	end
 end
+GG.DropshipOrderLost = DropshipOrderLost
 
 -- Factories can't implement gadget:CommandFallback, so fake it ourselves
 local function SendCommandFallback(cost, weight, unitID, unitDefID, teamID)
@@ -422,6 +439,10 @@ local function SendCommandFallback(cost, weight, unitID, unitDefID, teamID)
 					Spring.SendMessageToTeam(teamID, UnitDefs[orderDefID].humanName .. ":\t" .. count)
 				end
 			end
+			-- the dropship brings this even if the dropzone is lost now, so it can't be refunded with the dropzone
+			sentOrders[teamID] = {cost = orderCosts[unitID] or 0, tons = orderTons[unitID] or 0}
+			orderCosts[unitID] = 0
+			orderTons[unitID] = 0
 			-- Dropship can now be considered ACTIVE even though it hasn't arrived yet
 			dropZoneStatus[teamID] = 1
 			SetTeamRulesParam(teamID, "STATUS", 1)
@@ -651,6 +672,7 @@ function gadget:UnitCreated(unitID, unitDefID, teamID)
 		end
 		orderStatus[unitID] = 0
 	elseif GG.dropShipCache[unitDefID] == "mech" then
+		sentOrders[teamID] = nil
 		UpdateButtons(teamDropZones[teamID], teamID, true)
 	end
 end
@@ -704,8 +726,6 @@ function gadget:GamePreload()
 			mechCache[unitDefID] = cp.menu
 		elseif cp.support and cp.needsoutpost then -- not the Excavator
 			orderKinds[unitDefID] = "support"
-		elseif cp.baseclass == "aero" then
-			orderKinds[unitDefID] = "aero"
 		elseif name:find("dropzone") then -- check for dropzones first
 			DROPZONE_IDS[unitDefID] = true
 		end

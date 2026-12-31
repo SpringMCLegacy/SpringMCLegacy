@@ -134,7 +134,7 @@
 		.box .shade { position: absolute; left: 3dp; top: 3dp; width: 50dp; height: 72dp; background-color: #000000; opacity: 0; }
 		.card.refused .box .shade { opacity: 0.5; }
 		.card.locked .box .shade { opacity: 0.72; }
-		.transit .slot .shade { opacity: 0.4; }
+		.slot.away .shade { opacity: 0.4; }
 		.box texture { position: absolute; left: 3dp; top: 3dp; width: 50dp; height: 72dp; visibility: hidden; }
 		.card .stripe { position: absolute; left: 62dp; top: 10dp; width: 2dp; height: 68dp; }
 		.card .text { position: absolute; left: 67dp; white-space: nowrap; }
@@ -161,7 +161,19 @@
 		.slot { position: relative; display: inline-block; width: 60dp; height: 88dp; }
 		.slot .box { left: 1dp; pointer-events: auto; }
 		.slot .box:hover { image-color: #ff4030ff; }
-		.transit .slot .box:hover { image-color: #808080ff; }
+		.slot.aboard .box:hover { image-color: #ffb31aff; }
+		.slot.fixed .box:hover { image-color: #808080ff; }
+		.slot.picked .box, .slot.picked .box:hover { image-color: #00ff00ff; }
+		.slot .bar {
+			position: absolute; left: 2dp; right: 2dp; top: 54dp; height: 14dp;
+			background-color: #000000d8;
+			border-top: 1dp; border-bottom: 1dp;
+			font-family: Anta; font-size: 9dp; line-height: 14dp;
+			text-align: center; white-space: nowrap;
+			pointer-events: none;
+		}
+		.slot .bar .fill { position: absolute; left: 0; top: 0; bottom: 0; opacity: 0.35; }
+		.slot .bar .state { position: absolute; left: 0; right: 0; top: 0; }
 		/* ---------- the unit under the mouse ---------- */
 		#info {
 			position: absolute; top: 128dp;
@@ -178,20 +190,56 @@
 		#info .grey { color: #b0b0b0; }
 		#info .head { color: #ffb31a; margin-top: 5dp; margin-bottom: 2dp; padding-bottom: 2dp; border-bottom: 1dp #ffffff40; }
 		#info .cell { display: inline-block; width: 50%; white-space: nowrap; vertical-align: top; }
-		#transit {
-			position: absolute;
-			left: 4dp; right: 4dp; top: 40dp; height: 26dp;
-			background-color: #000000d0;
-			border-top: 2dp #ffb31a; border-bottom: 2dp #ffb31a;
-			font-family: Anta; font-size: 18dp; line-height: 26dp;
-			text-align: center;
-			color: #ffb31a;
+
+		/* ---------- the Aero tab: a shorter list, and the aerofighters the team owns ---------- */
+		#order-size { left: 4dp; top: 562dp; }
+		#order-tons { left: 0; right: 0; top: 562dp; text-align: center; }
+		#order-cost { right: 4dp; top: 562dp; }
+		#deploy { left: 0; bottom: 0; width: 288dp; height: 46dp; font-size: 18dp; }
+		#clear { right: 0; bottom: 0; width: 82dp; height: 46dp; font-size: 14dp; }
+		.aero #list { height: 193dp; }
+		.aero #order-size, .aero #order-tons, .aero #order-cost { top: 352dp; }
+		.aero #order { top: 373dp; }
+		.aero #deploy, .aero #clear { bottom: auto; top: 491dp; height: 38dp; }
+		#sorties { left: 0; right: 0; top: 555dp; height: 149dp; }
+		#assets { position: absolute; left: 7dp; right: 5dp; top: 8dp; bottom: 7dp; }
+		.asset {
+			position: relative;
+			display: block;
+			float: left;
+			width: 119dp; height: 67dp;
+			background-color: #121614ff;
+			border-radius: 4dp;
+			image-color: #2a2a2aff;
+			decorator: ninepatch(mcl-btn-bk-outer, mcl-btn-bk-inner, 10dp);
+		}
+		.asset > .fg { decorator: ninepatch(mcl-btn-fg-outer, mcl-btn-fg-inner, 10dp); image-color: #5a5a5aff; }
+		.asset.fixed > .fg, body .asset.fixed:hover > .fg { image-color: #3a3a3aff; }
+		.asset.picked { background-color: #0c3a12ff; image-color: #005200ff; }
+		.asset.picked > .fg { image-color: #00ff00ff; }
+		.asset texture { position: absolute; left: 4dp; top: 4dp; width: 111dp; height: 59dp; visibility: hidden; pointer-events: none; }
+		.asset .title, .asset .hull {
+			position: absolute; top: 5dp;
+			font-family: Anta; font-size: 11dp; line-height: 13dp; white-space: nowrap;
+			font-effect: outline(2dp #000000);
 			pointer-events: none;
 		}
+		.asset .title { left: 7dp; }
+		.asset .hull { right: 7dp; top: 18dp; }
+		.asset .bar {
+			position: absolute; left: 4dp; right: 4dp; top: 39dp; height: 17dp;
+			background-color: #000000d0;
+			border-top: 1dp; border-bottom: 1dp;
+			font-family: Anta; font-size: 12dp; line-height: 17dp;
+			text-align: center;
+			pointer-events: none;
+		}
+		.asset .bar .fill { position: absolute; left: 0; top: 0; bottom: 0; opacity: 0.35; }
+		.asset .bar .state { position: absolute; left: 0; right: 0; top: 0; }
 	</style>
 </head>
 <body data-model="mcl_dropzone">
-	<div id="panel" class="mcl-window mcl-drag">
+	<div id="panel" class="mcl-window mcl-drag" data-class-aero="aero_tab">
 		<div class="mcl-client">
 			<div class="label" style="left: 4dp; top: 0;">C-Bills</div>
 			<div class="value amber" style="right: 200dp; top: 0;">{{cbills}}</div>
@@ -251,29 +299,59 @@
 				</div>
 			</div>
 
-			<div class="value" style="left: 4dp; top: 562dp;">{{order_size}}</div>
-			<div class="value" style="left: 0; right: 0; top: 562dp; text-align: center;">{{order_tons}}</div>
-			<div class="value amber" style="right: 4dp; top: 562dp;">{{order_cost}}</div>
-			<div id="order" class="sub mcl-window mcl-inset" data-class-transit="transit">
+			<div id="order-size" class="value">{{order_size}}</div>
+			<div id="order-tons" class="value">{{order_tons}}</div>
+			<div id="order-cost" class="value amber">{{order_cost}}</div>
+			<div id="order" class="sub mcl-window mcl-inset">
 				<div id="queue">
-					<div class="slot" data-for="q : queue" data-if="q.show">
+					<div class="slot" data-for="q : queue" data-if="q.show"
+							data-class-away="q.away" data-class-aboard="landed" data-class-fixed="q.fixed" data-class-picked="q.picked">
 						<div class="box" data-event-mousedown="press_queue(it_index)" data-event-mouseover="hover_queue(it_index)" data-event-mouseout="unhover()">
 							<div class="hex" data-style-image-color="tint"></div>
 							<texture class="queue-pic" data-attr-slot="it_index"></texture>
 							<div class="shade"></div>
+							<div class="bar" data-if="q.status != ''" data-style-border-color="q.color" data-style-color="q.color">
+								<div class="fill" data-style-background-color="q.color" data-style-width="q.fill + '%'"></div>
+								<div class="state">{{q.status}}</div>
+							</div>
 						</div>
 					</div>
 				</div>
-				<div id="transit" data-if="transit">IN TRANSIT</div>
 			</div>
-			<div class="mcl-btn button go" style="left: 0; bottom: 0; width: 288dp; height: 46dp; font-size: 18dp;"
+			<div id="deploy" class="mcl-btn button go"
 					data-class-off="!can_deploy" data-class-sent="sent" data-event-click="press_deploy()">
 				<div class="fg"></div><div class="caption">{{deploy}}</div>
 			</div>
-			<div class="mcl-btn button" style="right: 0; bottom: 0; width: 82dp; height: 46dp; font-size: 14dp;"
-					data-class-off="!can_clear" data-event-click="press_clear()">
-				<div class="fg"></div><div class="caption">CLEAR</div>
+			<div id="clear" class="mcl-btn button" data-class-off="!can_clear" data-event-click="press_clear()">
+				<div class="fg"></div>
+				<div class="caption" data-if="!landed">CLEAR</div>
+				<div class="caption" style="line-height: 17dp;" data-if="landed">SELL<div class="amber" data-if="mech_value != ''">{{mech_value}}</div></div>
 			</div>
+
+			<div class="label" style="left: 4dp; top: 533dp;" data-if="aero_tab">Available Sorties</div>
+			<div id="sorties" class="sub mcl-window mcl-inset" data-if="aero_tab">
+				<div id="assets">
+					<div class="mcl-btn asset" data-for="a : assets" data-if="a.show"
+							data-class-picked="a.picked" data-class-fixed="a.fixed"
+							data-event-mousedown="press_asset(it_index)" data-event-mouseover="hover_asset(it_index)" data-event-mouseout="unhover()">
+						<div class="fg"></div>
+						<texture class="asset-pic" data-attr-slot="it_index"></texture>
+						<div class="title">{{a.name}}</div>
+						<div class="hull" data-class-bad="a.weak">{{a.hull}}</div>
+						<div class="bar" data-style-border-color="a.color" data-style-color="a.color">
+							<div class="fill" data-style-background-color="a.color" data-style-width="a.fill + '%'"></div>
+							<div class="state">{{a.state}}</div>
+						</div>
+					</div>
+				</div>
+				<div class="label" style="left: 0; right: 0; top: 64dp; text-align: center;" data-if="no_assets">No aerofighters yet</div>
+			</div>
+			<div class="mcl-btn button" style="left: 0; bottom: 0; width: 174dp; height: 40dp; font-size: 15dp;" data-if="aero_tab"
+					data-class-off="!can_sell" data-event-click="press_sell()">
+				<div class="fg"></div><div class="caption">SELL <span class="amber">{{sell_value}}</span></div>
+			</div>
+			<div class="label" style="left: 186dp; bottom: 10dp;" data-if="aero_tab">Aero Tonnage</div>
+			<div class="value" style="right: 4dp; bottom: 10dp;" data-if="aero_tab">{{aero_tons}}<span class="amber">{{aero_tons_order}}</span> t</div>
 		</div>
 
 		<!-- details of the unit under the mouse; the engine's tooltip can't show them for a panel -->

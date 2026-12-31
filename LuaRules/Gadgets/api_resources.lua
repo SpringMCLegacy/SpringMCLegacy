@@ -71,7 +71,7 @@ GG.GetTeamResource = GetTeamResource
 local function GetTeamStorage(teamID, resource)
 	local alias = RESOURCE_ALIAS[resource]
 	if alias then
-		return spGetTeamResources(teamID, alias.storage)
+		return (select(2, spGetTeamResources(teamID, alias.amount))) -- current, storage, ...
 	else
 		return teamID and teamStorages[teamID][resource] or math.huge -- assume infinite storage if not specified
 	end
@@ -81,7 +81,7 @@ GG.GetTeamStorage = GetTeamStorage
 -- Set
 local function SetTeamResource(teamID, resource, amount)
 	local alias = RESOURCE_ALIAS[resource]
-	local safeAmount = math.floor(math.min(amount, GetTeamStorage(teamID, alias and alias.storage or resource)))
+	local safeAmount = math.floor(math.min(amount, GetTeamStorage(teamID, resource)))
 	if alias then
 		spSetTeamResource(teamID, alias.amount, safeAmount)
 	else

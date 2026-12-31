@@ -1,7 +1,11 @@
 -- Loading and unloading of the ships that carry Mechs (Leopard, Union, Overlord).
--- They bring their delivery down the ramps first. After that, damaged Mechs or Mechs short on ammo can walk
--- in (outpost_mechBay.lua gives the order and calls Boarding), are repaired and rearmed inside like in a
--- Mech Bay but faster, and walk out by the same ramp when done. The ship stays while anyone is aboard.
+-- They bring their delivery down the ramps first. After that, Mechs can walk in (outpost_mechBay.lua gives
+-- the order and calls Boarding), are repaired and rearmed inside like in a Mech Bay but faster, and walk out
+-- by the same ramp when done. The ship stays while anyone is aboard, Launch sends them all out.
+--
+-- For the dropship panel (mcl_gui_dropzone.lua) the ship has the unit rules param "ramp_state": 1 open,
+-- 2 told to launch, 0 closed. Its passengers have "dropship_bay": 1 on their way in, 2 being repaired,
+-- 3 ready to go, 4 on their way out, 0 or none for what it brought from orbit.
 --
 -- Each ship's file fills in RAMPS, a list of
 --   {link, linkAxis, linkOut, pad, padOut, = the two pieces that carry a unit, and how far each moves to the foot
@@ -13,6 +17,7 @@ RAMPS = {}
 -- Tuning
 local REPAIR_SPEED = 2			-- times as fast as a Mech Bay
 local REPAIR_RATE = 0.05		-- share of its health a Mech gets back per step, as in Outpost_MechBay.lua
+local IDLE_TIME = 5000			-- ms a Mech stays when there is nothing left to do, as in Outpost_MechBay.lua
 local LINGER = 10000			-- ms on the ground after the last Mech used a ramp
 local HOLD_RANGE = 700			-- the ship also waits for Mechs on their way in, from this distance,
 local HOLD_TIME = 20 * 30		-- but only this long
@@ -20,12 +25,12 @@ local WAIT_DIST = 170			-- where the others wait for their turn, from the foot o
 local CAPACITY = tonumber(unitDef.customParams.mechcapacity) or 0
 
 -- Variables
-local patients = {} -- [mechID] = {ramp = , ready = done (or told to get out), time = when it came in, leaving = on its way out}
+local patients = {} -- [mechID] = {ramp = , ready = done, time = when it came in, leaving = on its way out}
 local boarders = {} -- [mechID] = {ramp = , seen = last frame its order was alive, time = first, near = since when}
 local refused = {}  -- [mechID] = frame, its order to board ends
 local open = false  -- down, and not about to leave
 local lastUse = 0
-local getOutFrame = -1
+local launching = false -- told to leave as soon as everybody is out
 
 local GetGameFrame = Spring.GetGameFrame
 local GetScriptEnv = Spring.UnitScript.GetScriptEnv
@@ -136,37 +141,17 @@ local function MechsAboard()
 end
 
 local function CanSell(id, patient) -- not an ally's
-	return not patient.leaving and Alive(id) and Spring.GetUnitTeam(id) == Spring.GetUnitTeam(unitID)
-end
-
-local function ShowButton(cmdDesc, show)
-	local index = Spring.FindUnitCmdDesc(unitID, cmdDesc.id)
-	if show and not index then
-		Spring.InsertUnitCmdDesc(unitID, cmdDesc)
-	elseif index and not show then
-		Spring.RemoveUnitCmdDesc(unitID, index)
-	end
-end
-
--- the Get Out and Sell Mechs buttons are only there while they do something
-local function UpdateButtons()
-	local inside, forSale = false, false
-	for id, patient in pairs(patients) do
-		inside = inside or not patient.leaving
-		forSale = forSale or CanSell(id, patient)
-	end
-	ShowButton(GG.getOutCmdDesc, inside)
-	ShowButton(GG.sellMechCmdDesc, forSale)
+	return patient and not patient.leaving and Alive(id) and Spring.GetUnitTeam(id) == Spring.GetUnitTeam(unitID)
 end
 
 -- can Mechs come aboard now?
 function BoardingOpen()
-	return open
+	return open and not launching
 end
 
 -- Called all the time while a Mech has the order to board. Returns where it should go, nothing if it can't board.
 function Boarding(id)
-	if Refused(id) or not open then
+	if Refused(id) or not BoardingOpen() then
 		refused[id] = nil
 		boarders[id] = nil
 		return
@@ -230,8 +215,11 @@ function Boarding(id)
 	return goalX, goalZ
 end
 
-function GetOut()
-	getOutFrame = GetGameFrame()
+-- Everybody aboard walks out, nobody else gets in, then it takes off
+function Launch()
+	if not open or launching then return end
+	launching = true
+	Spring.SetUnitRulesParam(unitID, "ramp_state", 2)
 	for _, patient in pairs(patients) do patient.ready = true end
 	for id in pairs(boarders) do
 		if IsBoarding(id) then refused[id] = GetGameFrame() end
@@ -239,15 +227,20 @@ function GetOut()
 end
 
 -- outpost_mechBay.lua sells these
-function TakeForSale()
+function TakeForSale(ids)
 	local mechs = {}
-	for id, patient in pairs(patients) do
-		if CanSell(id, patient) then mechs[#mechs + 1] = id end
+	for _, id in ipairs(ids) do
+		if CanSell(id, patients[id]) then
+			mechs[#mechs + 1] = id
+			patients[id] = nil
+			lastUse = GetGameFrame()
+		end
 	end
-	for _, id in ipairs(mechs) do patients[id] = nil end
-	if mechs[1] then lastUse = GetGameFrame() end
-	UpdateButtons()
 	return mechs
+end
+
+local function SetBay(id, value)
+	if Alive(id) then Spring.SetUnitRulesParam(id, "dropship_bay", value, {allied = true}) end
 end
 
 local function Treat(id)
@@ -274,6 +267,9 @@ local function Treat(id)
 			busy = CallAsUnit(id, env.ChangeAmmo, ammoType, mechInfo.burstLengths[weaponID] or 1) or busy
 		end
 	end
+	SetBay(id, 3)
+	local done = GetGameFrame() + IDLE_TIME * 0.03
+	while patients[id] and not patients[id].ready and GetGameFrame() < done do Sleep(200) end
 	if patients[id] then patients[id].ready = true end
 end
 
@@ -302,6 +298,7 @@ local function WalkIn(ramp, id)
 	local mechX, _, mechZ = Spring.GetUnitDirection(id)
 	Turn(ramp.pad, y_axis, math.atan2(mechX, mechZ) - math.atan2(ramp.dx, ramp.dz))
 	Turn(ramp.pad, y_axis, math.pi, math.rad(120))
+	SetBay(id, 1)
 	Spring.UnitScript.AttachUnit(ramp.pad, id)
 	Spring.GiveOrderToUnit(id, CMD.REMOVE, {GG.CustomCommands.GetCmdID("CMD_BOARD_DROPSHIP")}, {"alt"})
 	StartWalking(id)
@@ -316,8 +313,8 @@ local function WalkIn(ramp, id)
 	Spring.UnitScript.AttachUnit(-1, id) -- inside, out of sight and out of reach
 	CallAsUnit(id, GetScriptEnv(id).script.StopMoving)
 	Spring.SetUnitCOBValue(id, COB.ACTIVATION, 0)
-	patients[id] = {ramp = ramp, time = lastUse, ready = getOutFrame >= giveUp - HOLD_TIME}
-	UpdateButtons()
+	patients[id] = {ramp = ramp, time = lastUse, ready = launching}
+	SetBay(id, 2)
 	StartThread(Treat, id)
 end
 
@@ -351,8 +348,9 @@ local function WorkRamp(index)
 			and First(boarders, ramp, function(id) return IsBoarding(id) and DistToFoot(ramp, id) < WAIT_DIST * 2.5 end)
 		if leaver then
 			patients[leaver].leaving = true
-			UpdateButtons()
+			SetBay(leaver, 4)
 			WalkOut(ramp, leaver)
+			SetBay(leaver, 0) -- no longer aboard
 			patients[leaver] = nil
 			lastUse = GetGameFrame()
 			Sleep(ramp.pause)
@@ -378,10 +376,10 @@ local function InUse()
 	for id in pairs(patients) do
 		if not Alive(id) then
 			patients[id] = nil
-			UpdateButtons()
 		end
 	end
 	if next(patients) then return true end
+	if (hangarUsers or 0) > 0 then return true end -- aerofighters, see DropshipSpheroid.lua
 	for id, boarder in pairs(boarders) do
 		if IsBoarding(id) and boarder.near and GetGameFrame() - boarder.near < HOLD_TIME then return true end
 	end
@@ -394,17 +392,14 @@ function UnloadCargo()
 	open = true
 	if #RAMPS == 1 then OpenRamp(RAMPS[1]) end
 	lastUse = GetGameFrame()
+	Spring.InsertUnitCmdDesc(unitID, GG.launchCmdDesc)
+	Spring.InsertUnitCmdDesc(unitID, GG.sellMechCmdDesc)
+	Spring.SetUnitRulesParam(unitID, "ramp_state", launching and 2 or 1)
 	for i = 1, #RAMPS do StartThread(WorkRamp, i) end
-	local delivering = true
-	while InUse() or GetGameFrame() - lastUse < LINGER * 0.03 do
-		if delivering then
-			delivering = false
-			for _, ramp in ipairs(RAMPS) do delivering = delivering or not ramp.delivered end
-			if not delivering then Spring.SetUnitRulesParam(unitID, "delivered", 1) end -- for mcl_gui_dropzone.lua
-		end
-		Sleep(200)
-	end
+	while InUse() or not launching and GetGameFrame() - lastUse < LINGER * 0.03 do Sleep(200) end
 	open = false
+	Spring.SetUnitRulesParam(unitID, "ramp_state", 0)
+	leaving = true
 	for _, ramp in ipairs(RAMPS) do
 		while not ramp.done do Sleep(100) end
 	end

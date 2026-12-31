@@ -74,7 +74,6 @@ function TouchDown()
 		Spring.DestroyUnit(unitID, true)
 	else -- safely down
 		stage = 4
-		UnloadAeros()
 		for i = 1, info.numDusts do
 			local pieceNum = piece("dust" .. i)
 			GG.EmitSfxName(unitID, pieceNum, "mech_jump_dust")
@@ -95,7 +94,36 @@ function TouchDown()
 	end
 end
 
+-- AEROFIGHTER HANGAR
+-- outpost_airCon.lua launches aerofighters from here, in the air too, and sends them back in once the ship
+-- is down. Union.lua and Overlord.lua fill in the table:
+-- height, radius: where the openings are, on both flanks of the ship. doorTime: frames until they are open
+HANGAR = {}
+hangarUsers = 0 -- aerofighters on their way in or out, the ship waits for them (DropshipRamps.lua)
+leaving = false
+local HANGAR_CEILING = 3000 -- nothing is launched above this once the ship is on its way back up
+
+function HangarState()
+	if crashing then return end
+	if leaving then
+		local _, y = Spring.GetUnitPosition(unitID)
+		return y - GY < HANGAR_CEILING and "leaving" or nil
+	end
+	if stage < 2 then return "falling" end
+	return BoardingOpen() and "open" or "landing"
+end
+
+function HangarUse(use)
+	hangarUsers = math.max(0, hangarUsers + (use and 1 or -1))
+	HangarDoor()
+end
+
+function HangarDoor() -- also open while the ramp is down
+	if HANGAR.Door then HANGAR.Door(hangarUsers > 0 or HANGAR.withRamp) end
+end
+
 function TakeOff(bugout)
+	leaving = true
 	GG.PlaySoundForTeam(teamID, "bb_dropship_departing", 1)
 	stage = 5 --3
 	if landed then Sleep(700) end -- hold down whilst the engines light
@@ -111,7 +139,6 @@ function TakeOff(bugout)
 	Sleep(10000)
 	-- We're out of the atmosphere, bye bye!
 	if bugout then
-		AerosLost(true)
 		for i, cargoID in pairs(cargo) do
 			GG.ChangeTeamResource(teamID, "cbills", UnitDefs[Spring.GetUnitDefID(cargoID)].metalCost)
 			Spring.DestroyUnit(cargoID, false, true)

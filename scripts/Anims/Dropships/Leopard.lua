@@ -91,7 +91,25 @@ ENGINE_STAGES = {
 	[5] = {main = 1}, -- burn to orbit
 }
 
+-- No real hangar: aerofighters appear from inside the hull and vanish into it.
+-- See DropshipSpheroid.lua, outpost_airCon.lua calls these for every dropship
+HANGAR = {height = 45, radius = 80, doorTime = 0}
+hangarUsers = 0
+leaving = false
+
+function HangarState()
+	if crashing or stage > 3 then return end
+	if leaving then return "leaving" end
+	if stage < 2 then return "falling" end -- still on its way at full speed
+	return BoardingOpen() and "open" or "landing"
+end
+
+function HangarUse(use)
+	hangarUsers = math.max(0, hangarUsers + (use and 1 or -1))
+end
+
 function TakeOff(bugout)
+	leaving = true
 	StartThread(LandingGearUp)
 	StartEngines()
 	PlaySound("dropship_liftoff")
