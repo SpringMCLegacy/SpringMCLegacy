@@ -360,7 +360,7 @@ for name, ud in pairs(UnitDefs) do
 	end
 	ud.brakerate = ud.maxvelocity / (cp.wheels and 50 or 25)
 	ud.turnrate = ud.maxvelocity * (cp.wheels and 100 or 200) * (modOptions.turn or 1)
-	cp.torsoturnspeed = cp.torsoturnspeed or (ud.maxvelocity * 50 * (modOptions.torso or 1)) -- for now keep this independent of turnrate so we can tweak them separately
+	cp.torsoturnspeed = cp.torsoturnspeed or (ud.maxvelocity * 50 * (modOptions.torso or 2)) -- for now keep this independent of turnrate so we can tweak them separately
 
 	-- Deal with sensors
 	if not name:find("decal") then -- everything
