@@ -61,8 +61,8 @@ local MAX_AEROS, AERO_READY = 6, 2 -- as in outpost_airCon.lua
 
 local SAVIOR_ID       = UnitDefNames["savior"].id
 
-local BUTTON_RANGE   = 0.66 -- of the outpost points' icon distance
-local ICON_MULT      = VFS.Include("Gamedata/icontypes.lua", nil, VFS.ZIP).beaconpoint.distance
+local BUTTON_RANGE   = 0.66 -- of the outposts' icon distance
+local ICON_MULT      = VFS.Include("Gamedata/icontypes.lua", nil, VFS.ZIP).outpost.distance
 local BUTTON_SPACING = 38   -- dp between the middles of two stacked buttons
 local COLUMN_SPACING = 178  -- dp between the middles of two buttons side by side
 local TWO_COLUMNS    = 4    -- an outpost with this many buttons or more shows them in two columns

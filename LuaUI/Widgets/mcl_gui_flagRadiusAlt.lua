@@ -85,7 +85,8 @@ local FLASH_TIME          = 0.7  -- seconds of brightening after that
 local POLL_FRAMES         = 6    -- game frames between looks at the beacons' state (it changes every 30)
 
 -- the zone decal; tints are r, g, b, a and 0.5 leaves the decal's own white/grey artwork as it is
-local ZONE_NEUTRAL        = {0.5, 0.5, 0.5, 0.5}
+local ZONE_NEUTRAL        = {0.62, 0.62, 0.62, 0.9} -- brighter and more solid than the artwork
+local ZONE_NEUTRAL_DIM    = {0.5, 0.5, 0.5, 0.5} -- what a neutral beacon flashes to while it is being captured
 local ZONE_FLASH          = {0.55, 0.55, 0.55, 0.95} -- light grey
 local ZONE_TEAM_BRIGHT    = 0.6  -- times the team colour
 local ZONE_TEAM_ALPHA     = 0.85 -- above 0.5 = more solid than the neutral decal, so the colour can be read
@@ -326,7 +327,7 @@ local function TintDecal(b, now)
 	end
 	if now < (b.capturedUntil or 0) then
 		local f = 0.5 - 0.5 * cos(2 * pi * now / ZONE_FLASH_TIME)
-		local grey = ZONE_FLASH
+		local grey = (b.team == GAIA_TEAM_ID) and ZONE_NEUTRAL_DIM or ZONE_FLASH
 		r, g, bl, a = r + (grey[1] - r) * f, g + (grey[2] - g) * f, bl + (grey[3] - bl) * f, a + (grey[4] - a) * f
 	end
 	local tint = r + 10 * g + 100 * bl + 1000 * a
@@ -409,7 +410,7 @@ function widget:Shutdown()
 	if groundRing then gl.DeleteShader(groundRing.shader) end
 	if screenRing then gl.DeleteShader(screenRing.shader) end
 	for _, b in pairs(beacons) do
-		if b.decal then SetGroundDecalTint(b.decal, unpack(ZONE_NEUTRAL)) end
+		if b.decal then SetGroundDecalTint(b.decal, unpack(ZONE_NEUTRAL_DIM)) end
 	end
 	if ringGrid then gl.DeleteList(ringGrid) end
 	if spriteQuad then gl.DeleteList(spriteQuad) end
