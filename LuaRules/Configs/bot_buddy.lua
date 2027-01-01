@@ -40,7 +40,7 @@ return {
 		extractor = {
 			unit = "botbuddy_extractor", metal = 160, time = 20, power = {10, 14, 18}, max = 24, perBase = 5,
 			upgradeMetal = {130, 220}, upgradeTime = {20, 30},
-			rate = {4, 6, 8.5}, -- metal per second
+			rate = {1.6, 2.4, 3.4}, -- metal per second
 		},
 		refinery = {
 			unit = "botbuddy_refinery", metal = 300, time = 35, power = {30, 40, 50}, max = 6, perBase = 1,
@@ -146,7 +146,7 @@ return {
 		unit = "salvager", max = 4,
 		perSource = 3, -- one for every so many piles and wrecks within reach
 		minArmy = 5, -- combat vehicles a Buddy wants to have first
-		cbills = {3000, 5500}, -- what a full load earns at a Repair Yard, a different amount each time (times Militia Income)
+		cbills = {1200, 2200}, -- what a full load earns at a Repair Yard, a different amount each time (times Militia Income)
 		full = 0.9, -- goes back with this share of a load, or with less once there is nothing more nearby...
 		nearby = 1500, -- ...this close to it
 		range = 5000, -- furthest from the yard it brings the salvage to
