@@ -109,6 +109,7 @@ local co_create = coroutine.create
 local co_resume = coroutine.resume
 local co_yield = coroutine.yield
 local co_running = coroutine.running
+local co_status = coroutine.status
 
 local bit_and = math.bit_and
 local floor = math.floor
@@ -258,6 +259,12 @@ local function WakeUp(thread, ...)
 		Spring.Log(section, LOG.ERROR, err)
 		--Spring.Log(section, LOG.ERROR, debug.traceback(co))
 		RunOnError(thread)
+	end
+	-- Forget finished threads at once: Signal walks the whole list, and the
+	-- garbage collector can leave thousands of dead ones in it.
+	if co_status(co) == "dead" then
+		local unit = units[thread.unitID]
+		if unit then unit.threads[co] = nil end
 	end
 end
 
@@ -413,16 +420,20 @@ function Spring.UnitScript.Signal(mask)
 	-- beware, unsynced loop order
 	-- (doesn't matter here as long as all threads get removed)
 	if type(mask) == "number" then
-		for _,thread in pairs(activeUnit.threads) do
+		for co,thread in pairs(activeUnit.threads) do
 			local signal_mask = thread.signal_mask
 			if (type(signal_mask) == "number" and bit_and(signal_mask, mask) ~= 0 and thread.container) then
 				RemoveTableElement(thread.container, thread)
+				thread.container = nil
+				activeUnit.threads[co] = nil -- killed, see WakeUp
 			end
 		end
 	else
-		for _,thread in pairs(activeUnit.threads) do
+		for co,thread in pairs(activeUnit.threads) do
 			if ((thread.signal_mask == mask or not mask) and thread.container) then
 				RemoveTableElement(thread.container, thread)
+				thread.container = nil
+				activeUnit.threads[co] = nil -- killed, see WakeUp
 			end
 		end
 	end

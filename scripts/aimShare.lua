@@ -21,6 +21,9 @@ local AIM_SHARE_CLAIM_FRAMES = 45 -- an owner that has not re-aimed for this lon
 local AIM_SHARE_CLOSER_TAKEOVER = 0.6 -- a weapon whose target is this much closer than the
                                       -- owner's takes the piece over (deal with the nearest threat)
 
+local AIM_GLIDE_TOLERANCE = math.rad(4) -- a gliding piece this close to the target counts as aimed
+local AIM_GLIDE_MAX_LEAD = math.rad(8) -- how far a gliding piece may run ahead of the last aim
+
 local GetGameFrame = Spring.GetGameFrame
 local GetUnitWeaponTarget = Spring.GetUnitWeaponTarget
 local GetUnitSeparation = Spring.GetUnitSeparation
@@ -48,6 +51,37 @@ end
 function AimShareTurn(sharedPiece, heading, speed)
 	GetAimShare(sharedPiece).goal = heading
 	Turn(sharedPiece, y_axis, heading, speed)
+end
+
+-- Turns a shared piece so that it keeps moving until the next aim, glideFrames from now.
+-- At full speed it would snap to each new heading and then stand still until the next aim,
+-- which looks like twitching. So it is led by how fast the target has been moving across,
+-- and turned just fast enough to arrive there as the next aim comes in.
+local function AimShareGlide(sharedPiece, heading, speed, glideFrames)
+	local share = GetAimShare(sharedPiece)
+	local frame = GetGameFrame()
+	local elapsed = frame - (share.glideFrame or -1000)
+	if elapsed < glideFrames and AngleDiff(heading, share.goal) <= AIM_GLIDE_TOLERANCE then
+		return -- another weapon has just set it gliding to the same target
+	end
+	local moved = (heading - share.goal + PI) % TWO_PI - PI
+	local rate = 0 -- radians per frame
+	if elapsed <= glideFrames * 3 and math.abs(moved) <= speed / 30 * elapsed then
+		rate = ((share.glideRate or 0) + moved / elapsed) / 2
+	end
+	share.goal, share.glideFrame, share.glideRate = heading, frame, rate
+	local frames = glideFrames + 1 -- one spare, or it would stop just before the next aim
+	local lead = math.max(-AIM_GLIDE_MAX_LEAD, math.min(AIM_GLIDE_MAX_LEAD, rate * frames))
+	local _, yaw = Spring.UnitScript.GetPieceRotation(sharedPiece)
+	Turn(sharedPiece, y_axis, heading + lead, math.min(speed, AngleDiff(heading + lead, yaw) * 30 / frames))
+end
+
+-- For a gliding piece, instead of WaitForTurn: waits until it points at the last aim.
+function AimShareWaitForGlide(sharedPiece)
+	local share = GetAimShare(sharedPiece)
+	while AngleDiff(select(2, Spring.UnitScript.GetPieceRotation(sharedPiece)), share.goal) > AIM_GLIDE_TOLERANCE do
+		Sleep(1)
+	end
 end
 
 local parentPieces = {}
@@ -103,7 +137,8 @@ end
 --   "ride" another weapon owns it and is already aiming close enough to this target
 --   false  another weapon owns it and aims elsewhere: return false from AimWeapon
 -- soft = true for a weapon that should never hold the piece against others (sight cone).
-function AimShareClaim(sharedPiece, weaponID, heading, speed, soft)
+-- glideFrames = frames between two aims, to turn the piece smoothly (see AimShareGlide).
+function AimShareClaim(sharedPiece, weaponID, heading, speed, soft, glideFrames)
 	local share = GetAimShare(sharedPiece)
 	local frame = GetGameFrame()
 	local _, isUser = GetUnitWeaponTarget(unitID, weaponID)
@@ -120,10 +155,28 @@ function AimShareClaim(sharedPiece, weaponID, heading, speed, soft)
 		end
 		return false
 	end
+	-- weapons under the same player order lead the target differently: one of them turns the piece
+	if glideFrames and isUser and owner and owner ~= weaponID
+		and frame - share.ownerFrame <= glideFrames then
+		local myType, _, myTarget = GetUnitWeaponTarget(unitID, weaponID)
+		local ownerType, ownerUser, ownerTarget = GetUnitWeaponTarget(unitID, owner)
+		if ownerUser and ((myType == 1 and ownerType == 1 and myTarget == ownerTarget)
+			or AngleDiff(heading, share.goal) <= AIM_SHARE_TOLERANCE) then
+			return "ride"
+		end
+	end
 	share.owner = weaponID
 	share.ownerFrame = frame
 	share.ownerSoft = soft and true or false
-	AimShareTurn(sharedPiece, heading, speed)
+	-- in direct control unit_shooter_control.lua turns the torso as well, don't pull against it
+	-- (the lane direction it publishes is 0, 0 once the player lets go)
+	local laneX = Spring.GetUnitRulesParam(unitID, "shooter_lane_dir_x") or 0
+	local laneZ = Spring.GetUnitRulesParam(unitID, "shooter_lane_dir_z") or 0
+	if glideFrames and laneX == 0 and laneZ == 0 then
+		AimShareGlide(sharedPiece, heading, speed, glideFrames)
+	else
+		AimShareTurn(sharedPiece, heading, speed)
+	end
 	return "own"
 end
 

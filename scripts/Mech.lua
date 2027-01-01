@@ -83,6 +83,7 @@ for limb,limbHP in pairs(info.limbHPs) do -- copy table from defaults
 end
 
 --Turning/Movement Locals
+local REAIM_FRAMES = 5 -- frames between two aims of a weapon, 5 = 6 times per second (engine default 15)
 local BARREL_SPEED = info.barrelRecoilSpeed
 local SPIN_WAIT_MULT = 5 -- how many times spinSpeed to wait
 local RESTORE_DELAY = Spring.UnitScript.GetLongestReloadTime(unitID) * 2
@@ -153,8 +154,10 @@ for weaponID = 1, numWeapons do
 		end
 	end
 	playerDisabled[weaponID] = false
+	Spring.SetUnitWeaponState(unitID, weaponID, "reaimTime", REAIM_FRAMES)
 	SetUnitRulesParam(unitID, "weapon_" .. weaponID, "active")
 end
+Spring.SetUnitWeaponState(unitID, numWeapons + 1, "reaimTime", REAIM_FRAMES) -- the sight cone turns the torso too
 
 local SIG_RESTORE = {} -- one restore thread for the whole mech, killed whenever any weapon aims
 local function RestoreAfterDelay(delay)
@@ -798,7 +801,7 @@ function script.AimWeapon(weaponID, heading, pitch)
 
 	-- every other weapon fires along the torso: only one of them turns it at a time
 	-- (the sight cone may turn it only while no weapon wants it)
-	if not AimShareClaim(torso, weaponID, heading, TORSO_SPEED, weaponID == numWeapons + 1) then
+	if not AimShareClaim(torso, weaponID, heading, TORSO_SPEED, weaponID == numWeapons + 1, REAIM_FRAMES) then
 		return false -- torso is aimed at another target; don't fire sideways
 	end
 	Signal(SIG_RESTORE)
@@ -826,13 +829,13 @@ function script.AimWeapon(weaponID, heading, pitch)
 		Turn(pitchPiece, x_axis, -pitch, ELEVATION_SPEED)
 	end
 
-	WaitForTurn(torso, y_axis)
+	AimShareWaitForGlide(torso)
 	local _, userTarget = Spring.GetUnitWeaponTarget(unitID, weaponID)
 	if pitchPiece and not userTarget then
 		WaitForTurn(pitchPiece, x_axis)
 	end
 	StartThread(RestoreAfterDelay, RESTORE_DELAY)
-	-- WaitForTurn ends when the torso stops, which may be at another weapon's heading
+	-- the torso may have been turned to another weapon's heading
 	if not AimShareOnTarget(torso, weaponID, heading) then
 		return false
 	end
