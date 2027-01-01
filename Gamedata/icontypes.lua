@@ -47,12 +47,12 @@ local iconTypes = {
 	beacon = {
 		bitmap		=	"icons/beacon.png",
 		size			=	5,
-		distance	=	4.0,
+		distance	=	4,
 	},
 	beaconpoint = {
 		bitmap		=	"icons/beaconpoint.png",
 		size			=	3,
-		distance	=	2.2,
+		distance	=	5000, -- as for the beacon
 	},
 	outpost = {
 		bitmap		=	"icons/outpost.png",
