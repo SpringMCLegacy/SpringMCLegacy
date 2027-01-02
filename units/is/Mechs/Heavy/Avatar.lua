@@ -2,7 +2,7 @@ local Avatar = Heavy:New{
 	name				= "Avatar",
 	
 	customparams = {
-		cockpitheight	= 9.4,
+		cockpitheight	= 24.14,
 		tonnage			= 70,
 		mods			= {"doubleheatsinks", "xlengine", "case"},
 		omni			= true,

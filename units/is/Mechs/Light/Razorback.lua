@@ -2,7 +2,7 @@ local Razorback = Light:New{
 	name              	= "Razorback",
 	
 	customparams = {
-		cockpitheight	= 7,
+		cockpitheight	= 7.35,
 		tonnage			= 30,
     },
 }

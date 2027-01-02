@@ -8,7 +8,7 @@ local Spider = Light:New{
 	trackStretch 		= 2,
 	
 	customparams = {
-		cockpitheight	= 5.6,
+		cockpitheight	= 12.03,
 		tonnage			= 25,
     },
 }

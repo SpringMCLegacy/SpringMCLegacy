@@ -8,7 +8,7 @@ local UrbanmechIIC = Light:New{
 	trackStretch 		= 2,
 	
 	customparams = {
-		cockpitheight	= 8,
+		cockpitheight	= 6.79,
 		tonnage			= 30,
 		torsoturnspeed	= 210,
     },

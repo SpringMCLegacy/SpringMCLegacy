@@ -128,6 +128,7 @@ local CPLTC4 = Catapult:New{
 
 	customparams = {
 		variant			= "CPLT-C4",
+		cockpitheight	= 12.32,
 		speed			= 60,
 		price			= 13580,
 		heatlimit 		= 10,--10 single
@@ -163,6 +164,7 @@ local CPLTK2 = Catapult:New{
 
 	customparams = {
 		variant			= "CPLT-K2",
+		cockpitheight	= 12.31,
 		speed			= 60,
 		price			= 13190,
 		heatlimit 		= 20,--20 single
@@ -189,6 +191,7 @@ local CPLTK5 = Catapult:New{
 
 	customparams = {
 		variant			= "CPLT-K5",
+		cockpitheight	= 12.41,
 		speed			= 60,
 		price			= 14570,
 		heatlimit 		= 12,--12 double

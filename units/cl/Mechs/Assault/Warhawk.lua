@@ -9,7 +9,7 @@ local Warhawk = Assault:New{
 	
 	customparams = {
 		tonnage			= 85,
-		cockpitheight	= 8.2,
+		cockpitheight	= 14.7,
 		mods			= {"ferrofibrousarmour", "doubleheatsinks", "xlengine", "targetingcomputer"},
 		omni			= true,
     },	

@@ -8,7 +8,7 @@ local Jagermech = Heavy:New{
 	trackStretch 		= 2,
 	
     customparams = {
-		cockpitheight	= 5,
+		cockpitheight	= 5.53,
 		tonnage			= 65,
     },
 }
@@ -67,6 +67,7 @@ local JM6DG = Jagermech:New{
 		
     customparams = {
 		variant			= "JM6-DG",
+		cockpitheight	= -0.18,
 		speed			= 60,
 		price			= 16610,
 		heatlimit 		= 10,--10 single
@@ -102,6 +103,7 @@ local JM7D = Jagermech:New{
 		
     customparams = {
 		variant			= "JM7-D",
+		cockpitheight	= 2.22,
 		tonnage			= 70,
 		speed			= 60,
 		price			= 19000, --15000
@@ -132,6 +134,7 @@ local JM7F = Jagermech:New{
 		
     customparams = {
 		variant			= "JM7-F",
+		cockpitheight	= 1.93,
 		tonnage			= 70,
 		speed			= 60,
 		price			= 17740,

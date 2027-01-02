@@ -8,7 +8,7 @@ local Javelin = Light:New{
 	trackStretch 		= 2,
 	
 	customparams = {
-		cockpitheight	= 10.95,
+		cockpitheight	= 9.77,
 		tonnage 		= 30,
     },
 }

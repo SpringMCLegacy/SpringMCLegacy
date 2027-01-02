@@ -3,7 +3,7 @@ local Stormcrow = Medium:New{
 	
 	customparams = {
 		tonnage			= 55,
-		cockpitheight	= 1.4,
+		cockpitheight	= 11,
 		mods			= {"ferrofibrousarmour", "doubleheatsinks", "endosteel", "xlengine"},
 		omni			= true,
     },

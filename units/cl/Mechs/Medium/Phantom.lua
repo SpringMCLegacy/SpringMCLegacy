@@ -9,7 +9,7 @@ local Phantom = Medium:New{
 	
 	customparams = {
 		tonnage			= 45,
-		cockpitheight	= 10.7,
+		cockpitheight	= 11.5,
 		mods			= {"ferrofibrousarmour", "doubleheatsinks", "endosteel", "xlengine"},
 		omni			= true,
     },

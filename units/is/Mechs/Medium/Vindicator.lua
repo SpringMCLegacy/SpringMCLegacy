@@ -8,7 +8,7 @@ local Vindicator = Medium:New{
 	trackStretch 		= 2,
 	
 	customparams = {
-		cockpitheight	= 8,
+		cockpitheight	= 17.46,
 		tonnage			= 45,
     },
 }
