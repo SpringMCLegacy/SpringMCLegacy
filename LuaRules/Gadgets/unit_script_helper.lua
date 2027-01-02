@@ -362,8 +362,8 @@ function gadget:UnitCreated(unitID, unitDefID, teamID, builderID)
 				elseif pieceName:find("z") then
 					numRotors.z = numRotors.z + 1
 				end
-			-- Find the number of jumpjets
-			elseif pieceName:find("jet") then
+			-- Find the number of jumpjets (jet1, jet2... only, the Avatar also has "ljumpjet" housings)
+			elseif pieceName:find("^jet%d") then
 				numJets = numJets + 1
 			-- Find the number of large vertical exhausts
 			elseif pieceName:find("vexhaustlarge") then
