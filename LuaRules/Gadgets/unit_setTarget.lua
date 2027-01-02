@@ -64,6 +64,7 @@ if gadgetHandler:IsSyncedCode() then
 	local spGetUnitWeaponTestRange = Spring.GetUnitWeaponTestRange
 	local spGetUnitWeaponHaveFreeLineOfFire = Spring.GetUnitWeaponHaveFreeLineOfFire
 	local spGetGroundHeight = Spring.GetGroundHeight
+	local spGetUnitWeaponTarget = Spring.GetUnitWeaponTarget
 
 	local tremove = table.remove
 
@@ -294,13 +295,27 @@ if gadgetHandler:IsSyncedCode() then
 			return false, true
 		end
 		local setTargetID = unitTargets[attackerID] and unitTargets[attackerID].targets[1].target
-		return setTargetID ~= nil, setTargetID == nil
+		if not setTargetID then return false, true end
+		-- a weapon that is on the set target stays there. Only the others look for something else to shoot
+		local targetType, isUser, weaponTarget = spGetUnitWeaponTarget(attackerID, attackerWeaponNum)
+		if (targetType == 1 and weaponTarget == setTargetID) or (targetType == 2 and isUser) then return false, false end
+		return true, false
 	end
+	
+	-- GadgetHandler raises every priority below 1 to 1, and most of the engine's are far below it. They all
+	-- tied, so weapons took whichever unit came first, and not the best one. Scaled up, their order survives.
+	local PRIORITY_SCALE = 1000
+	local KEEP_TARGET = 0.5 -- a mech's weapon changes target only for one that is twice as good
 	
 	local ARROW_ID = WeaponDefNames["arrowiv"].id
 	
 	function gadget:AllowWeaponTarget(attackerID, targetID, attackerWeaponNum, attackerWeaponDefID, defPriority)
 		local setTargetID = unitTargets[attackerID] and unitTargets[attackerID].targets[1].target
+		if targetID < 0 then
+			-- an idle unit is about to give itself an attack order (defPriority is its search radius). With a
+			-- set target it mustn't: every half second all weapons would jump to the other target and back
+			return not setTargetID, defPriority
+		end
 		local targetDef = targetID and UnitDefs[Spring.GetUnitDefID(targetID)]
 		local attackerDef = attackerID and UnitDefs[Spring.GetUnitDefID(attackerID)]
 		local weapDef = attackerWeaponDefID and WeaponDefs[attackerWeaponDefID]
@@ -327,7 +342,18 @@ if gadgetHandler:IsSyncedCode() then
 		end
 		
 		--Spring.Echo("AWTattacker", attackerID and UnitDefs[Spring.GetUnitDefID(attackerID)].name, "vs", targetID and UnitDefs[Spring.GetUnitDefID(targetID)].name, attackerWeaponDefID and attackerWeaponDefID > 0 and WeaponDefs[attackerWeaponDefID].name, defPriority)
-		return true, setTargetID == targetID and 0.0001 or (setTargetID and setTargetID ~= targetID and 100 * (defPriority or 100))  or (defPriority or 1)
+		if not defPriority then return true, 1 end -- a command looks for a target, not a weapon
+		if setTargetID == targetID then return true, 1 end
+		if attackerDef and GG.mechCache[attackerDef.id] then
+			local targetType, _, weaponTarget = spGetUnitWeaponTarget(attackerID, attackerWeaponNum)
+			if targetType == 1 and weaponTarget == targetID then defPriority = defPriority * KEEP_TARGET end
+			if GG.SmartBotTargetMult then
+				local mult = GG.SmartBotTargetMult(attackerID, targetID, setTargetID)
+				if not mult then return false, 1 end
+				defPriority = defPriority * mult
+			end
+		end
+		return true, 1 + PRIORITY_SCALE * defPriority
 	end
 
 	local function processCommand(unitID, unitDefID, teamID, cmdID, cmdParams, cmdOptions)

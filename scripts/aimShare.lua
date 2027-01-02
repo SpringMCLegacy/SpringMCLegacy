@@ -13,6 +13,11 @@
 -- otherwise it holds fire and is pointed at the owner's target instead, so all the
 -- weapons on the piece end up shooting the same thing.
 --
+-- While a mech has a priority target (an attack order or set-target, SmartBot sets one in every fight), the
+-- torso belongs to the weapons that can shoot it. A weapon that can't, but has something else
+-- in reach, may borrow the torso for one shot every few seconds (see MayGlance). Before, such a
+-- weapon and the others took the torso from each other several times a second.
+--
 -- Player-ordered targets (attack orders, direct control) keep the old behaviour: they
 -- always take the piece and are never held back.
 
@@ -20,6 +25,9 @@ local AIM_SHARE_TOLERANCE = math.rad(8)
 local AIM_SHARE_CLAIM_FRAMES = 45 -- an owner that has not re-aimed for this long lets go
 local AIM_SHARE_CLOSER_TAKEOVER = 0.6 -- a weapon whose target is this much closer than the
                                       -- owner's takes the piece over (deal with the nearest threat)
+
+local AIM_GLANCE_GAP = 180 -- frames between two glances, when one weapon borrows the piece for a shot at another target
+local AIM_GLANCE_TIME = 45 -- a glance is over after the shot, or after this many frames
 
 local AIM_GLIDE_TOLERANCE = math.rad(4) -- a gliding piece this close to the target counts as aimed
 local AIM_GLIDE_MAX_LEAD = math.rad(8) -- how far a gliding piece may run ahead of the last aim
@@ -132,6 +140,15 @@ local function TargetMuchCloser(weaponID, ownerID)
 	return myDist and ownerDist and myDist < ownerDist * AIM_SHARE_CLOSER_TAKEOVER or false
 end
 
+local function Reloaded(weaponID)
+	return (Spring.GetUnitWeaponState(unitID, weaponID, "reloadFrame") or 0) <= GetGameFrame()
+end
+
+-- May weaponID borrow the piece from the weapons that are on the unit's priority target?
+local function MayGlance(share, weaponID, frame)
+	return frame - (share.glanceFrame or -1000) >= AIM_GLANCE_GAP and Reloaded(weaponID)
+end
+
 -- Call from AimWeapon before turning anything. Returns:
 --   "own"  this weapon owns the piece and has started turning it to heading
 --   "ride" another weapon owns it and is already aiming close enough to this target
@@ -143,6 +160,23 @@ function AimShareClaim(sharedPiece, weaponID, heading, speed, soft, glideFrames)
 	local frame = GetGameFrame()
 	local _, isUser = GetUnitWeaponTarget(unitID, weaponID)
 	local owner = share.owner
+	if share.glance then
+		if frame - share.glanceFrame > AIM_GLANCE_TIME or owner ~= share.glance or not Reloaded(share.glance) then
+			share.glance, share.glanceFrame = nil, frame -- shot fired: back to the priority target
+			if owner == weaponID and not isUser then
+				share.owner = nil
+				return false
+			end
+		elseif owner ~= weaponID then
+			return AngleDiff(heading, share.goal) <= AIM_SHARE_TOLERANCE and "ride" or false
+		end
+	elseif not isUser and not soft and glideFrames and owner and owner ~= weaponID
+		and frame - share.ownerFrame <= AIM_SHARE_CLAIM_FRAMES and select(2, GetUnitWeaponTarget(unitID, owner)) then
+		if AngleDiff(heading, share.goal) <= AIM_SHARE_TOLERANCE then return "ride" end
+		if not MayGlance(share, weaponID, frame) then return false end
+		share.glance, share.glanceFrame = weaponID, frame
+		owner = nil
+	end
 	if not isUser and owner and owner ~= weaponID
 		and frame - share.ownerFrame <= AIM_SHARE_CLAIM_FRAMES
 		and (soft or not share.ownerSoft)

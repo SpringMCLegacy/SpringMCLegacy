@@ -549,7 +549,7 @@ function gadget:AllowWeaponTarget(
 		tonumber(defPriority) or 1
 
 	if not controlledUnits[attackerID] then
-		return true, priority
+		return true, 1 -- GadgetHandler keeps the highest: leave the choice to unit_setTarget.lua
 	end
 
 	if IsInterceptorWeaponDef(attackerWeaponDefID) then
