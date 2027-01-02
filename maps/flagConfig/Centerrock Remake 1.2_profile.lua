@@ -13,7 +13,7 @@ local resources = {
 		radius = 300,
 		points = 6,	
 	},
-	{ --north plateau
+	{ --north ridge
 		x = 4640,
 		z = 1000,
 		feature = nil,
@@ -25,9 +25,9 @@ local resources = {
 		feature = nil,
 		points = 0,
 	},
-	{ --east plateau
-		x = 7580,
-		z = 2960,
+	{ --east gulley
+		x = 6990,
+		z = 4164,
 		feature = nil,	
 		radius = 300,
 		points = 6,	
@@ -38,11 +38,12 @@ local resources = {
 		feature = nil,	
 		radius = 300,
 	},
-	{ --southwest corner
-		x = 567,
-		z = 6278,
+	{ --southwest landbridge
+		x = 2285,
+		z = 6308,
 		feature = nil,	
 		radius = 300,
+		points = 0,
 	},
 }
 
@@ -68,10 +69,6 @@ local starts = {
 }
 
 local camps = {
-	{
-		x = 2848,
-		z = 6802,
-	},
 	{
 		x = 2114,
 		z = 5418,
@@ -99,6 +96,10 @@ local camps = {
 	{
 		x = 5668,
 		z = 1491,
+	},
+	{
+		x = 552,
+		z = 6357,
 	},
 }
 
