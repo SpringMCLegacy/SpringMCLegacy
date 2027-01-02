@@ -480,6 +480,7 @@ local function PickMechByRole(teamID, side, cBills, tonnage, pending, noJump)
 		local ud = UnitDefs[unitDefID]
 		if (tonumber(ud.customParams.speed) or 999) >= SLOW_SPEED then cheapest = math.min(cheapest, ud.metalCost) end
 	end
+	if cheapest > cBills then return false end -- it would only be refused
 	local budget = math.max(cheapest, cBills * math.random(5, 95) / 100)
 	local wantJump = not noJump and TAC.WantJumpers(teamID) -- cliff beacons about: jumpjet mechs only, if we can
 	for pass = 1, 2 do
@@ -3209,6 +3210,19 @@ TAC.SpareCBills = function(teamID)
 	return GG.GetTeamResource(teamID, "cbills") - TAC.MechReserve(teamID)
 end
 
+-- OPENING: no outposts at all until the dropship with our first mechs has been called. Each beacon takes one
+-- dropship at a time, so an outpost ordered with the first mechs used to land before them and keep them waiting.
+TAC.firstMechsSent = {} -- firstMechsSent[teamID] = true
+TAC.AwaitsFirstMechs = function(teamID)
+	if TAC.firstMechsSent[teamID] then return false end
+	if Spring.GetTeamRulesParam(teamID, "STATUS") == 1 -- outpost_dropZone: the dropship is on its way
+	or (teamMechCounts[teamID] or 0) > 0 or (GG.TeamSlotsRemaining(teamID) or 0) <= 0 then
+		TAC.firstMechsSent[teamID] = true
+		return false
+	end
+	return true
+end
+
 -- outposts we own plus ones ordered and on their way
 TAC.OutpostTotal = function(teamID)
 	local total = 0
@@ -3414,6 +3428,7 @@ local function Outpost(beaconID, teamID)
 		--Spring.Echo("Outpost 2 (DROPZONE) BID:", beaconID, "TID:", teamID, beaconOutpostCounts[beaconID], GG.beaconOutpostPointIDs[beaconID])
 		return true
 	elseif beaconID then -- gonna outpost a point, could still be nil if dropZoneBeaconIDs is behind the times
+		if TAC.AwaitsFirstMechs(teamID) then return false end -- mechs on the field before anything that supports them
 		--Spring.Echo("Outpost 3", unitID, teamID, beaconOutpostCounts[unitID], GG.beaconOutpostPointIDs[unitID])
 		if not mechbayBeacon and (TAC.beaconRebuildFrame[beaconID] or 0) > Spring.GetGameFrame() then return false end -- lost one here recently
 		if Spring.GetUnitRulesParam(outpostPointID, "secure") == 0 then return false end -- under attack: game_outposts refuses
@@ -3496,17 +3511,19 @@ local function Spam(teamID)
 		local pendingRoles = {} -- roles already in this order, for PickMechByRole
 		local aeroTons, aeroCBills = TAC.AeroReserve(teamID)
 		local tonnage = GG.GetTeamResource(teamID, "tonnage") - aeroTons
+		local spent = 0 -- on this order so far: the C-Bills are only taken next frame
 		while orderSizes[teamID] < GG.TeamSlotsRemaining(teamID) do
 			--Spring.Echo("COMPARING:", orderSizes[teamID], GG.TeamSlotsRemaining(teamID))
 			local buildID
 			if difficulty > 1 then -- Banker and Veteran
 				GG.ChangeTeamResource(teamID, "cbills", 1500)
 			end
-			buildID = PickMechByRole(teamID, side, GG.GetTeamResource(teamID, "cbills") - aeroCBills, tonnage, pendingRoles)
+			buildID = PickMechByRole(teamID, side, GG.GetTeamResource(teamID, "cbills") - aeroCBills - spent, tonnage, pendingRoles)
 			if buildID then
 				GG.Delay.DelayCall(Spring.GiveOrderToUnit, {unitID, -buildID, EMPTY_TABLE, EMPTY_TABLE}, 1)
 				orderSizes[teamID] = orderSizes[teamID] + 1
 				tonnage = tonnage - UnitDefs[buildID].energyCost
+				spent = spent + UnitDefs[buildID].metalCost
 				--Spring.Echo("Adding to order;", orderSizes[teamID], UnitDefs[-buildID] and UnitDefs[-buildID].name or "wtf", GG.TeamSlotsRemaining(teamID))
 			elseif orderSizes[teamID] == 0 then 
 				-- couldn't find any affordable mechs, try upgrading 
@@ -4268,7 +4285,7 @@ function gadget:UnitCreated(unitID, unitDefID, teamID)
 		if unitDef.name:find("dropzone") then
 			dropZoneIDs[teamID] = unitID	
 			Spam(teamID)
-			Outpost(nil, teamID)
+			Outpost(nil, teamID) -- these do nothing at the start of a match, see TAC.AwaitsFirstMechs and GameFrame
 			Outpost(nil, teamID)
 			Outpost(nil, teamID)
 			teamDropshipOutposts[teamID] = 1
@@ -4465,8 +4482,16 @@ function gadget:GameFrame(n)
 	end
 	if n % 300 == 20 then -- without a mech bay: order one as soon as it can be paid for
 		for teamID in pairs(AI_TEAMS) do
-			if not select(3, Spring.GetTeamInfo(teamID)) and TAC.NeedsMechbay(teamID) and TAC.MechbayBeacon(teamID) then
-				Outpost(nil, teamID)
+			if not select(3, Spring.GetTeamInfo(teamID)) then
+				if not TAC.firstMechsSent[teamID] and dropZoneIDs[teamID] then
+					if not TAC.AwaitsFirstMechs(teamID) then -- first mechs on their way: now the dropzone's opening outposts
+						for i = 1, TAC.OUTPOST_BASE do Outpost(nil, teamID) end
+					elseif (GG.orderSizes[dropZoneIDs[teamID]] or 0) == 0 then -- couldn't afford any yet
+						Spam(teamID)
+					end
+				elseif TAC.NeedsMechbay(teamID) and TAC.MechbayBeacon(teamID) then
+					Outpost(nil, teamID)
+				end
 			end
 		end
 	end
