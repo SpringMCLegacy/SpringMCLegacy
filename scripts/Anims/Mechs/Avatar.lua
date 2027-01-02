@@ -9,10 +9,10 @@ GAIT = {
 
 	-- Step rate and stride
 	-- cadence      = 0.65,  -- preferred step cycles per second (auto: 0.75 at 20t .. 0.55 at 100t)
-	 cadenceScale = 0.85,     -- multiplies cadence: < 1 slower, heavier-looking steps
+	 cadenceScale = 0.7,     -- multiplies cadence: < 1 slower, heavier-looking steps
 	 walkCadence  = 1.8,   -- fastest walking cadence (x cadence) before the mech starts to bound
-	 duty         = 0.42,  -- share of a step cycle each foot is planted when walking
-	 runDuty      = 0.12,  -- the same at a flat-out run; under 0.5 both feet leave the ground
+	-- duty         = 0.42,  -- share of a step cycle each foot is planted when walking
+	-- runDuty      = 0.12,  -- the same at a flat-out run; under 0.5 both feet leave the ground
 	-- stepMin      = 0.3,   -- shortest step, x R (slow walking)
 	-- stepMax      = 0.9,   -- longest walking step, x R (auto: from bob and the leg shape)
 	-- stepScale    = 1,     -- multiplies the step length the speed asks for
@@ -39,8 +39,8 @@ GAIT = {
 	-- lift         = 0.17,  -- swing foot height, x H (auto: 0.2 at 20t .. 0.15 at 100t)
 	-- runLift      = 1.4,   -- lift multiplier at full run
 	-- turnLift     = 0.6,   -- lift multiplier when stepping round on the spot
-	-- footRoll     = 16,    -- degrees of heel-to-toe roll during a step
-	-- toeCurl      = 12,    -- degrees the front toes curl while the foot is in the air
+	 footRoll     = 26,    -- degrees of heel-to-toe roll during a step
+	 toeCurl      = 32,    -- degrees the front toes curl while the foot is in the air
 	-- stompSound   = "stomp",      -- sound at each footfall (false for none)
 	-- stompCEG     = "stomp_dust", -- effect at each footfall (false for none)
 

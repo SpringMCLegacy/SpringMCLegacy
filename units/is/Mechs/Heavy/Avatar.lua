@@ -124,8 +124,83 @@ local AV1OB = Avatar:New{
     },
 }
 
+local AV1OC = Avatar:New{
+	description         = "Heavy Vanguard",
+	
+	weapons 		= {	
+		[1] = {
+			name	= "UAC5",
+		},
+		[2] = {
+			name	= "PPC",
+		},
+		[3] = {
+			name	= "MBL",
+		},
+		[4] = {
+			name	= "MBL",
+		},
+		[5] = {
+			name	= "LRM10",
+		},
+		[6] = {
+			name	= "LRM10",
+		},
+	},
+
+    customparams = {
+		variant			= "AV1-O (Cfg C)",
+		speed			= 60,
+		price			= 14060,
+		heatlimit 		= 10,--10 double
+		armor			= 12,
+		maxammo 		= {ac5 = 1, lrm = 2},
+		mods			= {"c3master"},
+    },
+}
+
+local AV1OD = Avatar:New{
+	description         = "Heavy Sniper",
+	
+	weapons 		= {	
+		[1] = {
+			name	= "LightGauss",
+		},
+		[2] = {
+			name	= "ERMBL",
+		},
+		[3] = {
+			name	= "ERMBL",
+		},
+		[4] = {
+			name	= "MBL",
+		},
+		[5] = {
+			name	= "MBL",
+		},
+		[6] = {
+			name	= "MRM20",
+		},
+		[7] = {
+			name	= "MRM20",
+		},
+	},
+
+    customparams = {
+		variant			= "AV1-O (Cfg D)",
+		speed			= 60,
+		price			= 14750,
+		heatlimit 		= 12,--12 double
+		armor			= 12,
+		maxammo 		= {ltgauss = 1, mrm = 2},
+		mods			= {"c3slave"},
+    },
+}
+
 return lowerkeys({
 	["DC_Avatar_AV1OP"] = AV1OP:New(),
 	["DC_Avatar_AV1OA"] = AV1OA:New(),
 	["DC_Avatar_AV1OB"] = AV1OB:New(),
+	["DC_Avatar_AV1OC"] = AV1OC:New(),
+	["DC_Avatar_AV1OD"] = AV1OD:New(),
 })
