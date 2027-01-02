@@ -877,6 +877,15 @@ end
 --  * role sets the style: skirmish (scouts/skirmishers: hit, break contact, re-attack from a
 --    new angle), brawl (brawlers/vanguards/strikers: chase down what they can kill),
 --    support (missile boats/snipers: hold range, back off when rushed)
+TAC.THREAT_DPS = 300 -- GUESS: damage per second of an average mech
+TAC.THREAT_WEIGHT = 0.3 -- GUESS: target score bonus for a unit as dangerous as an average mech
+TAC.THREAT_REACH = 1.1 -- units that can't shoot are ignored while one that can is within this many times weapon range
+TAC.HARMLESS_MULT = 10000 -- weapons that pick their own target rate units that can't shoot this much worse
+TAC.ATTACKER_BONUS = 0.3 -- GUESS: target score bonus for the unit that hit this mech last
+TAC.REACH_WEIGHT = 0.5 -- GUESS: target score bonus for a target all our guns reach
+TAC.TARGET_HOLD = 3 * 30 -- GUESS: a new target is kept this long unless another is far better...
+TAC.HOLD_BONUS = 0.6 -- GUESS: ...by this much
+TAC.FOCUS_BONUS = 0.9 -- GUESS: target score bonus for the target the lance shoots together
 TAC.MICRO_TICK = 15 -- frames between updates (0.5s)
 TAC.IDEAL_DPS_SHARE = 0.7 -- GUESS: optimal range = longest range at which 70% of the mech's DPS still reaches
 TAC.IDEAL_RANGE_MARGIN = 0.85 -- sit a bit inside that range
@@ -1053,12 +1062,56 @@ TAC.HostilesNear = function(teamID, myAlly, x, z, radius)
 			and (Spring.IsUnitInLos(unitID, myAlly) or Spring.IsUnitInRadar(unitID, myAlly)) then
 			local unitDefID = Spring.GetUnitDefID(unitID)
 			local ud = unitDefID and UnitDefs[unitDefID]
-			if ud and unitDefID ~= BEACON_ID and not ud.canFly and (ud.canMove or (ud.weapons and #ud.weapons > 0)) then
+			if ud and unitDefID ~= BEACON_ID and not ud.canFly and not GG.dropShipCache[unitDefID] and (ud.canMove or (ud.weapons and #ud.weapons > 0)) then
 				list[#list + 1] = unitID
 			end
 		end
 	end
 	return list
+end
+
+-- How dangerous a kind of unit is: 0 for one that can't shoot (Excavators, Salvagers, most outposts),
+-- else 0.3 to 1 by its firepower. An average mech is 1.
+TAC.threat = {}
+TAC.Threat = function(unitDefID)
+	local threat = TAC.threat[unitDefID or -1]
+	if threat then return threat end
+	local dps = 0
+	local ud = UnitDefs[unitDefID or -1]
+	for _, w in ipairs((ud and ud.weapons) or EMPTY_TABLE) do
+		local wd = WeaponDefs[w.weaponDef]
+		local dmg = wd and wd.damages and wd.damages[0] or 0
+		if dmg > 1 and wd.range > 50 and (wd.interceptor or 0) == 0 and wd.customParams.weaponclass ~= "sight" then
+			dps = dps + dmg * (wd.salvoSize or 1) * (wd.projectiles or 1) / math.max(0.1, wd.reload or 1)
+		end
+	end
+	-- dropships are armed, but tough, and soon gone: not worth a fight
+	threat = dps > 0 and not GG.dropShipCache[unitDefID] and math.max(0.3, math.min(1, dps / TAC.THREAT_DPS)) or 0
+	if unitDefID then TAC.threat[unitDefID] = threat end
+	return threat
+end
+
+-- for unit_setTarget.lua: weapons of our mechs that pick for themselves leave harmless units for last too,
+-- and never turn to one in the middle of a fight (nil)
+GG.SmartBotTargetMult = function(unitID, target, setTarget)
+	if not AI_TEAMS[Spring.GetUnitTeam(unitID)] then return 1 end
+	if TAC.Threat(Spring.GetUnitDefID(target)) > 0 then return 1 end
+	if tonumber(setTarget) and TAC.Threat(Spring.GetUnitDefID(setTarget)) > 0 then return nil end
+	return TAC.HARMLESS_MULT
+end
+
+-- only the dangerous ones, or if there are none, all but the dropships
+TAC.Threats = function(units)
+	local list, rest = {}, {}
+	for _, unitID in ipairs(units) do
+		local unitDefID = Spring.GetUnitDefID(unitID)
+		if TAC.Threat(unitDefID) > 0 then
+			list[#list + 1] = unitID
+		elseif not GG.dropShipCache[unitDefID] then
+			rest[#rest + 1] = unitID
+		end
+	end
+	return #list > 0 and list or rest
 end
 
 -- pick this mech's own target: lance focus if it's reachable, else what suits its style
@@ -1082,6 +1135,19 @@ TAC.PickTarget = function(unitID, unitDefID, lance, myAlly, ux, uz, ideal, myMax
 			if not have[c] and Spring.ValidUnitID(c) and not Spring.GetUnitIsDead(c) then candidates[#candidates + 1] = c end
 		end
 	end
+	-- a fight comes first: while something dangerous is in reach of us or we are in reach of it, nothing else counts
+	local dangerous = {}
+	for _, c in ipairs(candidates) do
+		local cDef = Spring.GetUnitDefID(c)
+		if TAC.Threat(cDef) > 0 then
+			local cx, _, cz = Spring.GetUnitPosition(c)
+			if cx and Dist2D(ux, uz, cx, cz) < math.max(myMax, GetWeaponInfo(cDef).maxRange) * TAC.THREAT_REACH then
+				dangerous[#dangerous + 1] = c
+			end
+		end
+	end
+	if #dangerous > 0 then candidates = dangerous end
+	local weapons = GetWeaponInfo(unitDefID).weapons
 	local myPower = UnitPower(unitID)
 	local best, bestScore
 	for _, c in ipairs(candidates) do
@@ -1090,8 +1156,20 @@ TAC.PickTarget = function(unitID, unitDefID, lance, myAlly, ux, uz, ideal, myMax
 			local d = Dist2D(ux, uz, cx, cz)
 			local cDef = Spring.GetUnitDefID(c)
 			local score = d / math.max(myMax, 1)
-			if c == focus then score = score - 0.6 end
-			if c == st.target then score = score - 0.3 end -- don't flip targets every tick
+			if c == focus then score = score - TAC.FOCUS_BONUS end
+			if c == st.target then -- don't flip targets every tick
+				score = score - ((frame or 0) - (st.targetFrame or -99999) < TAC.TARGET_HOLD and TAC.HOLD_BONUS or 0.3)
+			end
+			score = score - TAC.THREAT_WEIGHT * TAC.Threat(cDef)
+			if c == st.hitBy and (frame or 0) - (st.hitFrame or -99999) < TAC.UNDER_FIRE_UNIT then score = score - TAC.ATTACKER_BONUS end
+			local total, reach = 0, 0 -- share of our firepower that gets there from here
+			for _, w in ipairs(weapons) do
+				if TAC.WeaponUp(unitID, w) then
+					total = total + w.dps
+					if d <= w.range and d >= (w.minRange or 0) then reach = reach + w.dps end
+				end
+			end
+			if total > 0 then score = score - TAC.REACH_WEIGHT * reach / total end
 			if blockers and blockers[c] then score = score - TAC.BLOCKER_BONUS[style] * blockers[c] end
 			local jammed = jamShare > 0 and (TAC.TargetJammed(unitID, c) or (recentJam and c == st.target))
 			if jammed then score = score + TAC.JAM_PENALTY * jamShare end -- prefer anything the missiles can lock
@@ -1144,7 +1222,7 @@ TAC.MicroMech = function(lance, unitID, unitDefID, myAlly, frame)
 		return false
 	end
 	if target ~= st.target then
-		st.target = target
+		st.target, st.targetFrame = target, frame
 		Spring.GiveOrderToUnit(unitID, CMD_UNIT_SET_TARGET, {target}, EMPTY_TABLE)
 	end
 	st.engaged = true
@@ -1328,7 +1406,7 @@ end
 -- and shoots back at long-range attackers it can see
 local function LanceFocusFire(lance, active, cx, cz, myAlly)
 	local frame = Spring.GetGameFrame()
-	local enemies = VisibleEnemiesNear(lance.teamID, myAlly, cx, cz, FOCUS_RADIUS)
+	local enemies = TAC.Threats(VisibleEnemiesNear(lance.teamID, myAlly, cx, cz, FOCUS_RADIUS))
 	if #enemies == 0 then
 		local attacker = lance.attacker
 		if attacker and frame - (lance.underFire or -99999) < TAC.UNDER_FIRE_TIME and Spring.ValidUnitID(attacker)
@@ -1343,7 +1421,9 @@ local function LanceFocusFire(lance, active, cx, cz, myAlly)
 		local cud = UnitDefs[Spring.GetUnitDefID(current) or -1]
 		local keepRadius = (current == lance.attacker) and TAC.RESPOND_RADIUS or FOCUS_RADIUS * 1.5
 		-- keep a structure focus only while no mobile enemy needs shooting
-		if x and Dist2D(cx, cz, x, z) < keepRadius and ((cud and cud.canMove) or #enemies == 0) then
+		-- ...and a unit that can't shoot only while nothing that can is near
+		local harmless = enemies[1] and TAC.Threat(Spring.GetUnitDefID(current)) == 0 and TAC.Threat(Spring.GetUnitDefID(enemies[1])) > 0
+		if x and Dist2D(cx, cz, x, z) < keepRadius and not harmless and ((cud and cud.canMove) or #enemies == 0) then
 			return true
 		end
 	end
@@ -3067,7 +3147,9 @@ end
 -- a lance member took damage: remember it's in a fight and who's shooting
 local function LanceOnUnitDamaged(unitID, unitTeam, attackerID, attackerTeam)
 	if attackerTeam and not Spring.AreTeamsAllied(unitTeam, attackerTeam) and unitLance[unitID] then
-		TAC.MicroState(unitID).hitFrame = Spring.GetGameFrame() -- this mech starts moving
+		local st = TAC.MicroState(unitID)
+		st.hitFrame = Spring.GetGameFrame() -- this mech starts moving
+		if attackerID then st.hitBy = attackerID end
 	end
 	local lance = unitLance[unitID]
 	if not lance or not attackerTeam or Spring.AreTeamsAllied(unitTeam, attackerTeam) then return end
