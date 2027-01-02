@@ -1,7 +1,7 @@
 local resources = {
 	{ -- SW
-		x = 1945,
-		z = 10286,
+		x = 1281,
+		z = 10856,
 		feature = nil,
 		radiusmult = 1.6,
 		points = 6,
@@ -10,41 +10,31 @@ local resources = {
 		x = 11245,
 		z = 1070,
 		feature = nil,
-		radiusmult = 0.7,
-		points = 0,
+		radiusmult = 0.8,
 	},
-	{ -- NE Scrags
-		x = 8753,
-		z = 3506,
-		feature = nil,
-		radiusmult = 2,
-		points = 0,
-	},
-	{ -- NW flats
-		x = 2228,
-		z = 7797,
+	{ -- NE Flats 1
+		x = 6372,
+		z = 3694,
 		feature = nil,
 	},
-	{ -- SW flats
-		x = 4485,
-		z = 10194,
+	{ -- NE Flats 2
+		x = 8532,
+		z = 5736,
 		feature = nil,
 	},
-	{ -- bridge SE
-		x = 7912,
-		z = 8369,
+	{ -- SW flats 1
+		x = 2076,
+		z = 6839,
 		feature = nil,
-		points = 6,
 	},
-	{ -- bridge NW
-		x = 3811,
-		z = 4203,
+	{ -- SW flats 2
+		x = 5277,
+		z = 10114,
 		feature = nil,
-		points = 6,
 	},
 	{ -- bridge center
-		x = 5165,
-		z = 7155,
+		x = 5295,
+		z = 6976,
 		feature = nil,
 	},
 }
